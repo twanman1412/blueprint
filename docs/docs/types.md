@@ -392,7 +392,7 @@ class InvalidList : SortedContainer<Object> {
 }
 ```
 
-The type parameters of generic classes and blueprints can only be satisfied by **intrinsic** instances, declared in the type's own header. A [scoped instance](operators.md#scoped-instances-implement-for) imported in one file can satisfy the bound of a generic *method* call, but never a class's type parameter (see [Where instances are chosen](operators.md#where-instances-are-chosen)).
+The type parameters of generic classes and blueprints can only be satisfied by **intrinsic** instances, declared in the type's own header. A [scoped instance](operators.md#scoped-instances-implement--for) imported in one file can satisfy the bound of a generic *method* call, but never a class's type parameter (see [Where instances are chosen](operators.md#where-instances-are-chosen)).
 
 > **Note**: Error messages shown in this documentation are not finalized, as the language implementation does not exist yet.
 

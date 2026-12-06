@@ -34,7 +34,7 @@ class Object : Eq<self> {
 }
 ```
 
-Classes that need value equality implement `Eq<self>` themselves. Identity is always available as `Object.eqL(a, b)`. See [Every type has ==](operators.md#every-type-has).
+Classes that need value equality implement `Eq<self>` themselves. Identity is always available as `Object.eqL(a, b)`. See [Every type has ==](operators.md#every-type-has-).
 
 Everything else is opt-in through small blueprints. Their methods are `pure`, so contracts can use them. Blueprints never list `Object` as a parent: every type that implements them already is one.
 

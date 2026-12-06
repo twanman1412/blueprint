@@ -3,1380 +3,375 @@ const path = require('path');
 const { marked } = require('marked');
 const hljs = require('highlight.js');
 
-// Configure marked to use highlight.js
-marked.setOptions({
-  highlight: function(code, lang) {
-    // Use Java syntax highlighting for blueprint code with custom enhancements
-    // Supports both .bp (implementation) and .bpf (blueprint-only) files
-    if (lang === 'blueprint') {
-      lang = 'java';
-      
-      // After highlighting with Java, add custom BluePrint type highlighting
-      const language = hljs.getLanguage(lang) ? lang : 'plaintext';
-      let highlighted = hljs.highlight(code, { language }).value;
-      
-      // Define BluePrint-specific types
-      const blueprintTypes = [
-        'i8', 'i16', 'i32', 'i64', 'i128',
-        'u8', 'u16', 'u32', 'u64', 'u128',
-        'f32', 'f64', 'fr32', 'fr64',
-        'bool', 'str', 'char',
-        'void', 'var', 'final', 'self',
-        'blueprint', 'implement', 'primitive', 'implements', 'when', 'pure'
-      ];
-      
-      // Create a regex pattern for BluePrint types
-      const typePattern = new RegExp(`\\b(${blueprintTypes.join('|')})\\b`, 'g');
-      
-      // Replace BluePrint types with proper highlighting
-      highlighted = highlighted.replace(typePattern, '<span class="hljs-type">$1</span>');
-      
-      // Also highlight 'blueprint' keyword specifically
-      highlighted = highlighted.replace(/\bblueprint\b/g, '<span class="hljs-keyword">blueprint</span>');
-      
-      return highlighted;
-    }
-    
-    const language = hljs.getLanguage(lang) ? lang : 'plaintext';
-    return hljs.highlight(code, { language }).value;
-  },
-  langPrefix: 'hljs language-',
-  breaks: false,
-  gfm: true
-});
-
-// Create build directory if it doesn't exist
-const buildDir = path.join(__dirname, 'build');
-if (!fs.existsSync(buildDir)) {
-  fs.mkdirSync(buildDir, { recursive: true });
-}
-
-// Create img directory in build and copy assets
-const imgBuildDir = path.join(buildDir, 'img');
-const imgSourceDir = path.join(__dirname, 'img');
-
-// Function to copy directory recursively
-function copyDir(src, dest) {
-  if (!fs.existsSync(dest)) {
-    fs.mkdirSync(dest, { recursive: true });
-  }
-  
-  const items = fs.readdirSync(src);
-  for (const item of items) {
-    const srcPath = path.join(src, item);
-    const destPath = path.join(dest, item);
-    
-    if (fs.statSync(srcPath).isDirectory()) {
-      copyDir(srcPath, destPath);
-    } else {
-      fs.copyFileSync(srcPath, destPath);
-    }
-  }
-}
-
-// Copy all images to build directory
-if (fs.existsSync(imgSourceDir)) {
-  copyDir(imgSourceDir, imgBuildDir);
-  console.log('Assets copied to build directory');
-}
-
-// Define documentation structure
-const docStructure = [
-  { file: 'index.md', title: 'Introduction' },
-  { file: 'syntax.md', title: 'Syntax' },
-  { file: 'types.md', title: 'Type System' },
-  { file: 'control-flow.md', title: 'Control Flow' },
-  { file: 'functions.md', title: 'Functions' },
-  { file: 'blueprints.md', title: 'Blueprint Specifications' },
-  { file: 'operators.md', title: 'Operations' },
-  { file: 'memory.md', title: 'Memory Management' },
-  { file: 'concurrency.md', title: 'Concurrency' },
-  { file: 'exceptions.md', title: 'Exception Handling' },
-  { file: 'modules.md', title: 'Modules' },
-  { file: 'stdlib.md', title: 'Standard Library' },
-  { file: 'examples.md', title: 'Examples' }
+// ---------------------------------------------------------------------------
+// Syntax highlighting: BluePrint is highlighted as Java plus its own keywords
+// and types. Supports both .bp (implementation) and .bpf (blueprint-only) code.
+// ---------------------------------------------------------------------------
+const blueprintTypes = [
+  'i8', 'i16', 'i32', 'i64', 'i128',
+  'u8', 'u16', 'u32', 'u64', 'u128',
+  'f32', 'f64', 'fr32', 'fr64',
+  'bool', 'str', 'char', 'void', 'var', 'self'
+];
+const blueprintKeywords = [
+  'blueprint', 'implement', 'implements', 'primitive', 'when', 'pure', 'final'
 ];
 
-// Read all markdown files and prepare content structure
-let sections = [];
-let sidebarData = [];
+hljs.registerLanguage('blueprint', function (h) {
+  const java = h.getLanguage('java').rawDefinition(h);
+  const keywords = java.keywords;
+  keywords.keyword = [...new Set([...keywords.keyword, ...blueprintKeywords])]
+    .filter(k => !blueprintTypes.includes(k));
+  keywords.type = [...new Set([...keywords.type, ...blueprintTypes])];
+  return { ...java, name: 'BluePrint', aliases: ['bp', 'bpf'] };
+});
 
-docStructure.forEach((doc, index) => {
+const languageLabels = {
+  blueprint: 'BluePrint',
+  bash: 'Shell',
+  manifest: 'Manifest',
+  '': 'Text'
+};
+
+function highlight(code, lang) {
+  const language = lang && hljs.getLanguage(lang) ? lang : 'plaintext';
+  return hljs.highlight(code, { language, ignoreIllegals: true }).value;
+}
+
+function escapeHtml(text) {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function decodeEntities(text) {
+  return text
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+function stripTags(html) {
+  return decodeEntities(html.replace(/<[^>]*>/g, ''));
+}
+
+// GitHub-style heading slugs, so links such as `types.md#arrays` resolve.
+function githubSlug(text) {
+  return text
+    .toLowerCase()
+    .trim()
+    .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+    .replace(/\s/g, '-');
+}
+
+const icons = {
+  copy: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h8"/></svg>',
+  info: '<svg class="icon callout-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 7.5h.01"/></svg>',
+  search: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>',
+  menu: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16"/><path d="M4 12h16"/><path d="M4 17h16"/></svg>',
+  auto: '<svg class="icon icon-auto" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg>',
+  light: '<svg class="icon icon-light" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+  dark: '<svg class="icon icon-dark" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></svg>',
+  arrowUp: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="M6 11l6-6 6 6"/></svg>',
+  github: '<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></svg>'
+};
+
+// ---------------------------------------------------------------------------
+// Documentation structure
+// ---------------------------------------------------------------------------
+const docStructure = [
+  { file: 'index.md', title: 'Introduction', group: 'Getting started' },
+  { file: 'syntax.md', title: 'Syntax', group: 'Getting started' },
+  { file: 'types.md', title: 'Type system', group: 'Core language' },
+  { file: 'control-flow.md', title: 'Control flow', group: 'Core language' },
+  { file: 'functions.md', title: 'Functions', group: 'Core language' },
+  { file: 'blueprints.md', title: 'Blueprint specifications', group: 'Core language' },
+  { file: 'operators.md', title: 'Operations', group: 'Core language' },
+  { file: 'memory.md', title: 'Memory management', group: 'Runtime' },
+  { file: 'concurrency.md', title: 'Concurrency', group: 'Runtime' },
+  { file: 'exceptions.md', title: 'Exception handling', group: 'Runtime' },
+  { file: 'modules.md', title: 'Modules', group: 'Libraries' },
+  { file: 'stdlib.md', title: 'Standard library', group: 'Libraries' },
+  { file: 'examples.md', title: 'Examples', group: 'Libraries' }
+];
+
+const repositoryUrl = 'https://github.com/twanman1412/blueprint';
+
+// ---------------------------------------------------------------------------
+// Markdown rendering
+// ---------------------------------------------------------------------------
+function renderChapter(markdown, slug) {
+  const headings = [];
+  const seen = new Map();
+  const renderer = new marked.Renderer();
+
+  renderer.heading = function (html, level) {
+    const text = stripTags(html);
+    if (level === 1) {
+      return `<h1>${html}</h1>\n`;
+    }
+    const base = githubSlug(text);
+    const count = seen.get(base) || 0;
+    seen.set(base, count + 1);
+    const id = count === 0 ? base : `${base}-${count}`;
+    if (level <= 4) {
+      headings.push({ level, id, text, html });
+    }
+    return `<h${level} id="${slug}--${id}">${html}` +
+      `<a class="heading-anchor" href="#${slug}/${id}" aria-label="Link to this section">#</a></h${level}>\n`;
+  };
+
+  renderer.code = function (code, infostring) {
+    const lang = (infostring || '').trim().split(/\s+/)[0];
+    const label = languageLabels[lang] || lang;
+    return `<div class="code-block">
+<div class="code-header"><span class="code-lang">${escapeHtml(label)}</span>` +
+      `<button type="button" class="copy-button" aria-label="Copy code">${icons.copy}<span>Copy</span></button></div>
+<pre><code class="hljs language-${escapeHtml(lang || 'text')}">${highlight(code, lang)}</code></pre>
+</div>\n`;
+  };
+
+  renderer.blockquote = function (quote) {
+    return `<aside class="callout">${icons.info}<div class="callout-body">${quote}</div></aside>\n`;
+  };
+
+  renderer.table = function (header, rows) {
+    return `<div class="table-wrap"><table>\n<thead>\n${header}</thead>\n` +
+      `${rows ? `<tbody>${rows}</tbody>` : ''}</table></div>\n`;
+  };
+
+  // Links between pages (`types.md#arrays`) and within a page (`#arrays`)
+  // become routes of the single-page site.
+  const defaultLink = marked.Renderer.prototype.link;
+  renderer.link = function (href, title, text) {
+    let target = href;
+    const page = href && href.match(/^([\w-]+)\.md(?:#(.*))?$/);
+    if (page) {
+      const targetSlug = page[1];
+      target = page[2] ? `#${targetSlug}/${page[2]}` : `#${targetSlug}`;
+    } else if (href && href.startsWith('#')) {
+      target = `#${slug}/${href.slice(1)}`;
+    }
+    const html = defaultLink.call(this, target, title, text);
+    return /^https?:/.test(target) ? html.replace('<a ', '<a target="_blank" rel="noopener" ') : html;
+  };
+
+  const html = marked.parse(markdown, { renderer, gfm: true, breaks: false });
+  return { html, headings };
+}
+
+// ---------------------------------------------------------------------------
+// Build
+// ---------------------------------------------------------------------------
+const buildDir = path.join(__dirname, 'build');
+// Start from an empty output directory so removed files do not linger.
+fs.rmSync(buildDir, { recursive: true, force: true });
+fs.mkdirSync(buildDir, { recursive: true });
+
+for (const asset of ['styles.css', 'app.js']) {
+  fs.copyFileSync(path.join(__dirname, 'src', asset), path.join(buildDir, asset));
+}
+
+// Logo: logo.svg (light) and logo-dark.svg (dark). At small sizes (top bar,
+// favicon) the view box is cropped to the centre of the logo's drawing grid,
+// so the mark stays legible.
+const cropLogo = svg => svg.replace(/<svg[^>]*>/, tag => tag
+  .replace(/viewBox="[^"]*"/, 'viewBox="256 256 512 512"')
+  .replace(/\s(width|height)="[^"]*"/g, ''));
+
+fs.mkdirSync(path.join(buildDir, 'img'), { recursive: true });
+for (const [source, mark] of [['logo.svg', 'logo-mark.svg'], ['logo-dark.svg', 'logo-mark-dark.svg']]) {
+  const svg = fs.readFileSync(path.join(__dirname, source), 'utf8');
+  fs.writeFileSync(path.join(buildDir, 'img', source), svg);
+  fs.writeFileSync(path.join(buildDir, 'img', mark), cropLogo(svg));
+}
+
+// Favicon: the light logo plus a style block that switches it to the dark
+// palette (the colours of logo-dark.svg) when the browser is in dark mode.
+const logoDarkPalette = {
+  '#F0F6F2': '#101414', // background -> surface
+  '#DCE2DE': '#262B2A', // grid -> surface-container-high
+  '#07524E': '#80D5CB', // mark -> primary
+  '#A2500A': '#FFB68E'  // accent -> secondary
+};
+const darkRules = Object.entries(logoDarkPalette).map(([light, dark]) =>
+  `[fill="${light}"]{fill:${dark}}[stroke="${light}"]{stroke:${dark}}`).join('');
+const faviconSvg = cropLogo(fs.readFileSync(path.join(__dirname, 'logo.svg'), 'utf8'))
+  .replace(/(<svg[^>]*>)/, `$1\n<style>@media (prefers-color-scheme: dark){${darkRules}}</style>`);
+fs.writeFileSync(path.join(buildDir, 'favicon.svg'), faviconSvg);
+
+const chapters = [];
+docStructure.forEach(doc => {
   const filePath = path.join(__dirname, 'docs', doc.file);
-  
-  if (fs.existsSync(filePath)) {
-    const content = fs.readFileSync(filePath, 'utf8');
-    const htmlContent = marked(content);
-    const anchor = doc.title.toLowerCase().replace(/\s+/g, '-').replace(/[^\w-]/g, '');
-    
-    // Extract headings from markdown content
-    const headings = extractHeadings(content);
-    
-    sections.push({
-      id: `section-${index}`,
-      title: doc.title,
-      content: htmlContent,
-      anchor: anchor,
-      index: index,
-      headings: headings
-    });
-    
-    sidebarData.push({
-      index: index,
-      title: doc.title,
-      headings: headings
-    });
-  } else {
+  if (!fs.existsSync(filePath)) {
     console.warn(`Warning: ${doc.file} not found, skipping...`);
+    return;
+  }
+  const slug = path.basename(doc.file, '.md');
+  const { html, headings } = renderChapter(fs.readFileSync(filePath, 'utf8'), slug);
+  chapters.push({
+    slug,
+    number: chapters.length + 1,
+    navTitle: doc.title,
+    title: doc.title,
+    group: doc.group,
+    html,
+    headings
+  });
+});
+
+// Warn about internal links that do not lead anywhere.
+const allIds = new Set();
+chapters.forEach(c => c.headings.forEach(h => allIds.add(`${c.slug}/${h.id}`)));
+chapters.forEach(c => {
+  for (const [, target] of c.html.matchAll(/href="#([\w-]+\/[^"]+)"/g)) {
+    if (!allIds.has(target)) {
+      console.warn(`Warning: broken link in ${c.slug}.md to #${target}`);
+    }
   }
 });
 
-// Function to extract headings from markdown content
-function extractHeadings(content) {
-  const headings = [];
-  const lines = content.split('\n');
-  
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    
-    // Match markdown headings (## or ###)
-    const match = line.match(/^(#{2,4})\s+(.+)$/);
-    if (match) {
-      const level = match[1].length; // Number of # characters
-      const text = match[2].trim();
-      const id = text.toLowerCase()
-        .replace(/[^\w\s-]/g, '') // Remove special characters except spaces and hyphens
-        .replace(/\s+/g, '-')     // Replace spaces with hyphens
-        .replace(/-+/g, '-')      // Replace multiple hyphens with single
-        .replace(/^-|-$/g, '');   // Remove leading/trailing hyphens
-      
-      headings.push({
-        level: level,
-        text: text,
-        id: id,
-        line: i + 1
-      });
+const pad = n => String(n).padStart(2, '0');
+
+function sidebarHtml() {
+  const groups = [];
+  chapters.forEach(c => {
+    let group = groups.find(g => g.name === c.group);
+    if (!group) {
+      group = { name: c.group, chapters: [] };
+      groups.push(group);
     }
-  }
-  
-  return headings;
+    group.chapters.push(c);
+  });
+  return groups.map(group => `
+            <div class="nav-group">
+                <h2 class="nav-group-title">${group.name}</h2>
+                <ul class="nav-list">
+${group.chapters.map(c => `                    <li><a class="nav-link" href="#${c.slug}" data-chapter="${c.slug}"><span class="nav-number">${pad(c.number)}</span><span>${c.navTitle}</span></a></li>`).join('\n')}
+                </ul>
+            </div>`).join('');
 }
 
-// Generate sidebar HTML
-function generateSidebarHTML() {
-  return sidebarData.map(section => {
-    const hasSubheadings = section.headings.length > 0;
-    
-    return `
-      <li class="toc-section" data-section="${section.index}">
-        <div class="toc-section-header" onclick="toggleSection(${section.index})" data-section="${section.index}">
-          <span class="toc-number">${section.index + 1}</span>
-          <span class="toc-title">${section.title}</span>
-          ${hasSubheadings ? '<span class="toc-toggle">▶</span>' : ''}
-        </div>
-        ${hasSubheadings ? `
-          <ul class="toc-subsections">
-            ${section.headings.map(heading => `
-              <li class="toc-subitem level-${heading.level}" data-section="${section.index}" data-heading="${heading.id}">
-                <a href="#" onclick="showSectionAndHeading(${section.index}, '${heading.id}'); return false;">
-                  ${heading.text}
-                </a>
-              </li>
-            `).join('')}
-          </ul>
-        ` : ''}
-      </li>
-    `;
-  }).join('');
+function chaptersHtml() {
+  return chapters.map(c => `
+                <article class="chapter" id="chapter-${c.slug}" data-chapter="${c.slug}">
+                    <p class="chapter-eyebrow"><span>Chapter ${pad(c.number)}</span><span class="sep">/</span><span class="group">${c.group}</span></p>
+                    <div class="prose">
+${c.html}
+                    </div>
+                </article>`).join('');
 }
 
-const tableOfContentsHtml = generateSidebarHTML();
+// Data for the client script; `<` is escaped so the JSON cannot close the script tag.
+const clientData = JSON.stringify({
+  chapters: chapters.map(({ slug, number, navTitle, title, group, headings }) =>
+    ({ slug, number, navTitle, title, group, headings }))
+}).replace(/</g, '\\u003c');
 
-// Generate JavaScript sections data
-const sectionsData = JSON.stringify(sections.map(s => ({
-  id: s.id,
-  title: s.title,
-  content: s.content,
-  index: s.index,
-  headings: s.headings
-})));
+const stdlib = chapters.find(c => c.slug === 'stdlib');
 
-// Create the complete HTML page
 const htmlPage = `<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme-pref="auto">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>BluePrint Programming Language Documentation</title>
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css">
-    <link rel="icon" type="image/png" sizes="32x32" href="img/bluePrint_logo/BluePrint_logo_32px.png">
-    <link rel="icon" type="image/png" sizes="16x16" href="img/bluePrint_logo/BluePrint_logo_16px.png">
-    <style>
-        :root {
-            --primary-blue: #2563eb;
-            --secondary-blue: #1e40af;
-            --light-blue: #dbeafe;
-            --dark-blue: #1e3a8a;
-            --gray-50: #f9fafb;
-            --gray-100: #f3f4f6;
-            --gray-200: #e5e7eb;
-            --gray-300: #d1d5db;
-            --gray-600: #4b5563;
-            --gray-700: #374151;
-            --gray-800: #1f2937;
-            --gray-900: #111827;
-            --success-green: #10b981;
-            --warning-orange: #f59e0b;
-            
-            /* Light theme colors */
-            --bg-primary: #ffffff;
-            --bg-secondary: #f8fafc;
-            --bg-gradient-start: #f1f5f9;
-            --bg-gradient-end: #e2e8f0;
-            --text-primary: #1f2937;
-            --text-secondary: #374151;
-            --text-muted: #6b7280;
-            --border-color: #e5e7eb;
-            --code-bg: #f1f5f9;
-            --code-border: #cbd5e1;
-            --pre-bg: #334155;
-            --pre-text: #f1f5f9;
-            --toc-bg-start: #dbeafe;
-            --toc-bg-end: #f0f9ff;
-            --blockquote-bg: #fffbeb;
-            --table-hover: #f9fafb;
-            --sidebar-bg: #f8fafc;
-            --sidebar-border: #e5e7eb;
-        }
-
-        @media (prefers-color-scheme: dark) {
-            :root {
-                /* Dark theme colors */
-                --bg-primary: #1e293b;
-                --bg-secondary: #0f172a;
-                --bg-gradient-start: #020617;
-                --bg-gradient-end: #0f172a;
-                --text-primary: #f1f5f9;
-                --text-secondary: #cbd5e1;
-                --text-muted: #94a3b8;
-                --border-color: #334155;
-                --code-bg: #0f172a;
-                --code-border: #475569;
-                --pre-bg: #020617;
-                --pre-text: #e2e8f0;
-                --toc-bg-start: #1e3a8a;
-                --toc-bg-end: #1e40af;
-                --blockquote-bg: #451a03;
-                --table-hover: #334155;
-                --sidebar-bg: #0f172a;
-                --sidebar-border: #334155;
-                
-                /* Adjust other colors for dark theme */
-                --primary-blue: #3b82f6;
-                --secondary-blue: #2563eb;
-                --light-blue: #1e3a8a;
-                --dark-blue: #3b82f6;
-                --success-green: #34d399;
-                --warning-orange: #fbbf24;
-                --gray-50: #1e293b;
-                --gray-100: #334155;
-                --gray-200: #475569;
-                --gray-300: #64748b;
-                --gray-600: #94a3b8;
-                --gray-700: #cbd5e1;
-                --gray-800: #e2e8f0;
-                --gray-900: #f1f5f9;
+    <title>BluePrint documentation</title>
+    <meta name="description" content="Documentation for the BluePrint programming language.">
+    <meta name="theme-color" content="#F7FAF8" media="(prefers-color-scheme: light)">
+    <meta name="theme-color" content="#101414" media="(prefers-color-scheme: dark)">
+    <link rel="icon" type="image/svg+xml" sizes="any" href="favicon.svg">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Outfit:wght@600;700&display=swap">
+    <link rel="stylesheet" href="styles.css">
+    <script>
+        (function () {
+            var theme = null;
+            try { theme = localStorage.getItem('theme'); } catch (e) {}
+            if (theme === 'light' || theme === 'dark') {
+                document.documentElement.dataset.theme = theme;
+                document.documentElement.dataset.themePref = theme;
             }
-        }
-
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
-
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'Cantarell', sans-serif;
-            line-height: 1.7;
-            color: var(--text-primary);
-            background: var(--bg-secondary);
-            min-height: 100vh;
-            transition: background-color 0.3s ease, color 0.3s ease;
-            display: flex;
-            flex-direction: column;
-        }
-
-        .header {
-            background: linear-gradient(135deg, var(--primary-blue) 0%, var(--secondary-blue) 100%);
-            color: white;
-            padding: 1rem 0;
-            text-align: center;
-            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-            position: relative;
-            overflow: hidden;
-            z-index: 1000;
-        }
-
-        .header::before {
-            content: '';
-            position: absolute;
-            top: 0;
-            left: 0;
-            right: 0;
-            bottom: 0;
-            background: url('img/bluePrint_banner/BluePrint_banner_top.png') center/cover;
-            opacity: 0.1;
-            z-index: 0;
-        }
-
-        .header-content {
-            position: relative;
-            z-index: 1;
-            max-width: 1200px;
-            margin: 0 auto;
-            padding: 0 2rem;
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-        }
-
-        .logo-section {
-            display: flex;
-            align-items: center;
-            gap: 1rem;
-        }
-
-        .logo {
-            width: 48px;
-            height: 48px;
-            filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.2));
-        }
-
-        .header h1 {
-            font-size: 1.75rem;
-            font-weight: 800;
-            margin: 0;
-            text-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-            border: none;
-            color: white;
-        }
-
-        .theme-toggle {
-            background: rgba(255, 255, 255, 0.1);
-            border: 1px solid rgba(255, 255, 255, 0.2);
-            color: white;
-            border-radius: 8px;
-            padding: 0.5rem 1rem;
-            cursor: pointer;
-            font-size: 0.875rem;
-            transition: all 0.2s ease;
-            backdrop-filter: blur(10px);
-        }
-
-        .theme-toggle:hover {
-            background: rgba(255, 255, 255, 0.2);
-            transform: translateY(-1px);
-        }
-
-        .main-container {
-            display: flex;
-            flex: 1;
-            height: calc(100vh - 100px);
-            overflow: hidden;
-        }
-
-        .sidebar {
-            width: 280px;
-            background: var(--sidebar-bg);
-            border-right: 1px solid var(--sidebar-border);
-            padding: 1.5rem;
-            overflow-y: auto;
-            transition: background-color 0.3s ease, border-color 0.3s ease;
-            box-shadow: 2px 0 4px rgba(0, 0, 0, 0.05);
-            position: fixed;
-            left: 0;
-            top: 100px;
-            height: calc(100vh - 100px);
-            z-index: 100;
-        }
-
-        .sidebar h2 {
-            color: var(--dark-blue);
-            margin-bottom: 1rem;
-            font-size: 1.25rem;
-            display: flex;
-            align-items: center;
-            border: none;
-            padding: 0;
-        }
-
-        .sidebar h2::before {
-            content: '📋';
-            margin-right: 0.5rem;
-        }
-
-        .toc-list {
-            list-style: none;
-            padding: 0;
-            margin: 0;
-        }
-
-        .toc-section {
-            margin: 0.25rem 0;
-            border-radius: 8px;
-            transition: all 0.2s ease;
-        }
-
-        .toc-section.active {
-            background: linear-gradient(135deg, var(--primary-blue), var(--secondary-blue));
-            color: white;
-            box-shadow: 0 2px 8px rgba(37, 99, 235, 0.3);
-        }
-
-        .toc-section.expanded .toc-toggle {
-            transform: rotate(90deg);
-        }
-
-        .toc-section-header {
-            display: flex;
-            align-items: center;
-            padding: 0.75rem;
-            color: var(--text-secondary);
-            border-radius: 8px;
-            transition: all 0.2s ease;
-            cursor: pointer;
-            user-select: none;
-        }
-
-        .toc-section.active .toc-section-header {
-            color: white;
-        }
-
-        .toc-section:not(.active):hover .toc-section-header {
-            background: var(--bg-primary);
-            transform: translateX(4px);
-            color: var(--primary-blue);
-        }
-
-        .toc-number {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            width: 24px;
-            height: 24px;
-            background: var(--primary-blue);
-            color: white;
-            border-radius: 50%;
-            font-size: 0.75rem;
-            font-weight: 600;
-            margin-right: 0.75rem;
-            flex-shrink: 0;
-        }
-
-        .toc-section.active .toc-number {
-            background: rgba(255, 255, 255, 0.2);
-        }
-
-        .toc-title {
-            flex: 1;
-            font-weight: 500;
-        }
-
-        .toc-toggle {
-            font-size: 0.8rem;
-            transition: transform 0.2s ease;
-            margin-left: 0.5rem;
-            color: var(--text-muted);
-        }
-
-        .toc-section.active .toc-toggle {
-            color: rgba(255, 255, 255, 0.8);
-        }
-
-        .toc-subsections {
-            list-style: none;
-            padding: 0;
-            margin: 0;
-            max-height: 0;
-            overflow: hidden;
-            transition: max-height 0.3s ease, padding 0.3s ease;
-            background: rgba(0, 0, 0, 0.05);
-            border-radius: 0 0 8px 8px;
-        }
-
-        .toc-section.expanded .toc-subsections {
-            max-height: 500px;
-            padding: 0.5rem 0;
-        }
-
-        .toc-section.active .toc-subsections {
-            background: rgba(255, 255, 255, 0.1);
-        }
-
-        .toc-subitem {
-            margin: 0;
-            transition: all 0.2s ease;
-        }
-
-        .toc-subitem a {
-            display: block;
-            padding: 0.4rem 1rem 0.4rem 2.5rem;
-            color: var(--text-muted);
-            text-decoration: none;
-            font-size: 0.875rem;
-            transition: all 0.2s ease;
-            border-radius: 4px;
-            margin: 0 0.5rem;
-        }
-
-        .toc-subitem.level-3 a {
-            padding-left: 3rem;
-            font-size: 0.825rem;
-        }
-
-        .toc-subitem.level-4 a {
-            padding-left: 3.5rem;
-            font-size: 0.8rem;
-        }
-
-        .toc-section.active .toc-subitem a {
-            color: rgba(255, 255, 255, 0.8);
-        }
-
-        .toc-subitem:hover a,
-        .toc-subitem.active a {
-            background: var(--bg-primary);
-            color: var(--primary-blue);
-            transform: translateX(4px);
-        }
-
-        .toc-section.active .toc-subitem:hover a,
-        .toc-section.active .toc-subitem.active a {
-            background: rgba(255, 255, 255, 0.2);
-            color: white;
-        }
-
-        .content-area {
-            flex: 1;
-            background: var(--bg-primary);
-            overflow-y: auto;
-            overflow-x: hidden;
-            position: relative;
-            transition: background-color 0.3s ease;
-            margin-left: 280px;
-            height: calc(100vh - 100px);
-        }
-
-        .content-wrapper {
-            max-width: 800px;
-            margin: 0 auto;
-            padding: 2rem;
-        }
-
-        .section-content {
-            display: none;
-            animation: fadeIn 0.4s ease-out;
-        }
-
-        .section-content.active {
-            display: block;
-        }
-
-        .pagination {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-top: 3rem;
-            padding-top: 2rem;
-            border-top: 1px solid var(--border-color);
-        }
-
-        .pagination-btn {
-            display: flex;
-            align-items: center;
-            gap: 0.5rem;
-            background: var(--primary-blue);
-            color: white;
-            border: none;
-            padding: 0.75rem 1.5rem;
-            border-radius: 8px;
-            text-decoration: none;
-            transition: all 0.2s ease;
-            cursor: pointer;
-            font-size: 0.9rem;
-        }
-
-        .pagination-btn:hover {
-            background: var(--secondary-blue);
-            transform: translateY(-1px);
-            box-shadow: 0 4px 8px rgba(37, 99, 235, 0.3);
-        }
-
-        .pagination-btn:disabled {
-            background: var(--gray-300);
-            cursor: not-allowed;
-            transform: none;
-            box-shadow: none;
-        }
-
-        .pagination-btn:disabled:hover {
-            background: var(--gray-300);
-        }
-
-        .pagination-info {
-            color: var(--text-muted);
-            font-size: 0.875rem;
-        }
-
-        h1, h2, h3, h4, h5, h6 {
-            color: var(--text-primary);
-            margin-top: 2rem;
-            margin-bottom: 1rem;
-            font-weight: 700;
-            line-height: 1.3;
-        }
-
-        h1 {
-            font-size: 2.5rem;
-            border-bottom: 3px solid var(--primary-blue);
-            padding-bottom: 1rem;
-            position: relative;
-            margin-top: 0;
-        }
-
-        h1::after {
-            content: '';
-            position: absolute;
-            bottom: -3px;
-            left: 0;
-            width: 60px;
-            height: 3px;
-            background: var(--success-green);
-        }
-
-        h2 {
-            font-size: 2rem;
-            border-bottom: 2px solid var(--border-color);
-            padding-bottom: 0.5rem;
-            color: var(--dark-blue);
-        }
-
-        h3 {
-            font-size: 1.5rem;
-            color: var(--primary-blue);
-        }
-
-        h4 {
-            font-size: 1.25rem;
-            color: var(--text-secondary);
-        }
-
-        p {
-            margin-bottom: 1.5rem;
-            color: var(--text-secondary);
-        }
-
-        code {
-            background: var(--code-bg);
-            padding: 0.25rem 0.5rem;
-            border-radius: 4px;
-            font-family: 'JetBrains Mono', 'Fira Code', 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
-            font-size: 0.9em;
-            color: var(--primary-blue);
-            border: 1px solid var(--code-border);
-            transition: background-color 0.3s ease, border-color 0.3s ease;
-        }
-
-        pre {
-            background: var(--pre-bg);
-            color: var(--pre-text);
-            padding: 1.5rem;
-            border-radius: 8px;
-            overflow-x: auto;
-            margin: 1.5rem 0;
-            border-left: 4px solid var(--primary-blue);
-            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
-            position: relative;
-            transition: background-color 0.3s ease;
-        }
-
-        pre::before {
-            content: '';
-            position: absolute;
-            top: 0;
-            left: 0;
-            right: 0;
-            height: 3px;
-            background: linear-gradient(90deg, var(--primary-blue), var(--success-green));
-        }
-
-        pre code {
-            background: transparent;
-            padding: 0;
-            border: none;
-            color: inherit;
-            font-size: 0.875rem;
-        }
-
-        blockquote {
-            border-left: 4px solid var(--warning-orange);
-            padding: 1rem 1.5rem;
-            margin: 1.5rem 0;
-            background: var(--blockquote-bg);
-            border-radius: 0 8px 8px 0;
-            color: var(--text-secondary);
-            position: relative;
-            transition: background-color 0.3s ease;
-        }
-
-        blockquote::before {
-            content: '💡';
-            position: absolute;
-            top: 1rem;
-            left: -2px;
-            background: var(--warning-orange);
-            color: white;
-            width: 24px;
-            height: 24px;
-            border-radius: 50%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 12px;
-        }
-
-        table {
-            width: 100%;
-            border-collapse: collapse;
-            margin: 2rem 0;
-            background: var(--bg-primary);
-            border-radius: 8px;
-            overflow: hidden;
-            box-shadow: 0 2px 10px rgba(0, 0, 0, 0.1);
-            transition: background-color 0.3s ease;
-        }
-
-        th, td {
-            padding: 1rem;
-            text-align: left;
-            border-bottom: 1px solid var(--border-color);
-        }
-
-        th {
-            background: linear-gradient(135deg, var(--primary-blue), var(--secondary-blue));
-            color: white;
-            font-weight: 600;
-            text-transform: uppercase;
-            font-size: 0.875rem;
-            letter-spacing: 0.025em;
-        }
-
-        tr:hover {
-            background: var(--table-hover);
-        }
-
-        ul, ol {
-            margin: 1rem 0 1.5rem 2rem;
-            color: var(--text-secondary);
-        }
-
-        li {
-            margin: 0.5rem 0;
-        }
-
-        a {
-            color: var(--primary-blue);
-            text-decoration: none;
-            transition: color 0.2s ease;
-        }
-
-        a:hover {
-            color: var(--secondary-blue);
-            text-decoration: underline;
-        }
-
-        .footer {
-            text-align: center;
-            padding: 2rem;
-            color: var(--text-muted);
-            border-top: 1px solid var(--border-color);
-        }
-
-        /* Enhanced syntax highlighting for better visibility */
-        .hljs {
-            background: var(--pre-bg) !important;
-            color: var(--pre-text) !important;
-        }
-
-        /* Light theme syntax highlighting */
-        @media (prefers-color-scheme: light) {
-            .hljs-keyword,
-            .hljs-built_in {
-                color: #d73a49 !important;
-            }
-
-            .hljs-string {
-                color: #032f62 !important;
-            }
-
-            .hljs-comment {
-                color: #6a737d !important;
-                font-style: italic;
-            }
-
-            .hljs-number {
-                color: #005cc5 !important;
-            }
-
-            .hljs-type {
-                color: #6f42c1 !important;
-                font-weight: 600;
-            }
-
-            .hljs-variable {
-                color: #e36209 !important;
-            }
-
-            .hljs-function {
-                color: #6f42c1 !important;
-            }
-
-            .hljs-title {
-                color: #6f42c1 !important;
-            }
-        }
-
-        /* Dark theme syntax highlighting */
-        @media (prefers-color-scheme: dark) {
-            .hljs-keyword,
-            .hljs-built_in {
-                color: #ff7b72 !important;
-            }
-
-            .hljs-string {
-                color: #a5d6ff !important;
-            }
-
-            .hljs-comment {
-                color: #8b949e !important;
-                font-style: italic;
-            }
-
-            .hljs-number {
-                color: #79c0ff !important;
-            }
-
-            .hljs-type {
-                color: #ffa657 !important;
-                font-weight: 600;
-            }
-
-            .hljs-variable {
-                color: #ffa657 !important;
-            }
-
-            .hljs-function {
-                color: #d2a8ff !important;
-            }
-
-            .hljs-title {
-                color: #d2a8ff !important;
-            }
-        }
-
-        /* Manual light theme syntax highlighting */
-        .theme-manual-light .hljs-keyword,
-        .theme-manual-light .hljs-built_in {
-            color: #d73a49 !important;
-        }
-
-        .theme-manual-light .hljs-string {
-            color: #032f62 !important;
-        }
-
-        .theme-manual-light .hljs-comment {
-            color: #6a737d !important;
-            font-style: italic;
-        }
-
-        .theme-manual-light .hljs-number {
-            color: #005cc5 !important;
-        }
-
-        .theme-manual-light .hljs-type {
-            color: #6f42c1 !important;
-            font-weight: 600;
-        }
-
-        .theme-manual-light .hljs-variable {
-            color: #e36209 !important;
-        }
-
-        .theme-manual-light .hljs-function {
-            color: #6f42c1 !important;
-        }
-
-        .theme-manual-light .hljs-title {
-            color: #6f42c1 !important;
-        }
-
-        /* Manual dark theme syntax highlighting */
-        .theme-manual-dark .hljs-keyword,
-        .theme-manual-dark .hljs-built_in {
-            color: #ff7b72 !important;
-        }
-
-        .theme-manual-dark .hljs-string {
-            color: #a5d6ff !important;
-        }
-
-        .theme-manual-dark .hljs-comment {
-            color: #8b949e !important;
-            font-style: italic;
-        }
-
-        .theme-manual-dark .hljs-number {
-            color: #79c0ff !important;
-        }
-
-        .theme-manual-dark .hljs-type {
-            color: #ffa657 !important;
-            font-weight: 600;
-        }
-
-        .theme-manual-dark .hljs-variable {
-            color: #ffa657 !important;
-        }
-
-        .theme-manual-dark .hljs-function {
-            color: #d2a8ff !important;
-        }
-
-        .theme-manual-dark .hljs-title {
-            color: #d2a8ff !important;
-        }
-
-        /* Responsive design */
-        @media (max-width: 768px) {
-            .sidebar {
-                position: static;
-                width: 100%;
-                height: auto;
-                max-height: 200px;
-                padding: 1rem;
-                border-right: none;
-                border-bottom: 1px solid var(--sidebar-border);
-                top: auto;
-                left: auto;
-            }
-            
-            .main-container {
-                flex-direction: column;
-                height: auto;
-                overflow: visible;
-            }
-            
-            .content-area {
-                margin-left: 0;
-                height: auto;
-                overflow-y: visible;
-            }
-            
-            .content-wrapper {
-                padding: 1rem;
-            }
-            
-            .header-content {
-                flex-direction: column;
-                gap: 1rem;
-            }
-            
-            .logo-section {
-                justify-content: center;
-            }
-            
-            .theme-toggle {
-                width: fit-content;
-            }
-
-            h1 {
-                font-size: 2rem;
-            }
-            
-            pre {
-                padding: 1rem;
-                font-size: 0.8rem;
-            }
-        }
-
-        /* Smooth scrolling */
-        html {
-            scroll-behavior: smooth;
-        }
-
-        /* Loading animation */
-        @keyframes fadeIn {
-            from { opacity: 0; transform: translateY(20px); }
-            to { opacity: 1; transform: translateY(0); }
-        }
-
-        /* Manual theme toggle styles */
-        .theme-manual-dark {
-            --bg-primary: #1e293b;
-            --bg-secondary: #0f172a;
-            --bg-gradient-start: #020617;
-            --bg-gradient-end: #0f172a;
-            --text-primary: #f1f5f9;
-            --text-secondary: #cbd5e1;
-            --text-muted: #94a3b8;
-            --border-color: #334155;
-            --code-bg: #0f172a;
-            --code-border: #475569;
-            --pre-bg: #020617;
-            --pre-text: #e2e8f0;
-            --toc-bg-start: #1e3a8a;
-            --toc-bg-end: #1e40af;
-            --blockquote-bg: #451a03;
-            --table-hover: #334155;
-            --sidebar-bg: #0f172a;
-            --sidebar-border: #334155;
-            --primary-blue: #3b82f6;
-            --secondary-blue: #2563eb;
-            --light-blue: #1e3a8a;
-            --dark-blue: #3b82f6;
-            --success-green: #34d399;
-            --warning-orange: #fbbf24;
-        }
-
-        .theme-manual-light {
-            --bg-primary: #ffffff;
-            --bg-secondary: #f8fafc;
-            --bg-gradient-start: #f1f5f9;
-            --bg-gradient-end: #e2e8f0;
-            --text-primary: #1f2937;
-            --text-secondary: #374151;
-            --text-muted: #6b7280;
-            --border-color: #e5e7eb;
-            --code-bg: #f1f5f9;
-            --code-border: #cbd5e1;
-            --pre-bg: #334155;
-            --pre-text: #f1f5f9;
-            --toc-bg-start: #dbeafe;
-            --toc-bg-end: #f0f9ff;
-            --blockquote-bg: #fffbeb;
-            --table-hover: #f9fafb;
-            --sidebar-bg: #f8fafc;
-            --sidebar-border: #e5e7eb;
-            --primary-blue: #2563eb;
-            --secondary-blue: #1e40af;
-            --light-blue: #dbeafe;
-            --dark-blue: #1e3a8a;
-            --success-green: #10b981;
-            --warning-orange: #f59e0b;
-        }
-    </style>
+        })();
+    </script>
 </head>
 <body>
-    <header class="header">
-        <div class="header-content">
-            <div class="logo-section">
-                <img src="img/bluePrint_logo/BluePrint_logo_128px.png" alt="BluePrint Logo" class="logo">
-                <h1>BluePrint Documentation</h1>
+    <a class="skip-link" href="#main">Skip to content</a>
+
+    <header class="topbar">
+        <div class="topbar-inner">
+            <button type="button" class="button-icon menu-toggle" id="menu-toggle" aria-label="Open navigation" aria-controls="sidebar" aria-expanded="false">${icons.menu}</button>
+            <a class="brand" href="#${chapters[0].slug}">
+                <img class="logo-light" src="img/logo-mark.svg" alt="" width="28" height="28">
+                <img class="logo-dark" src="img/logo-mark-dark.svg" alt="" width="28" height="28">
+                <span>BluePrint</span>
+                <span class="brand-sub">Docs</span>
+            </a>
+            <nav class="topnav" aria-label="Primary">
+                <a href="#${chapters[0].slug}" data-nav="docs">Docs</a>
+${stdlib ? `                <a href="#${stdlib.slug}" data-nav="stdlib">Stdlib</a>\n` : ''}                <a href="${repositoryUrl}" target="_blank" rel="noopener">GitHub</a>
+            </nav>
+            <div class="topbar-actions">
+                <button type="button" class="search-trigger" id="search-trigger" aria-label="Search documentation">
+                    ${icons.search}
+                    <span class="search-trigger-label">Search docs</span>
+                    <kbd><span class="shortcut-mod">⌘</span>K</kbd>
+                </button>
+                <button type="button" class="button-icon theme-toggle" id="theme-toggle" aria-label="Theme: system">${icons.auto}${icons.light}${icons.dark}</button>
             </div>
-            <button class="theme-toggle" onclick="toggleTheme()">🌓 Toggle Theme</button>
         </div>
     </header>
-    
-    <div class="main-container">
-        <aside class="sidebar">
-            <h2>Table of Contents</h2>
-            <ul class="toc-list">
-                ${tableOfContentsHtml}
-            </ul>
-        </aside>
-        
-        <main class="content-area">
-            <div class="content-wrapper">
-                <div id="content-sections">
-                    <!-- Sections will be populated by JavaScript -->
-                </div>
-                
-                <div class="pagination">
-                    <button class="pagination-btn" id="prev-btn" onclick="previousSection()" disabled>
-                        ← Previous
-                    </button>
-                    <div class="pagination-info">
-                        <span id="current-section">1</span> of <span id="total-sections">${sections.length}</span>
-                    </div>
-                    <button class="pagination-btn" id="next-btn" onclick="nextSection()">
-                        Next →
-                    </button>
-                </div>
+
+    <div class="shell">
+        <nav class="sidebar" id="sidebar" aria-label="Chapters">${sidebarHtml()}
+        </nav>
+        <div class="scrim" id="scrim"></div>
+
+        <main class="main" id="main" tabindex="-1">
+            <div class="reading">${chaptersHtml()}
+
+                <nav class="pager" id="pager" aria-label="Previous and next chapter"></nav>
             </div>
-            
             <footer class="footer">
                 <p>BluePrint Programming Language Documentation</p>
-                <p>Built with ❤️ using the BluePrint documentation build system</p>
             </footer>
         </main>
-    </div>
-    
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
-    <script>
-        // Documentation sections data
-        const sections = ${sectionsData};
-        let currentSectionIndex = 0;
-        let currentHeadingId = null;
-        
-        // Initialize the documentation
-        function initDocumentation() {
-            renderSections();
-            showSection(0);
-            updatePagination();
-            addHeadingIds();
-            hljs.highlightAll();
-        }
-        
-        // Add IDs to all headings in the content for navigation
-        function addHeadingIds() {
-            sections.forEach((section, sectionIndex) => {
-                const sectionElement = document.getElementById(\`section-\${sectionIndex}\`);
-                if (sectionElement) {
-                    const headings = sectionElement.querySelectorAll('h2, h3, h4');
-                    
-                    section.headings.forEach(headingData => {
-                        const heading = Array.from(headings).find(h => 
-                            h.textContent.trim() === headingData.text
-                        );
-                        if (heading) {
-                            heading.id = \`section-\${sectionIndex}-\${headingData.id}\`;
-                        }
-                    });
-                }
-            });
-        }
-        
-        // Render all sections into the content area
-        function renderSections() {
-            const contentContainer = document.getElementById('content-sections');
-            contentContainer.innerHTML = sections.map((section, index) => \`
-                <div class="section-content" id="section-\${index}" data-section="\${index}">
-                    \${section.content}
-                </div>
-            \`).join('');
-        }
-        
-        // Show a specific section
-        function showSection(index) {
-            // Hide all sections
-            document.querySelectorAll('.section-content').forEach(section => {
-                section.classList.remove('active');
-            });
-            
-            // Update TOC active state
-            document.querySelectorAll('.toc-section').forEach(item => {
-                item.classList.remove('active');
-            });
-            
-            // Clear subitem active states
-            document.querySelectorAll('.toc-subitem').forEach(item => {
-                item.classList.remove('active');
-            });
-            
-            // Show the selected section
-            const targetSection = document.getElementById(\`section-\${index}\`);
-            const targetTocSection = document.querySelector(\`.toc-section[data-section="\${index}"]\`);
-            
-            if (targetSection && targetTocSection) {
-                targetSection.classList.add('active');
-                targetTocSection.classList.add('active');
-                currentSectionIndex = index;
-                currentHeadingId = null;
-                updatePagination();
-                
-                // Auto-expand the current section in TOC
-                targetTocSection.classList.add('expanded');
-                
-                // Scroll to top of content area
-                document.querySelector('.content-area').scrollTop = 0;
-                
-                // Re-highlight code blocks in the new section
-                targetSection.querySelectorAll('pre code').forEach(block => {
-                    hljs.highlightElement(block);
-                });
-            }
-        }
-        
-        // Show a specific section and scroll to a heading
-        function showSectionAndHeading(sectionIndex, headingId) {
-            // Hide all sections
-            document.querySelectorAll('.section-content').forEach(section => {
-                section.classList.remove('active');
-            });
-            
-            // Update TOC active state
-            document.querySelectorAll('.toc-section').forEach(item => {
-                item.classList.remove('active');
-            });
-            
-            // Clear subitem active states
-            document.querySelectorAll('.toc-subitem').forEach(item => {
-                item.classList.remove('active');
-            });
-            
-            // Show the selected section
-            const targetSection = document.getElementById(\`section-\${sectionIndex}\`);
-            const targetTocSection = document.querySelector(\`.toc-section[data-section="\${sectionIndex}"]\`);
-            
-            if (targetSection && targetTocSection) {
-                targetSection.classList.add('active');
-                targetTocSection.classList.add('active');
-                currentSectionIndex = sectionIndex;
-                currentHeadingId = headingId;
-                updatePagination();
-                
-                // Auto-expand the current section in TOC
-                targetTocSection.classList.add('expanded');
-                
-                // Re-highlight code blocks in the new section
-                targetSection.querySelectorAll('pre code').forEach(block => {
-                    hljs.highlightElement(block);
-                });
-                
-                // Wait for the section to be rendered, then scroll to heading
-                setTimeout(() => {
-                    const headingElement = document.getElementById(\`section-\${sectionIndex}-\${headingId}\`);
-                    if (headingElement) {
-                        const contentArea = document.querySelector('.content-area');
-                        const elementTop = headingElement.offsetTop - 20; // 20px offset for better visibility
-                        contentArea.scrollTo({
-                            top: elementTop,
-                            behavior: 'smooth'
-                        });
-                        
-                        // Highlight the current subitem
-                        const activeSubitem = document.querySelector(\`.toc-subitem[data-section="\${sectionIndex}"][data-heading="\${headingId}"]\`);
-                        if (activeSubitem) {
-                            activeSubitem.classList.add('active');
-                        }
-                    }
-                }, 50); // Reduced timeout for faster response
-            }
-        }
-        
-        // Toggle section expansion in TOC
-        function toggleSection(sectionIndex) {
-            const tocSection = document.querySelector(\`.toc-section[data-section="\${sectionIndex}"]\`);
-            if (tocSection) {
-                if (tocSection.classList.contains('expanded')) {
-                    tocSection.classList.remove('expanded');
-                } else {
-                    tocSection.classList.add('expanded');
-                }
-            }
-            
-            // If this section is not active, show it
-            if (currentSectionIndex !== sectionIndex) {
-                showSection(sectionIndex);
-            }
-        }
-        
-        // Navigate to previous section
-        function previousSection() {
-            if (currentSectionIndex > 0) {
-                showSection(currentSectionIndex - 1);
-            }
-        }
-        
-        // Navigate to next section
-        function nextSection() {
-            if (currentSectionIndex < sections.length - 1) {
-                showSection(currentSectionIndex + 1);
-            }
-        }
-        
-        // Update pagination buttons and info
-        function updatePagination() {
-            const prevBtn = document.getElementById('prev-btn');
-            const nextBtn = document.getElementById('next-btn');
-            const currentSpan = document.getElementById('current-section');
-            const totalSpan = document.getElementById('total-sections');
-            
-            prevBtn.disabled = currentSectionIndex === 0;
-            nextBtn.disabled = currentSectionIndex === sections.length - 1;
-            
-            currentSpan.textContent = currentSectionIndex + 1;
-            totalSpan.textContent = sections.length;
-        }
-        
-        // Keyboard navigation
-        document.addEventListener('keydown', function(e) {
-            if (e.key === 'ArrowLeft' && currentSectionIndex > 0) {
-                previousSection();
-            } else if (e.key === 'ArrowRight' && currentSectionIndex < sections.length - 1) {
-                nextSection();
-            }
-        });
-        
-        // Theme management
-        function toggleTheme() {
-            const body = document.body;
-            const currentTheme = localStorage.getItem('theme');
-            
-            if (currentTheme === 'dark') {
-                body.classList.remove('theme-manual-dark');
-                body.classList.add('theme-manual-light');
-                localStorage.setItem('theme', 'light');
-            } else if (currentTheme === 'light') {
-                body.classList.remove('theme-manual-light');
-                body.classList.remove('theme-manual-dark');
-                localStorage.removeItem('theme');
-            } else {
-                // Auto theme - toggle to dark
-                body.classList.add('theme-manual-dark');
-                localStorage.setItem('theme', 'dark');
-            }
-            
-            updateThemeButton();
-        }
-        
-        function updateThemeButton() {
-            const button = document.querySelector('.theme-toggle');
-            const currentTheme = localStorage.getItem('theme');
-            
-            if (currentTheme === 'dark') {
-                button.textContent = '🌙 Dark Mode';
-            } else if (currentTheme === 'light') {
-                button.textContent = '☀️ Light Mode';
-            } else {
-                button.textContent = '🌓 Auto Theme';
-            }
-        }
-        
-        // Initialize theme on page load
-        function initTheme() {
-            const savedTheme = localStorage.getItem('theme');
-            const body = document.body;
-            
-            if (savedTheme === 'dark') {
-                body.classList.add('theme-manual-dark');
-            } else if (savedTheme === 'light') {
-                body.classList.add('theme-manual-light');
-            }
-            
-            updateThemeButton();
-        }
-        
-        // Initialize everything when DOM is loaded
-        document.addEventListener('DOMContentLoaded', function() {
-            initTheme();
-            initDocumentation();
-        });
-    </script>
-</body>
-</html>`;
 
-// Write the HTML file
+        <aside class="toc" id="toc" aria-labelledby="toc-title">
+            <h2 class="toc-title" id="toc-title">On this page</h2>
+            <ul class="toc-list" id="toc-list"></ul>
+            <div class="toc-links">
+                <button type="button" id="back-to-top">${icons.arrowUp}Back to top</button>
+            </div>
+        </aside>
+    </div>
+
+    <div class="search-backdrop" id="search-backdrop">
+        <div class="search-dialog" role="dialog" aria-modal="true" aria-label="Search documentation">
+            <div class="search-field">
+                ${icons.search}
+                <input type="text" id="search-input" placeholder="Search chapters and sections" autocomplete="off" spellcheck="false"
+                    role="combobox" aria-expanded="true" aria-controls="search-results" aria-autocomplete="list">
+                <kbd>Esc</kbd>
+            </div>
+            <ul class="search-results" id="search-results" role="listbox" aria-label="Results"></ul>
+            <div class="search-footer">
+                <span><kbd>↑</kbd><kbd>↓</kbd> to move</span>
+                <span><kbd>↵</kbd> to open</span>
+            </div>
+        </div>
+    </div>
+
+    <script>window.BLUEPRINT_DOCS = ${clientData};</script>
+    <script src="app.js"></script>
+</body>
+</html>
+`;
+
 fs.writeFileSync(path.join(buildDir, 'index.html'), htmlPage);
 
 console.log('Documentation built successfully!');

@@ -273,7 +273,7 @@ export { List, Set };
 ```
 
 #### 3. Exporting Operation Instances
-Instances written with `implement ... for` (see [Scoped Instances](operators.md#scoped-instances-implement-for)) are exported and imported like blueprints, named as `Blueprint for Type`:
+Instances written with `implement ... for` (see [Scoped Instances](operators.md#scoped-instances-implement--for)) are exported and imported like blueprints, named as `Blueprint for Type`:
 
 ```blueprint
 // text/trim.bp

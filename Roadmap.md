@@ -1,6 +1,6 @@
 # BluePrint Language Roadmap
 
-This roadmap outlines the iterative development of the BluePrint programming language compiler. Each version builds only on features from earlier versions. The design decisions behind the items are recorded in [DesignReview.md](DesignReview.md) (D-numbers and P-numbers below refer to it).
+This roadmap outlines the iterative development of the BluePrint programming language compiler. Each version builds only on features from earlier versions.
 
 ## Phase 1: Foundation & Type System (v0.x)
 *Goal: Establish the runtime behavior, type system, and basic execution flow.*
