@@ -31,9 +31,14 @@ bool isActive = true;
 // Type inference (optional) - use sparingly
 var count = 42;        // inferred as i32
 var message = "Hello"; // inferred as str
+
+// Several variables of one type in one declaration
+i32 a = 10, b = 3;
 ```
 
-> **Best Practice**: The `var` keyword is provided as a backup for complex generic types like `Mutex<Lock<Array<List<Map<String, List<Lock<Set<String>>>>>>>>` where explicit typing becomes unwieldy. Avoid using `var` for simple types like `List<String>` where the type is clear and concise.
+Assignment (`=`, `+=`, ...) is a **statement**, not an expression: `x = y = 0;` and `if (x = 5)` are compile errors. `++` and `--` are expressions (see [Derived Operators](operators.md#derived-operators)).
+
+> **Best Practice**: The `var` keyword is provided as a backup for complex generic types like `Mutex<Lock<Array<List<Map<str, List<Lock<Set<str>>>>>>>>` where explicit typing becomes unwieldy. Avoid using `var` for simple types like `List<str>` where the type is clear and concise.
 
 ### Constants
 
@@ -52,20 +57,32 @@ final str DATABASE_CONNECTION_STRING = "jdbc:postgresql://localhost:5432/mydb";
 
 ### Primitive Type Literals
 ```blueprint
-// Integer literals
+// Integer literals take the declared type if the value fits
 i32 regularInt = 42;
-i64 bigInt = 123456L;
-u32 unsignedInt = 42u;
+i64 bigInt = 123456;
+u8 small = 250;
+// u8 tooBig = 300;     // COMPILE ERROR: 300 does not fit in u8
+u32 mask = 0xFF;        // Hexadecimal
+u8 bits = 0b1010;       // Binary
 
-// Floating point literals  
-f32 price = 19.99f;
+// Floating point literals
+f32 price = 19.99;
 f64 precise = 3.14159;
+
+// Fraction literals: constant expressions are evaluated exactly
+fr64 half = 1/2;
+fr64 third = 1/3;
+// i32 bad = 7/2;       // COMPILE ERROR: 7/2 is not an integer
 
 // Other literals
 bool flag = true;
 char letter = 'A';
+char newline = '\n';
+char smile = '\u{1F600}';   // any Unicode scalar value
 str text = "Hello World";
 ```
+
+Literals have no suffixes (`10u`, `2.5f` don't exist): a literal takes the type its context expects. Without a declared type (`var`, `Object`, a generic parameter), an integer is `i32` (or `i64`/`u64` if it doesn't fit), a non-integer constant like `1/3` is `fr64`, and a decimal literal is `f64`. See [Numeric literals](operators.md#numeric-literals).
 
 ### Array and Collection Literals
 ```blueprint
@@ -73,12 +90,21 @@ str text = "Hello World";
 i32[] numbers = {1, 2, 3, 4, 5};
 str[] names = {"Alice", "Bob", "Charlie"};
 
+// Arrays of a given length
+i32[] zeros = new i32[10];          // types with a zero value start zeroed
+str?[] slots = new str?[10];        // nullable elements start as null
+str[] blanks = new str[10]("");     // other types need a fill value
+
 // Dynamic collections (requires import)
 List<i32> intList = new ArrayList<i32>();
 Map<str, i32> nameToAge = new HashMap<str, i32>();
 ```
 
+`new T[n]` without a fill value is only allowed when `T` has a zero value: the numeric types, `bool` (`false`) and `char` (`'\0'`), and any nullable type `T?` (`null`). See [Arrays](types.md#arrays).
+
 ## Operators
+
+Operators are not built into the language. Each one is shorthand for a static method required by an **operation blueprint**: `a + b` calls `sumL(a, b)` from `Sum<T>`, `a < b` uses `cmpL(a, b)` from `Ord<T>`, and so on. Primitive types are real types that declare these blueprints (`primitive i32 : Sum<self>, ...`), so the examples below work out of the box. Your own classes can implement the same blueprints. See [Operations](operators.md) for the full system.
 
 ### Arithmetic Operators
 ```blueprint
@@ -93,6 +119,19 @@ a++;                    // Get and increment
 ++a;                    // Increment and get
 sum--;                  // Get and decrement
 --sum;                  // Decrement and get
+```
+
+Integer division truncates toward zero and `%` takes the sign of the left operand. Overflow and division by zero are contract violations, not silent wrap-around. See [Arithmetic Semantics](operators.md#arithmetic-semantics).
+
+### Bitwise Operators
+```blueprint
+u32 flags = 0b1010;
+u32 masked = flags & 0xF;   // AND
+u32 merged = flags | 0x1;   // OR
+u32 toggled = flags ^ 0x2;  // XOR
+u32 inverted = ~flags;      // NOT
+u32 shifted = flags << 2;   // Shift left
+u32 back = shifted >> 2;    // Shift right (arithmetic for signed types)
 ```
 
 ### Comparison Operators
@@ -110,7 +149,79 @@ bool greaterEq = (a >= b); // Greater than or equal
 bool result = (a > 0) && (b > 0);  // Logical AND
 bool result2 = (a < 0) || (b < 0); // Logical OR
 bool result3 = !(a == b);          // Logical NOT
+bool both = check1() & check2();   // Non-short-circuit AND: both calls run
+bool implies = (a > 0) ==> (b > 0); // Implication: false only if a > 0 and b <= 0
+bool same = (a > 0) <==> (b > 0);  // Equivalence
 ```
+
+`&&` and `||` short-circuit and only accept `bool`. They are among the few operators that cannot be defined for other types. `==>` and `<==>` are mostly used in [contracts](blueprints.md), but are ordinary `bool` operators that work anywhere.
+
+### Concatenation
+```blueprint
+i32[] joined = {1, 2} + {3};       // Arrays implement Sum<self>: {1, 2, 3}
+str greeting = "Hello, " + name;   // str implements Sum<self>
+str line = "Total: " + 42;         // str + any Printable value
+```
+
+### Conversions
+```blueprint
+i32 count = 300;
+i64 big = count;                   // Implicit: i32 widens losslessly to i64
+f64 ratio = count / 7.0;           // count widens to f64 for the division
+i8 small = (i8) (count / 3);       // Explicit: narrowing must be written as a cast
+// i8 bad = count;                 // COMPILE ERROR: i32 does not widen to i8
+```
+
+Only lossless conversions are implicit. Every other conversion is an explicit cast whose contract says what it does. See [Conversions](operators.md#conversions-castt-and-wident).
+
+### Null Handling
+```blueprint
+str? maybe = find("key");          // Only T? can be null
+u32? len = maybe?.length;          // Safe navigation
+str value = maybe ?? "default";    // Fallback when null
+```
+
+### User-Defined Operations
+```blueprint
+class Vec2 : Sum<self> {
+    public f64 x, y;
+
+    public static self sumL(self l, self r) {
+        return new Vec2(l.x + r.x, l.y + r.y);
+    }
+}
+
+Vec2 c = a + b;   // Vec2.sumL(a, b)
+```
+
+## Operator Precedence
+
+From highest to lowest. Operators on one line have the same precedence.
+
+| Level | Operators | Associativity |
+|-------|-----------|---------------|
+| 1 | `a.b`, `a?.b`, `a[i]`, `f(x)`, `a++`, `a--` | left |
+| 2 | `-a`, `!a`, `~a`, `++a`, `--a`, `(T) a`, `await a`, `new T(...)` | right (prefix) |
+| 3 | `a as T` | left |
+| 4 | `*`, `/`, `%` | left |
+| 5 | `+`, `-` | left |
+| 6 | `<<`, `>>` | left |
+| 7 | `&` | left |
+| 8 | `^` | left |
+| 9 | `\|` | left |
+| 10 | `..`, `..=` | none |
+| 11 | `??` | right |
+| 12 | `<`, `<=`, `>`, `>=`, `instanceof`, `implements` | none |
+| 13 | `==`, `!=` | none |
+| 14 | `&&` | left |
+| 15 | `\|\|` | left |
+| 16 | `==>`, `<==>` | `==>` right; `<==>` none |
+| 17 | `? :` | right |
+| 18 | `(params) => body` (lambda) | right |
+
+"None" means the operators can't be chained without parentheses: `a < b < c`, `a == b == c` and `a <==> b ==> c` are compile errors. Unlike C, the bitwise operators bind tighter than comparisons, so `flags & MASK == 0` means `(flags & MASK) == 0`. `??` binds tighter than comparisons, so `count ?? 0 > 5` means `(count ?? 0) > 5`.
+
+Assignments are statements and so have no precedence. Precedence never depends on the operand types: `a + b * c` parses the same for `i32` and for `Vec2`.
 
 ## Basic Control Flow
 
@@ -128,13 +239,18 @@ if (condition) {
 ### Loops
 ```blueprint
 // For loop
-for (i32 i = 0; i < 10; i++) {
+for (u32 i = 0; i < 10; i++) {
     // loop body
 }
 
-// Enhanced for loop
+// Enhanced for loop: anything Iterable, including arrays
 for (i32 item : array) {
     // iterate over array
+}
+
+// Range loop: 0..10 excludes 10, 0..=10 includes it
+for (u32 i : 0..10) {
+    // i = 0, 1, ..., 9
 }
 
 // While loop
@@ -158,13 +274,15 @@ switch (value) {
 }
 ```
 
+`switch` works on integer, `char` and `str` constants and falls through like C. `match` works on types and constants and never falls through. See [Control Flow](control-flow.md).
+
 ## Class Declarations
 
 ### Basic Class Syntax
 
 ```blueprint
-class ClassName : BlueprintName1, BlueprintName2 {
-    // Field declarations
+class ClassName : SuperClass, BlueprintName1, BlueprintName2 {
+    // Field declarations (private if no modifier is given)
     private Type fieldName;
     
     // Constructor
@@ -179,6 +297,13 @@ class ClassName : BlueprintName1, BlueprintName2 {
     }
 }
 ```
+
+A class extends at most one other class (implicitly `Object`) and can implement any number of blueprints. The superclass, if any, must come **first** in the `:` list. A class that leaves a blueprint method unimplemented must be declared `abstract`, and cannot be instantiated. There are no `abstract` methods: the unimplemented methods are the ones its blueprints specify.
+
+- **Visibility.** Members without an access modifier are `private`. Methods that implement a blueprint method are `public`, like the blueprint method.
+- **Dispatch.** All instance methods are virtual: a call through a `Shape` reference runs the override of the object's class. A `final` method cannot be overridden and a `final` class cannot be extended. An override of a `pure` method must itself be `pure`.
+- **Overloading.** A class may have several methods with the same name and different parameter types. A call picks an exact match first, then a match that needs one lossless widening per argument. If more than one candidate remains, the call is ambiguous and a compile error. A literal argument takes the parameter's type if it fits.
+- **Parameters.** There are no default parameter values, named arguments or varargs. Pass an array instead of varargs: `ArrayList.of({1, 2, 3})`.
 
 ### Class with Multiple Inheritance
 
@@ -201,14 +326,18 @@ class Shape : Drawable, Movable {
 
 Core language keywords include:
 
-**Declaration keywords**: `blueprint`, `class`, `enum`, `interface`  
-**Access modifiers**: `public`, `private`, `protected`, `static`, `final`  
-**Blueprint contracts**: `input`, `output`, `requires`, `ensures`, `default`, `throws`, `invariant`  
-**Control flow**: `if`, `else`, `while`, `for`, `do`, `switch`, `case`, `break`, `continue`, `return`  
+**Declaration keywords**: `blueprint`, `class`, `abstract`, `implement`, `primitive` (standard library only), `var`, `enum` (reserved)  
+**Modifiers**: `public`, `private`, `protected`, `static`, `final`  
+**Blueprint contracts**: `input`, `output`, `requires`, `ensures`, `default`, `throws`, `invariant`, `pure`, `overload`, `old`, `forall`, `exists`  
+**Control flow**: `if`, `else`, `while`, `for`, `in`, `do`, `switch`, `case`, `match`, `break`, `continue`, `return`  
+**Modules**: `import`, `export`, `from`, `bundle`  
 **Exception handling**: `try`, `catch`, `finally`, `throw`  
-**Type keywords**: `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64`, `bool`, `char`, `str`, `void`  
+**Type keywords**: `i8`, `i16`, `i32`, `i64`, `u8`, `u16`, `u32`, `u64`, `f32`, `f64`, `fr32`, `fr64`, `bool`, `char`, `str`, `void`, `self`  
 **Literals**: `true`, `false`, `null`  
 **Object operations**: `new`, `this`, `super`  
-**Concurrency**: `async`, `await`, `synchronized`, `volatile`
+**Type tests**: `instanceof`, `implements`, `as`, `when`  
+**Concurrency**: `async`, `await`, `synchronized`, `lockfree`, `volatile`
 
-For detailed information on types, see [Type System](types.md). For blueprint contracts, see [Blueprint Specifications](blueprints.md). For concurrency features, see [Concurrency](concurrency.md). For exception handling, see [Exception Handling](exceptions.md).
+Contract keywords stay reserved everywhere: a parameter or variable cannot be named `input`, `output`, `default` and so on.
+
+For detailed information on types, see [Type System](types.md). For blueprint contracts, see [Blueprint Specifications](blueprints.md). For operators and `self`, see [Operations](operators.md). For concurrency features, see [Concurrency](concurrency.md). For exception handling, see [Exception Handling](exceptions.md).

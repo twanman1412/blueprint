@@ -1,12 +1,44 @@
 # Exception Handling
 
-BluePrint provides a comprehensive exception handling system with a two-tier hierarchy that distinguishes between general program errors and contract violations.
+BluePrint separates two kinds of failure:
+
+- **Contract violations** are bugs: a caller broke a precondition, or an implementation broke a postcondition or invariant. They throw `BluePrintException`, and the compiler reports them at compile time whenever it can prove them. This includes the built-in contracts of the standard library: integer overflow, an index out of range, a failed cast.
+- **Exceptions** are expected failures that depend on the outside world: a missing file, a lost connection, malformed input. A blueprint lists them in its `throws` clause.
+
+## Requires or Throws?
+
+Because `requires` is checked before anything else runs, an exception can never cover the same case as a precondition. Pick one per case:
+
+| Use | When | Example |
+|-----|------|---------|
+| `requires` | The caller can know beforehand whether the call is valid | `requires: b != 0;`, `requires: index < length;` |
+| `throws` | Success depends on things the caller cannot check in advance | `throws: FileNotFoundException;` |
+
+```blueprint
+blueprint SafeMath {
+    // Dividing by zero is a caller bug: a precondition
+    public divide(a, b) {
+        input: a: f64, b: f64;
+        output: f64;
+        requires: b != 0.0;
+    }
+}
+
+blueprint ConfigLoader {
+    // Whether the file exists can change at any moment: an exception
+    public load(path) {
+        input: path: str;
+        output: Config;
+        throws: FileNotFoundException, ParseException;
+    }
+}
+```
+
+Writing both for the same case (`requires: b != 0.0;` together with an exceptional postcondition that only applies when `b == 0.0`) is pointless: the exception can never be thrown for that case, because the precondition is checked first.
+
+A precondition that could become false between the caller's check and the call, for example because another thread can change the state, belongs in `throws`. `requires: !channel.isClosed()` is racy; `throws: ChannelClosedException` is not.
 
 ## Standard Exception Hierarchy
-
-BluePrint provides a comprehensive set of built-in exception types for common error conditions:
-
-### Core Exception Types
 
 ```
 Exception (base type)
@@ -14,196 +46,108 @@ Exception (base type)
 │   ├── FileNotFoundException
 │   ├── NetworkException
 │   └── TimeoutException
-├── ArithmeticException
-│   ├── DivisionByZeroException
-│   ├── FractionOverflowException
-│   └── FractionDivisionByZeroException
-├── AccessException
-│   ├── NullPointerException
-│   ├── IndexOutOfBoundsException
-│   └── SecurityException
 ├── ParseException
-├── IllegalArgumentException
-└── BluePrintException (contract violations)
+├── SecurityException
+├── InterruptedException
+├── ChannelClosedException
+└── BluePrintException             (contract violations; never listed in throws)
 ```
 
-### Exception Usage Guidelines
+Your own exceptions extend `Exception` or one of its subclasses.
 
-#### 1. Arithmetic Exceptions
+Many errors that are exceptions in other languages are **contract violations** in BluePrint, because the built-in operations carry contracts:
+
+| Situation | Why it is a contract violation |
+|-----------|--------------------------------|
+| Array or string index out of range | `Index<u32, T>` requires `i < length` |
+| Integer overflow, fraction overflow | The arithmetic operations require the result to fit (see [Arithmetic Semantics](operators.md#arithmetic-semantics)) |
+| Integer or fraction division by zero | Integer and fraction `Div` require `r != 0` |
+| Out-of-range narrowing cast `(i8) 1000` | The `Cast` requires the value to fit |
+| Failed downcast `(Dog) animal`, cast of `null` to `T` | The cast requires the value to have the target type |
+| Comparing a floating-point NaN | `Eq`/`Ord` on floats require non-NaN operands |
+| Calling a method on an explicitly destroyed object | Methods require the object not to be destroyed (see [Explicit Destruction](memory.md#2-explicit-destruction)) |
+| Dereferencing `null` | Impossible: only `T?` can be null, and it must be checked first |
+
+Running out of memory and stack overflow are fatal errors. They terminate the program and cannot be caught.
+
+### Checked Exceptions and Blueprints
+
+Exceptions are checked at **blueprint boundaries**:
+
+- A method that implements a blueprint method may only let the exceptions listed in that blueprint's `throws` clause escape (subclasses included). If several blueprints specify the method, only exceptions that **all** of them list may escape. The compiler rejects an implementation that can let any other exception escape.
+- Methods without a blueprint have no `throws` clause and are not checked. Instead the compiler **infers** the set of exceptions each one can throw, from the `throw` statements and the calls in its body. That inferred set is what the check above sees when a blueprint method calls a blueprintless helper.
+- `BluePrintException` is always possible and never listed.
+
 ```blueprint
-blueprint SafeMath {
-    public divide(a, b) {
-        input: a: f64, b: f64;
-        output: f64
-        throws: DivisionByZeroException;
-        requires: b != 0.0;
-        ensures: divide == a / b;
+class Loader : ConfigLoader {                 // load() may throw FileNotFoundException, ParseException
+    public Config load(str path) {
+        str text = readAll(path);             // readAll can throw FileNotFoundException: allowed
+        return parse(text);
     }
-    
-    public createFraction(num, den) {
-        input: num: i32, den: i32;
-        output: fr64
-        throws: FractionDivisionByZeroException, FractionOverflowException;
-        requires: den != 0;
-        ensures: createFraction == num / den;
+
+    private str readAll(str path) {           // blueprintless: throws set inferred
+        return Files.readAllText(path);       // {FileNotFoundException}
     }
+
+    private Config parse(str text) { ... }    // inferred {ParseException}
 }
 ```
 
-#### 2. Access Exceptions
-```blueprint
-blueprint SafeArrayAccess {
-    public get(array, index) {
-        input: array: i32[], index: u32;
-        output: i32
-        throws: NullPointerException, IndexOutOfBoundsException;
-        requires: array != null && index < array.length;
-        ensures: get == array[index];
-    }
-}
-```
+### Before Exceptions Exist
 
-### Common Exception Scenarios
+`try`/`catch` arrives in roadmap v2.1, after contracts. Until then, a contract violation prints its message and stack trace and aborts the program.
 
-You mentioned these core exceptions - here are some additional ones to consider:
+## Contract Violations: BluePrintException
 
-**Memory and Resource Management:**
-- `OutOfMemoryException` - When heap space is exhausted
-- `StackOverflowException` - When call stack limit is reached
-- `ResourceLeakException` - When resources aren't properly released
-
-**Type and Casting:**
-- `ClassCastException` - Invalid type casting
-- `IllegalStateException` - Object in invalid state for operation
-
-**Concurrency:**
-- `InterruptedException` - Thread interruption
-- `DeadlockException` - Deadlock detection
-- `ConcurrentModificationException` - Concurrent access violations
-
-**System and I/O:**
-- `TimeoutException` - Operation timeout
-- `SecurityException` - Security/permission violations
-- `ConfigurationException` - Invalid configuration
-
-Would you like me to add any of these additional exception types to provide more comprehensive error handling coverage?
-
-- **Exception**: Base exception type for all general exceptions (business logic, I/O errors, etc.)
-- **BluePrintException**: Child of Exception, thrown automatically when blueprint contracts are violated at runtime
-
-### Exception Types
-
-#### 1. General Exceptions
-Used for business logic, I/O operations, and other standard error conditions:
+Thrown automatically by the runtime when a contract check fails at runtime:
 
 ```blueprint
-// Standard exception types
-class IOException : Exception { }
-class ParseException : Exception { }
-class NetworkException : Exception { }
-class FileNotFoundException : IOException { }
-
-// Arithmetic exceptions
-class DivisionByZeroException : Exception { }
-class FractionOverflowException : Exception { }
-class FractionDivisionByZeroException : Exception { }
-
-// Memory and access exceptions
-class NullPointerException : Exception { }
-class IndexOutOfBoundsException : Exception { }
-
-// Usage in try-catch blocks
-class DataProcessor {
-    public str processFile(str filename) {
-        try {
-            str content = FileSystem.read(filename);
-            return parseData(content);
-        } catch (FileNotFoundException e) {
-            Defaultlogger.errorln("File not found: " + filename);
-            return "";
-        } catch (IOException e) {
-            Defaultlogger.errorln("Failed to read file: " + e.getMessage());
-            throw e;
-        } catch (ParseException e) {
-            Defaultlogger.errorln("Invalid data format: " + e.getMessage());
-            throw e;
-        }
-    }
-    
-    public f64 safeDivide(f64 a, f64 b) {
-        try {
-            if (b == 0.0) {
-                throw new DivisionByZeroException("Cannot divide " + a + " by zero");
-            }
-            return a / b;
-        } catch (DivisionByZeroException e) {
-            Defaultlogger.errorln("Division error: " + e.getMessage());
-            return 0.0;
-        }
-    }
-    
-    public i32 safeArrayAccess(i32[] array, u32 index) {
-        try {
-            if (array == null) {
-                throw new NullPointerException("Array is null");
-            }
-            if (index >= array.length) {
-                throw new IndexOutOfBoundsException("Index " + index + " out of bounds for array length " + array.length);
-            }
-            return array[index];
-        } catch (NullPointerException | IndexOutOfBoundsException e) {
-            Defaultlogger.errorln("Access error: " + e.getMessage());
-            return -1;
-        }
-    }
-    
-    public fr64 safeFractionalOperation(i32 num, i32 den) {
-        try {
-            if (den == 0) {
-                throw new FractionDivisionByZeroException("Fraction denominator cannot be zero");
-            }
-            
-            fr64 result = num / den;
-            // Check for potential overflow in subsequent operations
-            if (willOverflow(result)) {
-                throw new FractionOverflowException("Fractional operation would cause overflow");
-            }
-            
-            return result;
-        } catch (FractionDivisionByZeroException | FractionOverflowException e) {
-            Defaultlogger.errorln("Fractional arithmetic error: " + e.getMessage());
-            return 0/1; // Return zero fraction
-        }
-    }
-}
-```
-
-#### 2. BluePrintException (Contract Violations)
-Thrown automatically by the runtime when contracts are violated:
-
-> **Note**: Contract checking performance characteristics are conceptual, as the language implementation does not exist yet. Actual runtime performance will be determined during implementation.
-
-```blueprint
-blueprint SafeCalculator {
-    public divide(a, b) {
-        input: a: f64, b: f64;
-        output: f64
-        requires: b != 0.0;  // Precondition
-        ensures: divide * b == a;  // Postcondition
-    }
-}
-
-class Calculator : SafeCalculator {
+class Calculator : SafeMath {
     public f64 divide(f64 a, f64 b) {
         return a / b;
     }
-    
-    public void demonstrateContractViolation() {
+
+    public void demonstrateContractViolation(f64 divisor) {
         try {
-            f64 result = divide(10.0, 0.0);  // Violates precondition
+            f64 result = divide(10.0, divisor);  // Violates the precondition when divisor == 0.0
         } catch (BluePrintException e) {
-            // Automatically thrown: "Precondition violated: b != 0.0"
-            Defaultlogger.errorln("Contract violation: " + e.getMessage());
+            // "Precondition violated: b != 0.0"
+            DefaultLogger.error("Contract violation: " + e.getMessage());
+        }
+    }
+}
+```
+
+`divide(10.0, 0.0)` with a literal `0.0` would be a compile error instead, because the compiler can prove the violation.
+
+> **Note**: Contract checking performance characteristics are conceptual, as the language implementation does not exist yet. Actual runtime performance will be determined during implementation.
+
+## Defining Exceptions
+
+```blueprint
+class ValidationException : Exception {
+    public str field;
+
+    public ValidationException(str message, str field) {
+        super(message);
+        this.field = field;
+    }
+}
+
+class DataProcessor {
+    public str processFile(str filename) {
+        try {
+            str content = files.readFile(filename);
+            return parseData(content);
+        } catch (FileNotFoundException e) {
+            DefaultLogger.error("File not found: " + filename);
+            return "";
+        } catch (IOException e) {
+            DefaultLogger.error("Failed to read file: " + e.getMessage());
+            throw e;
+        } catch (ParseException e) {
+            DefaultLogger.error("Invalid data format: " + e.getMessage());
+            throw e;
         }
     }
 }
@@ -216,19 +160,21 @@ Blueprints can specify which exceptions methods may throw:
 
 ```blueprint
 blueprint FileManager {
+    public pure fileExists(filename) {
+        input: filename: str;
+        output: bool;
+    }
+
     public readFile(filename) {
         input: filename: str;
-        output: str
+        output: str;
         throws: IOException, FileNotFoundException;
-        requires: filename != null;
-        ensures: readFile != null;
     }
     
     public writeFile(filename, content) {
         input: filename: str, content: str;
-        output: void
+        output: void;
         throws: IOException, SecurityException;
-        requires: filename != null && content != null;
         ensures: fileExists(filename);
     }
 }
@@ -239,29 +185,39 @@ Specify what must be true when specific exceptions are thrown:
 
 ```blueprint
 blueprint BankAccount {
+    public pure getBalance() {
+        output: f64;
+    }
+
     public withdraw(amount) {
         input: amount: f64;
-        output: void
-        throws: InsufficientFundsException, InvalidAmountException;
-        requires: amount > 0.0;
-        ensures: balance == old(balance) - amount;
-        ensures: (throws InsufficientFundsException) ==> (amount > old(balance));
-        ensures: (throws InvalidAmountException) ==> (amount <= 0.0);
+        output: void;
+        throws: InsufficientFundsException;
+        requires: amount > 0.0;                 // a bug if violated, not an exception
+        ensures: getBalance() == old(getBalance()) - amount;
+        ensures: (throws InsufficientFundsException) ==>
+                 (amount > old(getBalance()) && getBalance() == old(getBalance()));
     }
 }
 
 blueprint DatabaseManager {
+    public pure recordExists(id) { input: id: i32; output: bool; }
+    public pure recordData(id) { input: id: i32; output: str?; }
+    public pure isConsistent() { output: bool; }
+
     public updateRecord(id, data) {
         input: id: i32, data: str;
-        output: bool
+        output: bool;
         throws: DatabaseException, NetworkException;
-        requires: id > 0 && data != null;
+        requires: id > 0;
         ensures: (updateRecord == true) ==> (recordExists(id) && recordData(id) == data);
-        ensures: (throws DatabaseException) ==> (database.isConsistent());
+        ensures: (throws DatabaseException) ==> isConsistent();
         ensures: (throws NetworkException) ==> (old(recordData(id)) == recordData(id));
     }
 }
 ```
+
+An `ensures` clause of the form `(throws E) ==> P` is checked only when `E` escapes. All other `ensures` clauses are checked only on a normal return, so `getBalance() == old(getBalance()) - amount` above doesn't apply when `withdraw` throws.
 
 ## Try-Catch-Finally Blocks
 
@@ -269,18 +225,19 @@ blueprint DatabaseManager {
 
 ```blueprint
 class FileProcessor {
-    public str processFile(str filename) {
+    public str? processFile(str filename) {
+        str? content = null;
         try {
-            str content = FileSystem.read(filename);
+            content = files.readFile(filename);
             str processed = transformData(content);
-            FileSystem.write(filename + ".processed", processed);
+            files.writeFile(filename + ".processed", processed);
             return processed;
         } catch (IOException e) {
-            Defaultlogger.errorln("IO error: " + e.getMessage());
+            DefaultLogger.error("IO error: " + e.getMessage());
             return null;
         } catch (TransformException e) {
-            Defaultlogger.errorln("Transform error: " + e.getMessage());
-            return content; // Return original content
+            DefaultLogger.error("Transform error: " + e.getMessage());
+            return content; // Return the original content
         } finally {
             // Cleanup code - always executed
             cleanup();
@@ -298,13 +255,13 @@ class NetworkClient {
             Connection conn = openConnection(url);
             return conn.getData();
         } catch (ConnectException e) {
-            Defaultlogger.errorln("Failed to connect: " + e.getMessage());
+            DefaultLogger.error("Failed to connect: " + e.getMessage());
             return getCachedData(url);
         } catch (TimeoutException e) {
-            Defaultlogger.errorln("Request timed out: " + e.getMessage());
+            DefaultLogger.error("Request timed out: " + e.getMessage());
             return retryWithTimeout(url, 30);
         } catch (NetworkException e) {
-            Defaultlogger.errorln("Network error: " + e.getMessage());
+            DefaultLogger.error("Network error: " + e.getMessage());
             throw e; // Re-throw for caller to handle
         } finally {
             closeConnection();
@@ -332,13 +289,20 @@ class DatabaseExample {
             
             return data;
         } catch (SQLException e) {
-            Defaultlogger.errorln("Database error: " + e.getMessage());
+            DefaultLogger.error("Database error: " + e.getMessage());
             return new ArrayList<str>();
         }
         // Resources automatically closed here
     }
 }
 ```
+
+Rules:
+
+- Each resource's type must implement [`AutoCloseable`](memory.md#try-with-resources-pattern), which is in `std.core`.
+- Resources are closed in **reverse** order of declaration (`stmt`, then `conn`), when the block is left normally, by `return`, or by an exception. `catch` and `finally` blocks run after the resources are closed.
+- A resource that is `null`-able is not allowed; resources are always non-null.
+- If the block throws and `close()` throws too, the block's exception propagates, with the one from `close()` attached as `getSuppressed()`.
 
 ## Contract Violation Details
 
@@ -348,25 +312,28 @@ When contracts cannot be verified at compile time, they are checked at runtime:
 
 ```blueprint
 blueprint FileReader {
+    public pure fileExists(filename) {
+        input: filename: str;
+        output: bool;
+    }
+
     public readFile(filename) {
         input: filename: str;
-        output: str
-        requires: filename != null;
+        output: str;
         requires: fileExists(filename);  // Runtime check with actual filename
-        ensures: readFile != null;
     }
 }
 
 class SafeFileReader : FileReader {
     public str readFile(str filename) {
         // Runtime contract checking order:
-        // 1. Check preconditions: filename != null
-        // 2. Check preconditions: fileExists(filename)
+        // 1. Check preconditions: fileExists(filename)
+        // 2. Evaluate defaults (none here)
         // 3. Execute method implementation
-        // 4. Check postconditions: readFile != null
+        // 4. Check postconditions (none here)
         // 5. If any check fails, throw BluePrintException
-        
-        return FileSystem.readAllText(filename);
+
+        return files.readFile(filename);
     }
 }
 ```
@@ -378,20 +345,14 @@ class ContractDemo {
     public void demonstrateViolations() {
         SafeFileReader reader = new SafeFileReader();
         
-        // Precondition violation
-        try {
-            str content = reader.readFile(null);
-        } catch (BluePrintException e) {
-            // "Precondition violated: filename != null"
-            Defaultlogger.errorln(e.getMessage());
-        }
-        
+        // reader.readFile(null);   // COMPILE ERROR: str is not nullable
+
         // Precondition violation
         try {
             str content = reader.readFile("nonexistent.txt");
         } catch (BluePrintException e) {
             // "Precondition violated: fileExists(filename)"
-            Defaultlogger.errorln(e.getMessage());
+            DefaultLogger.error(e.getMessage());
         }
     }
 }
@@ -433,9 +394,8 @@ class ServiceException : Exception {
 blueprint DataAccessLayer {
     public getData(query) {
         input: query: str;
-        output: str
+        output: str;
         throws: DataException;  // Abstracted exception type
-        requires: query != null;
     }
 }
 
@@ -461,9 +421,10 @@ class DatabaseDataAccess : DataAccessLayer {
 - Include meaningful error messages and context
 
 ### 2. Blueprint Exception Specifications
-- Always specify `throws` clauses in blueprints for checked exceptions
+- List every exception a method can throw in its blueprint's `throws` clause
+- Never use an exception for a case that a `requires` clause already excludes
 - Use exceptional postconditions to specify cleanup guarantees
-- Don't catch BluePrintException unless absolutely necessary
+- Don't catch BluePrintException unless absolutely necessary: it signals a bug, not an expected failure
 
 ### 3. Error Handling Strategies
 - Handle exceptions at the appropriate level of abstraction
@@ -514,13 +475,13 @@ blueprintc --debug-contracts --verbose-exceptions app.bp
 ```blueprint
 class DebugHelper {
     public static void analyzeException(Exception e) {
-        Defaultlogger.errorln("Exception type: " + e.getClass().getName());
-        Defaultlogger.errorln("Message: " + e.getMessage());
+        DefaultLogger.error("Exception type: " + e.typeName());
+        DefaultLogger.error("Message: " + e.getMessage());
         
         if (e instanceof BluePrintException) {
             BluePrintException bpe = (BluePrintException) e;
-            Defaultlogger.errorln("Contract: " + bpe.getContractName());
-            Defaultlogger.errorln("Violation details: " + bpe.getViolationDetails());
+            DefaultLogger.error("Contract: " + bpe.getContractName());
+            DefaultLogger.error("Violation details: " + bpe.getViolationDetails());
         }
         
         // Print full stack trace

@@ -1,257 +1,306 @@
-# BluePrint Programming Language - Complete AST Grammar
-# This file defines the complete abstract syntax tree grammar for the BluePrint language
+# BluePrint Programming Language - Grammar
+#
+# This grammar describes the language as specified in docs/docs/*.md. Where the
+# grammar and the docs disagree, the docs are authoritative and this file is a bug.
+#
+# Notation
+#   a -> b c       production
+#   a | b          alternative
+#   x?             optional (zero or one)
+#   x*             zero or more
+#   x+             one or more
+#   ( ... )        grouping
+#   "text"         literal token
+#   ε              empty
+#
+# Repetition with separators is written out, e.g. `type ( "," type )*`.
+# Semantic restrictions that a context-free grammar can't express are written
+# as "# rule:" comments. Contract keywords (input, output, requires, ensures,
+# default, throws, invariant, ...) are reserved and never identifiers.
 
 # ============================================================================
-# TOP-LEVEL CONSTRUCTS
+# TOP LEVEL
 # ============================================================================
 
-program -> compilation_unit_list
+program -> compilation_unit*
 
-compilation_unit_list -> compilation_unit | compilation_unit compilation_unit_list | ε
+compilation_unit -> import_declaration* top_level_declaration*
 
-# TODO: Update to use all blueprint options
-# Must include
-#   Export
+top_level_declaration -> "export"? blueprint_declaration
+                       | "export"? class_declaration
+                       | "export"? implement_declaration
+                       | "export"? primitive_declaration      # rule: standard library only
+                       | export_block
 
-compilation_unit -> import_declaration
-                 | blueprint_declaration
-                 | class_declaration
-                 | interface_declaration
-                 | enum_declaration
+export_block -> "export" "{" export_item ( "," export_item )* "}" ";"?
 
-# ============================================================================
-# EXPORT SYSTEM
-# ============================================================================
+export_item -> identifier
+             | instance_name
 
-export_declaration -> "export" blueprint_declaration
-                   | "export" class_declaration
-                   | "export" interface_declaration
-                   | "export" enum_declaration
-                   | "export" "{" export_list "}"
+# An instance is named by its blueprint and target type: SubL<i32> for str
+instance_name -> class_type "for" type
 
-export_list -> identifier | identifier "," export_list
+# rule: all top-level names in a program are compiled together (whole-program
+#       compilation); imports only control visibility, so import cycles are allowed.
 
 # ============================================================================
-# IMPORT SYSTEM
+# IMPORTS
 # ============================================================================
 
-# TODO: Update to use proper blueprint import
-# Either 
-#   import blueprint_location.blueprint_name
-#   import bundle blueprint_bundle
-#   import [blueprint_name 1, ...] from bundle blueprint_bundle
+import_declaration -> "import" qualified_name ";"
+                    | "import" "bundle" qualified_name ";"
+                    | "import" "[" import_item ( "," import_item )* "]" "from" "bundle" qualified_name ";"
 
-import_declaration -> "import" import_path ";"
-                   | "import" "bundle" bundle_path ";"
-                   | "import" "[" blueprint_list "]" "from" "bundle" bundle_path ";"
+import_item -> identifier
+             | instance_name
 
-import_path -> identifier "." identifier | identifier "." import_path
+qualified_name -> identifier ( "." identifier )*
 
-bundle_path -> identifier | identifier "." bundle_path
+# ============================================================================
+# GENERICS
+# ============================================================================
+
+type_parameters -> "<" type_parameter ( "," type_parameter )* ">"
+
+# R = self: a default type argument (used by operation blueprints)
+type_parameter -> identifier bound? type_default?
+
+# Several bounds are joined with "&"; a comma always starts the next parameter.
+bound -> ":" class_type ( "&" class_type )*
+
+type_default -> "=" type
+
+type_arguments -> "<" type ( "," type )* ">"
+
+# Conditional implementation: Ord<self> when T : Ord<T>
+when_clause -> "when" when_condition ( "," when_condition )*
+
+when_condition -> identifier ":" class_type ( "&" class_type )*
 
 # ============================================================================
 # BLUEPRINT DECLARATIONS
 # ============================================================================
 
-blueprint_declaration -> "blueprint" identifier blueprint_inheritance "{" blueprint_member_list "}"
+blueprint_declaration -> "blueprint" identifier type_parameters? supertype_list? "{" blueprint_member* "}"
 
-blueprint_inheritance -> ":" blueprint_list | ε
+# rule: a blueprint lists only blueprints (never Object or another class).
+supertype_list -> ":" supertype ( "," supertype )*
 
-blueprint_list -> identifier | identifier "," blueprint_list
-
-blueprint_member_list -> blueprint_member | blueprint_member blueprint_member_list | ε
+supertype -> class_type when_clause?
 
 blueprint_member -> method_specification
-                 | field_specification
-                 | invariant_declaration
+                  | constructor_specification
+                  | invariant_clause
 
-method_specification -> access_modifier method_name method_signature
-                     | access_modifier method_name overload_group
+# rule: blueprint methods are always public; the modifier is optional.
+method_specification -> "public"? spec_modifier* identifier type_parameters? spec_parameters "{" contract* "}"
+                      | "public"? spec_modifier* identifier type_parameters? "{" overload+ "}"
 
-method_signature -> "(" parameter_list ")" "{" contract_list "}"
+spec_modifier -> "static" | "pure" | "synchronized" | "async"
 
-overload_group -> "{" overload_list "}"
+# Parameter names only; their types are given by the input clause.
+spec_parameters -> "(" ( identifier ( "," identifier )* )? ")"
 
-overload_list -> overload | overload overload_list
+overload -> "overload" "(" ( typed_parameter ( "," typed_parameter )* )? ")" "{" contract* "}"
 
-overload -> "overload" "(" parameter_list ")" "{" contract_list "}"
+# rule: no output or default clauses in a constructor specification.
+constructor_specification -> "public"? "new" spec_parameters "{" contract* "}"
 
-field_specification -> access_modifier type identifier ";"
-
-invariant_declaration -> "invariant" ":" expression ";"
-
-# ============================================================================
-# CLASS DECLARATIONS
-# ============================================================================
-
-class_declaration -> "class" identifier class_inheritance "{" class_member_list "}"
-
-class_inheritance -> ":" blueprint_list | ε
-
-class_member_list -> class_member | class_member class_member_list | ε
-
-class_member -> field_declaration
-             | method_implementation
-             | constructor_declaration
-             | destructor_declaration
-
-field_declaration -> access_modifier storage_modifier type identifier field_initializer ";"
-
-field_initializer -> "=" expression | ε
-
-storage_modifier -> "static" | "final" | "volatile" | ε
-
-method_implementation -> access_modifier storage_modifier return_type identifier "(" parameter_list ")" method_body
-                      | access_modifier "async" return_type identifier "(" parameter_list ")" method_body
-                      | access_modifier "synchronized" return_type identifier "(" parameter_list ")" method_body
-
-constructor_declaration -> access_modifier identifier "(" parameter_list ")" constructor_body
-
-destructor_declaration -> access_modifier "~" identifier "(" ")" method_body
-
-method_body -> "{" statement_list "}"
-
-constructor_body -> "{" statement_list "}"
-
-destructor_body -> "{" statement_list "}"
-
-return_type -> type | "void"
-
-# ============================================================================
-# INTERFACE DECLARATIONS
-# ============================================================================
-
-interface_declaration -> "interface" identifier interface_inheritance "{" interface_member_list "}"
-
-interface_inheritance -> ":" interface_list | ε
-
-interface_list -> identifier | identifier "," interface_list
-
-interface_member_list -> interface_member | interface_member interface_member_list | ε
-
-interface_member -> method_signature
-                 | field_specification
-
-# ============================================================================
-# ENUM DECLARATIONS
-# ============================================================================
-
-enum_declaration -> "enum" identifier "{" enum_member_list "}"
-
-enum_member_list -> enum_member | enum_member "," enum_member_list
-
-enum_member -> identifier enum_value
-
-enum_value -> "=" expression | ε
+invariant_clause -> "invariant" ":" expression ";"
 
 # ============================================================================
 # CONTRACTS
 # ============================================================================
 
-contract_list -> contract | contract contract_list | ε
-
 contract -> input_clause
-         | output_clause
-         | requires_clause
-         | ensures_clause
-         | default_clause
-         | throws_clause
+          | output_clause
+          | requires_clause
+          | default_clause
+          | ensures_clause
+          | throws_clause
 
-input_clause -> "input" ":" input_list ";"
-
-input_list -> typed_parameter | typed_parameter "," input_list
+input_clause -> "input" ":" typed_parameter ( "," typed_parameter )* ";"
 
 typed_parameter -> identifier ":" type
 
-output_clause -> "output" ":" type
+# rule: an omitted output clause means void.
+output_clause -> "output" ":" return_type ";"
 
 requires_clause -> "requires" ":" expression ";"
 
+# The first top-level "==>" separates condition and value. Because "==>" is
+# right-associative, `a ==> b ==> c` is condition a, value (b ==> c); a
+# condition that contains an implication needs parentheses.
+default_clause -> "default" ":" expression ";"     # rule: top-level operator must be "==>"
+
+# rule: (throws E) ==> P is checked only when E escapes; every other ensures
+#       clause only on normal return. old(...) is only allowed in ensures.
 ensures_clause -> "ensures" ":" expression ";"
 
-default_clause -> "default" ":" expression "==>" expression ";"
+throws_clause -> "throws" ":" class_type ( "," class_type )* ";"
 
-throws_clause -> "throws" ":" exception_list ";"
+# ============================================================================
+# CLASS DECLARATIONS
+# ============================================================================
 
-exception_list -> exception_type | exception_type "," exception_list
+# rule: at most one class in the supertype list, and it must come first.
+class_declaration -> class_modifier* "class" identifier type_parameters? supertype_list? "{" class_member* "}"
 
-exception_type -> identifier
+class_modifier -> "abstract" | "final"
+
+class_member -> field_declaration
+              | method_declaration
+              | constructor_declaration
+              | destructor_declaration
+
+# rule: no access modifier means private.
+access_modifier -> "public" | "private" | "protected"
+
+field_declaration -> access_modifier? field_modifier* type variable_declarator ( "," variable_declarator )* ";"
+
+field_modifier -> "static" | "final" | "volatile"
+
+variable_declarator -> identifier ( "=" expression )?
+
+# rule: "lockfree" only on methods that implement a synchronized blueprint method.
+# rule: return types never distinguish overloads, except for cast methods.
+method_declaration -> access_modifier? method_modifier* return_type identifier type_parameters? parameters block
+
+method_modifier -> "static" | "final" | "pure" | "async" | "synchronized" | "lockfree"
+
+# No default values, named arguments or varargs.
+parameters -> "(" ( parameter ( "," parameter )* )? ")"
+
+parameter -> "final"? type identifier
+
+constructor_declaration -> access_modifier? identifier parameters block
+
+destructor_declaration -> access_modifier? "~" identifier "(" ")" block
+
+return_type -> type | "void"
+
+# ============================================================================
+# IMPLEMENT BLOCKS AND PRIMITIVES
+# ============================================================================
+
+# implement<T : Sum<self>> Sum<self> for Matrix<T> { ... }
+# rule: may only contain the methods its blueprints require.
+implement_declaration -> "implement" type_parameters? class_type ( "," class_type )* "for" type when_clause? "{" method_declaration* "}"
+
+# primitive i32 : Sum<self>, ...;    primitive<T> T[] : Sum<self>, ...;
+primitive_declaration -> "primitive" type_parameters? type supertype_list? ( ";" | "{" method_specification* "}" )
+
+# ============================================================================
+# TYPES
+# ============================================================================
+
+type -> non_nullable_type "?"?
+
+non_nullable_type -> base_type ( "[" "]" )*
+
+base_type -> primitive_type
+           | class_type
+           | function_type
+           | "self"
+
+primitive_type -> "i8" | "i16" | "i32" | "i64"
+                | "u8" | "u16" | "u32" | "u64"
+                | "f32" | "f64" | "fr32" | "fr64"
+                | "bool" | "char" | "str"
+
+class_type -> qualified_name type_arguments?
+
+# Function<A, B, R>: the last argument is the return type.
+function_type -> "pure"? "Function" type_arguments
 
 # ============================================================================
 # STATEMENTS
 # ============================================================================
 
-statement_list -> statement | statement statement_list | ε
+block -> "{" statement* "}"
 
-statement -> variable_declaration
-          | assignment_statement
-          | expression_statement
-          | if_statement
-          | while_statement
-          | for_statement
-          | do_while_statement
-          | switch_statement
-          | try_statement
-          | return_statement
-          | break_statement
-          | continue_statement
-          | throw_statement
-          | block_statement
-          | match_statement
-          | synchronized_statement
-          | channel_operation
+statement -> block
+           | local_variable_declaration
+           | assignment_statement
+           | expression_statement
+           | if_statement
+           | while_statement
+           | do_while_statement
+           | for_statement
+           | switch_statement
+           | match_statement
+           | try_statement
+           | return_statement
+           | break_statement
+           | continue_statement
+           | throw_statement
 
-synchronized_statement -> "synchronized" "(" expression ")" block_statement
+local_variable_declaration -> "final"? type variable_declarator ( "," variable_declarator )* ";"
+                            | "final"? "var" identifier "=" expression ";"
 
-channel_operation -> identifier "." "send" "(" expression ")"
-                  | identifier "." "receive" "(" ")"
-                  | identifier "." "close" "(" ")"
+# Assignment is a statement, not an expression.
+assignment_statement -> assignment ";"
 
-variable_declaration -> type identifier variable_initializer ";"
-                     | "var" identifier "=" expression ";"
-                     | "final" type identifier "=" expression ";"
-
-variable_initializer -> "=" expression | ε
-
-assignment_statement -> lvalue assignment_operator expression ";"
+assignment -> postfix_expression assignment_operator expression
 
 assignment_operator -> "=" | "+=" | "-=" | "*=" | "/=" | "%="
+                     | "&=" | "|=" | "^=" | "<<=" | ">>="
 
+# rule: only calls, ++/--, await and object creation are allowed as statements.
 expression_statement -> expression ";"
 
-if_statement -> "if" "(" expression ")" statement else_clause
-
-else_clause -> "else" statement | ε
+if_statement -> "if" "(" expression ")" statement ( "else" statement )?
 
 while_statement -> "while" "(" expression ")" statement
 
-for_statement -> "for" "(" for_init ";" expression ";" for_update ")" statement
-              | "for" "(" type identifier ":" expression ")" statement
-              | "for" "(" identifier ":" range_expression ")" statement
-
-for_init -> variable_declaration | assignment_statement | ε
-
-for_update -> expression | ε
-
 do_while_statement -> "do" statement "while" "(" expression ")" ";"
 
-switch_statement -> "switch" "(" expression ")" "{" case_list default_case "}"
+for_statement -> "for" "(" for_init? ";" expression? ";" for_update? ")" statement
+               | "for" "(" "final"? ( type | "var" ) identifier ":" expression ")" statement
 
-case_list -> case_clause | case_clause case_list | ε
+for_init -> local_variable_declaration_no_semicolon
+          | assignment ( "," assignment )*
 
-case_clause -> "case" literal ":" statement_list
+local_variable_declaration_no_semicolon -> type variable_declarator ( "," variable_declarator )*
 
-default_case -> "default" ":" statement_list | ε
+for_update -> for_update_item ( "," for_update_item )*
 
-try_statement -> "try" block_statement catch_list finally_clause
+for_update_item -> assignment | expression
 
-catch_list -> catch_clause | catch_clause catch_list | ε
+# rule: subject is an integer, char or str; labels are distinct constants;
+#       execution falls through until break.
+switch_statement -> "switch" "(" expression ")" "{" switch_case* default_case? "}"
 
-catch_clause -> "catch" "(" exception_type identifier ")" block_statement
+switch_case -> "case" expression ":" statement*
 
-finally_clause -> "finally" block_statement | ε
+default_case -> "default" ":" statement*
 
-return_statement -> "return" expression ";" | "return" ";"
+# rule: no fall-through; default required unless the subject is bool and
+#       both true and false are covered.
+match_statement -> "match" "(" expression ")" "{" match_case* match_default? "}"
+
+match_case -> "case" pattern "->" match_body
+
+match_default -> "default" "->" match_body
+
+match_body -> block | expression ";"
+
+pattern -> type identifier                         # type pattern: binds the value
+         | expression ( "," expression )*          # constant pattern(s)
+
+try_statement -> "try" resource_specification? block catch_clause* finally_clause?
+# rule: at least one catch or finally clause unless resources are given.
+
+resource_specification -> "(" resource ( ";" resource )* ";"? ")"
+
+# rule: the resource type must implement AutoCloseable.
+resource -> type identifier "=" expression
+
+catch_clause -> "catch" "(" class_type identifier ")" block
+
+finally_clause -> "finally" block
+
+return_statement -> "return" expression? ";"
 
 break_statement -> "break" ";"
 
@@ -259,284 +308,177 @@ continue_statement -> "continue" ";"
 
 throw_statement -> "throw" expression ";"
 
-block_statement -> "{" statement_list "}"
-
-match_statement -> "match" "(" expression ")" "{" match_case_list "}"
-
-match_case_list -> match_case | match_case match_case_list
-
-match_case -> "case" pattern "->" statement
-
-pattern -> literal_pattern
-        | identifier_pattern
-        | constructor_pattern
-        | wildcard_pattern
-
-literal_pattern -> literal
-
-identifier_pattern -> identifier
-
-constructor_pattern -> identifier "(" pattern_list ")"
-
-pattern_list -> pattern | pattern "," pattern_list | ε
-
-wildcard_pattern -> "_"
-
-lvalue -> identifier
-       | array_access
-       | member_access
-
 # ============================================================================
-# EXPRESSIONS
+# EXPRESSIONS (lowest to highest precedence; matches syntax.md)
 # ============================================================================
 
-expression -> ternary_expression
+expression -> lambda_expression
+            | conditional_expression
 
-ternary_expression -> logical_or_expression ternary_rest
+# Level 18: lambda, right
+lambda_expression -> lambda_parameters "=>" ( expression | block )
 
-ternary_rest -> "?" expression ":" ternary_expression | ε
+lambda_parameters -> identifier
+                   | "(" ( lambda_parameter ( "," lambda_parameter )* )? ")"
 
-logical_or_expression -> logical_and_expression logical_or_rest
+lambda_parameter -> type? identifier
 
-logical_or_rest -> "||" logical_and_expression logical_or_rest | ε
+# Level 17: ? :, right
+conditional_expression -> implication_expression ( "?" expression ":" conditional_expression )?
 
-logical_and_expression -> equality_expression logical_and_rest
+# Level 16: ==> (right), <==> (non-associative; mixing needs parentheses)
+implication_expression -> or_expression ( "==>" implication_expression )?
+                        | or_expression "<==>" or_expression
 
-logical_and_rest -> "&&" equality_expression logical_and_rest | ε
+# Level 15: ||
+or_expression -> and_expression ( "||" and_expression )*
 
-equality_expression -> relational_expression equality_rest
+# Level 14: &&
+and_expression -> equality_expression ( "&&" equality_expression )*
 
-equality_rest -> equality_op relational_expression equality_rest | ε
+# Level 13: == != (non-associative)
+equality_expression -> relational_expression ( ( "==" | "!=" ) relational_expression )?
 
-equality_op -> "==" | "!="
+# Level 12: < <= > >= instanceof implements (non-associative)
+relational_expression -> coalesce_expression ( ( "<" | "<=" | ">" | ">=" ) coalesce_expression )?
+                       | coalesce_expression "instanceof" type
+                       | type "implements" class_type                # rule: type is usually a type parameter
 
-relational_expression -> additive_expression relational_rest
+# Level 11: ??, right
+coalesce_expression -> range_expression ( "??" coalesce_expression )?
 
-relational_rest -> relational_op additive_expression relational_rest | ε
+# Level 10: .. ..= (non-associative)
+range_expression -> bit_or_expression ( ( ".." | "..=" ) bit_or_expression )?
 
-relational_op -> "<" | ">" | "<=" | ">="
+# Level 9: |
+bit_or_expression -> bit_xor_expression ( "|" bit_xor_expression )*
 
-additive_expression -> multiplicative_expression additive_rest
+# Level 8: ^
+bit_xor_expression -> bit_and_expression ( "^" bit_and_expression )*
 
-additive_rest -> additive_op multiplicative_expression additive_rest | ε
+# Level 7: &
+bit_and_expression -> shift_expression ( "&" shift_expression )*
 
-additive_op -> "+" | "-"
+# Level 6: << >>
+shift_expression -> additive_expression ( ( "<<" | ">>" ) additive_expression )*
 
-multiplicative_expression -> unary_expression multiplicative_rest
+# Level 5: + -
+additive_expression -> multiplicative_expression ( ( "+" | "-" ) multiplicative_expression )*
 
-multiplicative_rest -> multiplicative_op unary_expression multiplicative_rest | ε
+# Level 4: * / %
+multiplicative_expression -> as_expression ( ( "*" | "/" | "%" ) as_expression )*
 
-multiplicative_op -> "*" | "/" | "%"
+# Level 3: as
+as_expression -> unary_expression ( "as" type )*
 
-unary_expression -> unary_op unary_expression
-                 | postfix_expression
+# Level 2: prefix, right
+unary_expression -> ( "-" | "!" | "~" | "++" | "--" ) unary_expression
+                  | "(" type ")" unary_expression                    # cast
+                  | "await" unary_expression
+                  | postfix_expression
 
-unary_op -> "!" | "-" | "++" | "--" | "~"
+# Level 1: postfix, left
+postfix_expression -> primary_expression postfix_operator*
 
-postfix_expression -> primary_expression postfix_rest
+postfix_operator -> "." identifier type_arguments? arguments?        # field access or method call
+                  | "?." identifier type_arguments? arguments?       # safe navigation
+                  | "." "~" identifier "(" ")"                       # explicit destructor call
+                  | "[" expression "]"
+                  | arguments                                        # call of a function value
+                  | "++"
+                  | "--"
 
-postfix_rest -> postfix_op postfix_rest | ε
-
-postfix_op -> "++"
-           | "--"
-           | "(" argument_list ")"
-           | "[" expression "]"
-           | "." identifier
-           | "?." identifier
-           | "??" expression
-           | "." "send" "(" expression ")"
-           | "." "receive" "(" ")"
-           | "." "sendAsync" "(" expression ")"
-           | "." "receiveAsync" "(" ")"
+arguments -> "(" ( expression ( "," expression )* )? ")"
 
 primary_expression -> literal
-                   | identifier
-                   | "this"
-                   | "super"
-                   | "(" expression ")"
-                   | array_literal
-                   | object_creation
-                   | lambda_expression
-                   | await_expression
-                   | old_expression
-                   | quantified_expression
-                   | cast_expression
-                   | channel_expression
+                    | identifier type_arguments? arguments?          # variable, or call: max(a, b), parse<T>(s)
+                    | "this"
+                    | "super" ( arguments | "." identifier arguments )
+                    | primitive_type                                 # i32.parse(...), i32.MAX_VALUE
+                    | "self"
+                    | "(" expression ")"
+                    | array_literal
+                    | new_expression
+                    | old_expression
+                    | quantifier_expression
+                    | throws_test
 
-channel_expression -> "new" "Channel" "<" type ">" "(" argument_list ")"
+new_expression -> "new" class_type arguments
+                | "new" class_type "<" ">" arguments                 # diamond: new ArrayList<>()
+                | "new" non_nullable_type_without_array "?"? array_dimensions ( "(" expression ")" )?
 
-array_literal -> "{" expression_list "}"
+non_nullable_type_without_array -> primitive_type | class_type
 
-expression_list -> expression | expression "," expression_list | ε
+# new i32[3][4], new str?[n], new str[n]("")
+array_dimensions -> ( "[" expression "]" )+ ( "[" "]" )*
 
-object_creation -> "new" type "(" argument_list ")"
-                | "new" type "[" expression "]"
+array_literal -> "{" ( expression ( "," expression )* ","? )? "}"
 
-argument_list -> expression | expression "," argument_list | ε
-
-lambda_expression -> "(" parameter_list ")" "=>" expression
-                  | "(" parameter_list ")" "=>" block_statement
-
-await_expression -> "await" expression
-
+# rule: only in ensures clauses.
 old_expression -> "old" "(" expression ")"
 
-quantified_expression -> "forall" identifier ":" range "==>" expression
-                      | "exists" identifier ":" range "==>" expression
+# forall i in 0..n ==> P;  forall x in items ==> P;  forall x: T ==> P (law)
+# rule: the unbounded form is only allowed in ensures and invariant clauses, and
+#       is never checked at runtime.
+quantifier_expression -> ( "forall" | "exists" ) identifier "in" range_expression "==>" implication_expression
+                       | ( "forall" | "exists" ) identifier ":" type "==>" implication_expression
 
-range -> expression ".." expression
-      | expression "..=" expression
-      | identifier "in" expression
-
-cast_expression -> "(" type ")" expression
-
-array_access -> expression "[" expression "]"
-
-member_access -> expression "." identifier
-
-range_expression -> expression ".." expression
-                 | expression "..=" expression
+# rule: only as the left operand of ==> in an ensures clause: (throws E) ==> P
+throws_test -> "(" "throws" class_type ")"
 
 # ============================================================================
-# CONCURRENCY
-# ============================================================================
-
-async_method -> "async" method_implementation
-
-async_expression -> "async" block_statement
-
-synchronized_method -> "synchronized" method_implementation
-
-synchronized_statement -> "synchronized" "(" expression ")" block_statement
-
-# Channel operations
-channel_declaration -> "Channel" "<" type ">" identifier "=" "new" "Channel" "<" type ">" "(" argument_list ")" ";"
-
-channel_send -> expression "." "send" "(" expression ")" ";"
-             | expression "." "sendAsync" "(" expression ")" ";"
-
-channel_receive -> expression "." "receive" "(" ")"
-                | expression "." "receiveAsync" "(" ")"
-
-# Thread classes
-thread_declaration -> "class" identifier ":" thread_base_class "{" class_member_list "}"
-
-thread_base_class -> "GreenThread" | "OSThread"
-
-# ============================================================================
-# TYPES
-# ============================================================================
-
-parameter_list -> parameter | parameter "," parameter_list | ε
-
-parameter -> type identifier default_value
-
-default_value -> "=" expression | ε
-
-type -> primitive_type
-     | user_type
-     | array_type
-     | generic_type
-     | nullable_type
-     | function_type
-     | future_type
-     | channel_type
-
-primitive_type -> "i8" | "i16" | "i32" | "i64"
-               | "u8" | "u16" | "u32" | "u64"
-               | "f32" | "f64"
-               | "bool" | "char" | "str" | "void"
-               | "fr32" | "fr64"
-
-user_type -> identifier
-
-array_type -> type "[" "]"
-
-generic_type -> identifier "<" type_list ">"
-
-type_list -> type | type "," type_list
-
-nullable_type -> type "?"
-
-function_type -> "Function" "<" type_list ">"
-
-future_type -> "Future" "<" type ">"
-
-channel_type -> "Channel" "<" type ">"
-
-# ============================================================================
-# LITERALS
+# LEXICAL ELEMENTS
 # ============================================================================
 
 literal -> integer_literal
-        | float_literal
-        | string_literal
-        | char_literal
-        | bool_literal
-        | null_literal
-        | fractional_literal
+         | float_literal
+         | char_literal
+         | string_literal
+         | "true" | "false"
+         | "null"
 
-integer_literal -> [0-9]+
-                | [0-9]+[uU]
-                | [0-9]+[lL]
-                | 0[xX][0-9a-fA-F]+
-                | 0[bB][01]+
+# No suffixes. A literal has no fixed type: constant expressions are evaluated
+# exactly and converted to the expected type (see operators.md#numeric-literals).
+# There is no fraction literal: 1/2 is a constant expression.
+integer_literal -> decimal_digits
+                 | "0x" [0-9a-fA-F]+
+                 | "0b" [01]+
 
-float_literal -> [0-9]*\.[0-9]+
-              | [0-9]*\.[0-9]+[fF]
-              | [0-9]+[fF]
+decimal_digits -> [0-9]+
 
-string_literal -> "\"" [^"]* "\""
+float_literal -> decimal_digits "." decimal_digits exponent?
+               | decimal_digits exponent
 
-char_literal -> "'" [^'] "'"
+exponent -> ( "e" | "E" ) ( "+" | "-" )? decimal_digits
 
-bool_literal -> "true" | "false"
+char_literal -> "'" ( char_character | escape_sequence ) "'"
 
-null_literal -> "null"
+string_literal -> "\"" ( string_character | escape_sequence )* "\""
 
-fractional_literal -> integer_literal "/" integer_literal
+char_character -> any Unicode scalar value except "'", "\" and line breaks
 
-# ============================================================================
-# MODULE SYSTEM EXTENSIONS
-# ============================================================================
+string_character -> any Unicode scalar value except "\"", "\" and line breaks
 
-# Bundle manifest structure (not parsed, but documented for completeness)
-# bundle.manifest format:
-# bundle: bundle.name
-# version: major.minor.patch
-# exports:
-#   - BlueprintName1
-#   - BlueprintName2
-# dependencies:
-#   - other.bundle >= version
+escape_sequence -> "\n" | "\t" | "\r" | "\0" | "\\" | "\'" | "\""
+                 | "\u{" [0-9a-fA-F]+ "}"                            # rule: a valid Unicode scalar value
+
+identifier -> [a-zA-Z_][a-zA-Z0-9_]*                                 # rule: not a keyword
+
+comment -> "//" any characters up to the end of the line
+         | "/*" any characters "*/"                                  # documentation comments start with "/**"
 
 # ============================================================================
-# ACCESS MODIFIERS
+# KEYWORDS
 # ============================================================================
 
-access_modifier -> "public" | "private" | "protected" | ε
-
-# ============================================================================
-# IDENTIFIERS AND KEYWORDS
-# ============================================================================
-
-identifier -> [a-zA-Z_][a-zA-Z0-9_]*
-
-method_name -> identifier
-
-# ============================================================================
-# RESERVED KEYWORDS
-# ============================================================================
-
-# Declaration keywords: blueprint, class, enum, interface
-# Access modifiers: public, private, protected, static, final
-# Blueprint contracts: input, output, requires, ensures, default, throws, invariant
-# Control flow: if, else, while, for, do, switch, case, break, continue, return, match
-# Exception handling: try, catch, finally, throw
-# Type keywords: i8, i16, i32, i64, u8, u16, u32, u64, f32, f64, fr32, fr64, bool, char, str, void
-# Literals: true, false, null
-# Object operations: new, this, super, instanceof, as
-# Concurrency: async, await, synchronized, volatile
-# Type inference: var
-# Quantifiers: forall, exists, old
-# Import: import
+# Declarations:   blueprint class abstract final implement primitive var enum (reserved) new
+# Modifiers:      public private protected static final volatile
+# Contracts:      input output requires ensures default throws invariant pure overload old forall exists
+# Control flow:   if else while for in do switch case match break continue return
+# Modules:        import export from bundle
+# Exceptions:     try catch finally throw
+# Types:          i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 fr32 fr64 bool char str void self
+# Literals:       true false null
+# Objects:        new this super
+# Type tests:     instanceof implements as when
+# Concurrency:    async await synchronized lockfree volatile

@@ -44,27 +44,28 @@ For simple utilities or system methods that don't need behavioral contracts:
 
 ```blueprint
 class StringUtils {
-    public static String reverse(String input) {
-        if (input == null) return null;
-        char[] chars = input.toCharArray();
-        for (i32 i = 0; i < chars.length / 2; i++) {
+    public static str reverse(str text) {
+        char[] chars = text.toChars();
+        for (u32 i = 0; i < chars.length / 2; i++) {
             char temp = chars[i];
             chars[i] = chars[chars.length - 1 - i];
             chars[chars.length - 1 - i] = temp;
         }
-        return new String(chars);
+        return str.fromChars(chars);
     }
-    
-    public static bool isEmpty(String str) {
-        return str == null || str.length() == 0;
+
+    public static bool isBlank(str? text) {
+        return text == null || text.trim().length == 0;
     }
 }
 ```
 
+Blueprintless methods have no contracts, and the exceptions they throw are not checked against a list: the compiler infers the set of exceptions each one can throw. That set is still checked wherever it reaches the implementation of a blueprint method, whose `throws` clause limits what may escape. See [Exception Handling](exceptions.md#checked-exceptions-and-blueprints).
+
 ### Using Built-in System Blueprints
 
 ```blueprint
-class Application : System.Application {
+class ArgumentPrinter : Application {
     public static void main(str[] args) {
         if (args.length == 0) {
             DefaultLogger.warn("No arguments provided");
@@ -77,39 +78,34 @@ class Application : System.Application {
     }
 }
 
-class StudentList : System.List<Student> {
-    private Student[] students;
-    private u32 count;
-    
+abstract class StudentList : List<Student> {   // abstract: not every List method is implemented here
+    private ArrayList<Student> students = new ArrayList<Student>();
+
+    // List.get requires index < length(), so no manual bounds check is needed:
+    // an out-of-range call is a contract violation at the call site.
     public Student get(u32 index) {
-        if (index >= count) {
-            throw new IndexOutOfBoundsException("Index: " + index + ", Size: " + count);
-        }
-        return students[index];
+        return students.get(index);
     }
-    
+
     public void add(Student student) {
-        if (count >= students.length) {
-            resize();
-        }
-        students[count++] = student;
+        students.add(student);
     }
-    
-    public u32 size() {
-        return count;
+
+    public u32 length() {
+        return students.length();
     }
-    
+
     // ... other required methods
 }
 
-class FileProcessor : System.AutoCloseable {
-    private InputStream input;
+class FileProcessor : AutoCloseable {
+    private InputStream stream;
     private bool closed = false;
     
     public void processFile() {
         try {
             while (true) {
-                i32 data = input.read();
+                i32 data = stream.read();
                 if (data == -1) break;
                 // Process data
             }
@@ -121,7 +117,7 @@ class FileProcessor : System.AutoCloseable {
     public void close() {
         if (!closed) {
             try {
-                input.close();
+                stream.close();
             } catch (IOException e) {
                 // Log error but don't throw
             }
@@ -146,7 +142,7 @@ class Calculator : MathUtils {
     public f64 sqrt(f64 x) {
         // Newton's method implementation
         f64 guess = x / 2.0;
-        for (i32 i = 0; i < 10; i++) {
+        for (u32 i = 0; i < 10; i++) {
             guess = (guess + x / guess) / 2.0;
         }
         return guess;
@@ -176,46 +172,59 @@ class Calculator : MathUtils {
 ### Generic Blueprint Methods
 
 ```blueprint
-blueprint Collection<T> {
+blueprint Mappable<T> : Iterable<T> {
+    public pure length() {
+        output: u32;
+    }
+
     public map<U>(transform) {
         input: transform: Function<T, U>;
-        output: Collection<U>;
-        ensures: map.size() == this.size();
+        output: Mappable<U>;
+        ensures: map.length() == this.length();
     }
     
     public filter(predicate) {
-        input: predicate: Function<T, bool>;
-        output: Collection<T>;
-        ensures: filter.size() <= this.size();
+        input: predicate: pure Function<T, bool>;
+        output: Mappable<T>;
+        ensures: filter.length() <= this.length();
         ensures: forall item in filter ==> predicate(item);
     }
 }
 ```
 
+`predicate` is called inside a contract, so its type is `pure Function<T, bool>`: only pure function values may be called in contracts. A lambda is pure when its body is. `transform` is never called in a contract and can be any function.
+
 ### Generic Implementation
 
 ```blueprint
-class ArrayList<T> : Collection<T> {
-    private T[] items;
-    private u32 count;
-    
-    public Collection<U> map<U>(Function<T, U> transform) {
-        ArrayList<U> result = new ArrayList<U>();
-        for (T item : items) {
+class SimpleList<T> : Mappable<T> {
+    private T?[] items = new T?[16];   // T has no zero value, so the slots are nullable
+    private u32 count = 0;
+
+    public pure u32 length() {
+        return count;
+    }
+
+    public Mappable<U> map<U>(Function<T, U> transform) {
+        SimpleList<U> result = new SimpleList<U>();
+        for (T item : this) {
             result.add(transform(item));
         }
         return result;
     }
     
-    public Collection<T> filter(Function<T, bool> predicate) {
-        ArrayList<T> result = new ArrayList<T>();
-        for (T item : items) {
+    public Mappable<T> filter(pure Function<T, bool> predicate) {
+        SimpleList<T> result = new SimpleList<T>();
+        for (T item : this) {
             if (predicate(item)) {
                 result.add(item);
             }
         }
         return result;
     }
+
+    public void add(T item) { ... }
+    public Iterator<T> iterator() { ... }   // required by Iterable<T>
 }
 ```
 
@@ -224,20 +233,26 @@ class ArrayList<T> : Collection<T> {
 ### Method Type Declarations
 
 ```blueprint
-// Function type aliases
-// Predicate<T> = Function<T, bool>;
-// Mapper<T, U> = Function<T, U>;
-// Comparator<T> = Function<T, T, i32>;
+// Function<A, B, ..., R>: the last type argument is the return type
+// Function<T, bool>     takes a T and returns a bool
+// Function<T, T, i32>   takes two Ts and returns an i32
 
 blueprint Algorithms {
-    public sort<T>(array, comparator) {
+    // Sort by the type's own order: any T with <, <=, ... (see Operations)
+    public sort<T : Ord<self>>(array) {
+        input: array: T[];
+        output: void;
+        ensures: forall i in 1..array.length ==> array[i - 1] <= array[i];
+    }
+
+    // Sort by a custom order
+    public sortBy<T>(array, comparator) {
         input:
             array: T[],
-            comparator: Comparator<T>;
-        output: void
-        requires: array != null && comparator != null;
-        ensures: forall i: 0 <= i < array.length - 1 ==> 
-                 comparator(array[i], array[i + 1]) <= 0;
+            comparator: pure Function<T, T, i32>;
+        output: void;
+        ensures: forall i in 1..array.length ==>
+                 comparator(array[i - 1], array[i]) <= 0;
     }
 }
 ```
@@ -247,8 +262,8 @@ blueprint Algorithms {
 ```blueprint
 class Example {
     public void demonstrateLambdas() {
-        i32[] numbers = {1, 2, 3, 4, 5};
-        
+        List<i32> numbers = ArrayList.of({1, 2, 3, 4, 5});   // no varargs: pass an array
+
         // Filter even numbers
         List<i32> evens = numbers.filter((i32 x) => x % 2 == 0);
         
@@ -256,12 +271,19 @@ class Example {
         List<i32> squares = numbers.map((i32 x) => x * x);
         
         // Sort with custom comparator
-        numbers.sort((i32 a, i32 b) => b - a);  // Descending order
+        numbers.sortBy((i32 a, i32 b) => b - a);  // Descending order
+
+        // Operations are functions too: pass + where a Function is expected
+        i32 total = numbers.reduce(0, i32.sumL);
     }
 }
 ```
 
 ## Method Overloading
+
+A class may declare several methods with the same name if their parameter types differ. A call picks the candidate that matches exactly, then the one that needs at most one lossless widening per argument. More than one remaining candidate is an ambiguity error, never a silent choice. A literal argument takes the parameter's type if its value fits. Return types never distinguish overloads (except for [`cast`](operators.md#conversions-on-your-own-types)). There are no default parameter values, named arguments or varargs.
+
+> **Operators are not overloaded by name.** To give a type `+`, `==` or `[]`, implement the matching operation blueprint (`Sum<T>`, `Eq<T>`, `Index<K, V>`) and its static method. See [Operations](operators.md).
 
 ### Explicit Overload Sets in Blueprints
 
@@ -271,18 +293,16 @@ Use explicit overload syntax to define multiple signatures for the same logical 
 blueprint NumberFormatter {
     public format {
         overload (value: i32) {
-            output: String
-            ensures: format != null;
+            output: str;
         }
         
         overload (value: f64, precision: u32) {
-            output: String
+            output: str;
             requires: precision <= 10;
-            ensures: format != null;
         }
         
         overload (value: bool) {
-            output: String
+            output: str;
             ensures: format == "true" || format == "false";
         }
     }
@@ -290,15 +310,15 @@ blueprint NumberFormatter {
 
 class DecimalFormatter : NumberFormatter {
     // Implicit mapping - compiler matches signatures automatically
-    public String format(i32 value) {
-        return String.valueOf(value);
+    public str format(i32 value) {
+        return value.toString();
+    }
+
+    public str format(f64 value, u32 precision) {
+        return value.format(precision);
     }
     
-    public String format(f64 value, u32 precision) {
-        return String.format("%.*f", precision, value);
-    }
-    
-    public String format(bool value) {
+    public str format(bool value) {
         return value ? "true" : "false";
     }
 }
@@ -311,25 +331,21 @@ Different overloads can have different error specifications:
 ```blueprint
 blueprint DataParser {
     public parse {
-        overload (text: String) {
-            output: Data
+        overload (text: str) {
+            output: Data;
             throws: ParseException;
-            requires: text != null;
-            ensures: parse != null;
         }
         
         overload (file: File) {
-            output: Data
+            output: Data;
             throws: IOException, ParseException;
-            requires: file != null && file.exists();
-            ensures: parse != null;
+            requires: file.exists();
         }
         
         overload (stream: InputStream) {
-            output: Data
+            output: Data;
             throws: IOException, ParseException;
-            requires: stream != null && !stream.isClosed();
-            ensures: parse != null;
+            requires: !stream.isClosed();
             ensures: stream.isClosed();
         }
     }
@@ -344,19 +360,22 @@ blueprint DataParser {
 blueprint WebService {
     public async fetchData(url) {
         input: url: str;
-        output: Future<str>
-        requires: url != null && url.startsWith("http");
-        ensures: fetchData != null;
+        output: Future<str>;
+        requires: url.startsWith("http");
     }
     
     public async processData(data) {
         input: data: str;
-        output: Future<ProcessedData>
-        requires: data != null;
-        ensures: processData != null;
+        output: Future<ProcessedData>;
     }
 }
 ```
+
+An async method returns a `Future<T>`. Its call starts the work immediately (see [Concurrency](concurrency.md#async-and-await)). Its contracts are written against the value, not the future:
+
+- `requires` is checked when the method is called, before the future is returned.
+- In `ensures`, the method's name stands for the completed `T`, so `ensures: fetchData.length > 0` is checked when the future completes. A violation fails the future, and `await` rethrows it.
+- `async void` methods are fire-and-forget and have no result to check.
 
 ### Async Implementation
 
@@ -370,14 +389,14 @@ class HttpService : WebService {
     
     public async Future<ProcessedData> processData(str data) {
         // Simulate async processing
-        await Thread.sleep(100);
+        await Future.delay(100);   // suspends this task; Thread.sleep would block the worker thread
         return new ProcessedData(data.toUpperCase());
     }
     
     public async void demonstrateUsage() {
         str data = await fetchData("https://api.example.com/data");
         ProcessedData result = await processData(data);
-        Defaultlogger.logln(result);
+        DefaultLogger.log(result);   // ProcessedData : Printable
     }
 }
 ```

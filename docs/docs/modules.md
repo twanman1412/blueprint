@@ -1,6 +1,8 @@
 # Modules
 
-BluePrint's module system allows you to organize code into reusable components using two import approaches: direct blueprint imports and bundle-based imports.
+BluePrint's module system allows you to organize code into reusable components using two import approaches: direct imports from a file and bundle-based imports. An import can name any exported top-level name: a blueprint, a class, or an operation instance (`SubL<i32> for str`).
+
+**Compilation model.** A program is compiled as a whole: all of its source files, its dependencies and the standard library are compiled together. Imports control which names are **visible** in a file, not the order in which files are compiled, so files may import each other in a cycle.
 
 ## Import System
 
@@ -10,7 +12,7 @@ Import specific blueprints directly from their file path:
 
 ```blueprint
 // Direct import syntax
-import blueprint_path.blueprint_name;
+import file_path.name;
 
 // Examples
 import io.FileSystem;           // Import FileSystem blueprint from io directory
@@ -39,15 +41,15 @@ Import entire bundles or specific blueprints from bundles (similar to Python pac
 // Import entire bundle
 import bundle blueprint_bundle_path;
 
-// Import specific blueprints from bundle
-import [blueprint_name1, blueprint_name2] from bundle blueprint_bundle_path;
+// Import specific names from bundle
+import [name1, name2] from bundle blueprint_bundle_path;
 
 // Examples
-import bundle std.collections;  // Import all blueprints from collections bundle
-import bundle network.http;     // Import all HTTP-related blueprints
+import bundle std.collections;  // Import everything the collections bundle exports
+import bundle network.http;     // Import all HTTP-related names
 
-// Selective imports from bundles
-import [List, Set, Map] from bundle std.collections;
+// Selective imports from bundles: blueprints and classes alike
+import [List, ArrayList, Set, Map, HashMap] from bundle std.collections;
 import [HttpServer, HttpClient] from bundle network.http;
 import [Calculator, MathUtils] from bundle math.advanced;
 ```
@@ -63,13 +65,13 @@ BluePrint supports separate blueprint files (`.bpf`) similar to C++ header files
 blueprint Calculator {
     public add(a, b) {
         input: a: f64, b: f64;
-        output: f64
+        output: f64;
         ensures: add == a + b;
     }
     
     public multiply(a, b) {
         input: a: f64, b: f64;
-        output: f64
+        output: f64;
         ensures: multiply == a * b;
     }
 }
@@ -77,7 +79,7 @@ blueprint Calculator {
 blueprint MathUtils {
     public sqrt(x) {
         input: x: f64;
-        output: f64
+        output: f64;
         requires: x >= 0.0;
         ensures: sqrt * sqrt >= x - 0.001 && sqrt * sqrt <= x + 0.001;
     }
@@ -104,8 +106,7 @@ class BasicCalculator : Calculator {
 
 class AdvancedMath : MathUtils {
     public f64 sqrt(f64 x) {
-        // Newton's method implementation
-        return Math.sqrt(x);
+        return Math.sqrt(x);   // the std.math class Math
     }
 }
 ```
@@ -143,27 +144,26 @@ project/
 
 ```blueprint
 // utils.bpf
-blueprint StringUtils {
-    public reverse(input) {
-        input: input: str;
-        output: str
-        requires: input != null;
-        ensures: reverse.length == input.length;
+export blueprint StringUtils {
+    public reverse(text) {
+        input: text: str;
+        output: str;
+        ensures: reverse.length == text.length;
     }
 }
 
 // utils.bp - Automatically includes blueprints from utils.bpf
-class StringUtilities : StringUtils {  // StringUtils available without import
-    public str reverse(str input) {
+export class StringUtilities : StringUtils {  // StringUtils available without import
+    public str reverse(str text) {
         // Implementation
         return reversed;
     }
 }
 
 // main.bp - Must explicitly import
-import utils.StringUtils;
+import utils.StringUtilities;
 
-class Application {
+class Main : Application {
     public static void main(str[] args) {
         StringUtilities util = new StringUtilities();
         str result = util.reverse("hello");
@@ -200,7 +200,7 @@ std/
 blueprint Calculator {
     public add(a, b) {
         input: a: f64, b: f64;
-        output: f64
+        output: f64;
         ensures: add == a + b;
     }
 }
@@ -232,18 +232,12 @@ std/
 
 ### Bundle Manifest
 
-Each bundle contains a `bundle.manifest` file that defines which blueprints are exported:
+Each bundle contains a `bundle.manifest` file with its name, version and dependencies. What a bundle exports is decided by the `export` declarations in its source files, not by the manifest:
 
 ```manifest
 # bundle.manifest for std/collections
 bundle: std.collections
 version: 1.0.0
-exports:
-  - List
-  - Set  
-  - Map
-  - Stack
-  - Queue
 
 dependencies:
   - std.core >= 1.0.0
@@ -251,7 +245,7 @@ dependencies:
 
 ### Export Declarations
 
-Blueprints can be exported in two ways:
+A top-level name (blueprint, class or instance) can only be imported by other files if it is exported. Names that aren't exported are private to their file, except that a `.bp` file sees everything in its matching `.bpf` file. A bundle exports the union of its files' exports. Names can be exported in two ways:
 
 #### 1. Inline Export Declaration
 ```blueprint
@@ -278,6 +272,27 @@ blueprint Set<T> {
 export { List, Set };
 ```
 
+#### 3. Exporting Operation Instances
+Instances written with `implement ... for` (see [Scoped Instances](operators.md#scoped-instances-implement-for)) are exported and imported like blueprints, named as `Blueprint for Type`:
+
+```blueprint
+// text/trim.bp
+implement SubL<i32> for str {
+    public static str subL(str l, i32 r) { return l.substring(0, l.length - (u32) r); }
+}
+
+export { SubL<i32> for str };
+
+// app.bp
+import [SubL<i32> for str] from bundle text.trim;
+
+str s = "hello" - 3;   // "he"
+```
+
+An instance only applies in files that import it. Importing two instances of the same operation for the same types is a compile error.
+
+Visibility of members is separate from exports: an exported class's members are still `private` unless marked `public` or `protected`, and blueprint methods are always public.
+
 ## Usage Examples
 
 ### Example 1: File Processing Application
@@ -285,7 +300,7 @@ export { List, Set };
 ```blueprint
 // Import necessary blueprints
 import io.FileSystem;
-import [List, Set] from bundle std.collections;
+import [List, ArrayList, Set, HashSet] from bundle std.collections;
 import text.StringProcessor;
 
 class FileProcessor : FileSystem, StringProcessor {
@@ -305,8 +320,8 @@ class FileProcessor : FileSystem, StringProcessor {
             }
         }
         
-        DefaultLogger.log("Processed " + results.size() + " files");
-        DefaultLogger.log("Found " + uniqueWords.size() + " unique words");
+        DefaultLogger.log("Processed " + results.length() + " files");
+        DefaultLogger.log("Found " + uniqueWords.length() + " unique words");
     }
     
     public str readFile(str filename) {
@@ -314,9 +329,9 @@ class FileProcessor : FileSystem, StringProcessor {
         return "";
     }
     
-    public str processText(str input) {
+    public str processText(str text) {
         // Implementation
-        return input.toUpperCase();
+        return text.toUpperCase();
     }
 }
 ```
@@ -338,10 +353,9 @@ class WebApplication : HttpServer, AsyncProcessor {
     }
     
     public async Future<HttpResponse> handleRequest(HttpRequest request) {
-        str route = request.getPath();
-        if (routes.containsKey(route)) {
-            str response = routes.get(route);
-            return new HttpResponse(200, response);
+        str? response = routes.get(request.getPath());
+        if (response != null) {
+            return new HttpResponse(200, response);   // response is narrowed to str
         }
         return new HttpResponse(404, "Not Found");
     }
@@ -367,8 +381,8 @@ BluePrint searches for modules in the following order:
 ### Namespace Resolution
 
 ```blueprint
-// When importing from bundles, blueprints are available directly
-import [List, Map] from bundle std.collections;
+// When importing from bundles, names are available directly
+import [List, ArrayList, Map, HashMap] from bundle std.collections;
 
 class Example {
     public void demonstrateCollections() {
@@ -377,7 +391,8 @@ class Example {
     }
 }
 
-// When importing entire bundles, use bundle prefix if conflicts exist
+// When importing entire bundles, use bundle prefix if conflicts exist.
+// Two imported names only conflict when the name is used unqualified.
 import bundle std.collections;
 import bundle custom.collections;  // Potential naming conflict
 
@@ -397,15 +412,14 @@ class Example {
 import nonexistent.Blueprint;  // COMPILE ERROR: Blueprint not found
 import [NonExistent] from bundle std.collections;  // COMPILE ERROR: Blueprint not exported
 
-// Circular import detection
-// If A imports B and B imports A, compile error occurs with detailed cycle information
+// Circular imports are allowed: if A imports B and B imports A, both see each other's exports
 ```
 
 > **Note**: Error messages shown in this documentation are not finalized, as the language implementation does not exist yet.
 
 ### Version Compatibility
 
-The version system tracks method implementations and interface changes:
+Dependency versions are recorded in the manifest. Resolving version constraints (choosing which version to use) is out of scope until BluePrint has a package manager; until then, the compiler uses the single version it finds on the search path and reports a mismatch as an error.
 
 ```manifest
 # Bundle dependencies with version constraints
@@ -426,12 +440,12 @@ The BluePrint standard library is organized into logical bundles:
 
 ### Core Bundles
 
-- **std/core** - Basic types, System.Object, System.Application, Logger
+- **std/core** - Primitive types (including `str`), Object, Application, Logger, AutoCloseable, Iterable/Iterator/Range, Runnable, Future, the exception hierarchy, and the operation blueprints in `std.core.ops` (always in scope)
 - **std/collections** - Collection, List, Set, Map, Stack, Queue implementations  
 - **std/io** - File I/O, streams, readers, writers
-- **std/text** - String processing, regular expressions
+- **std/text** - Text processing beyond `str`'s own methods: formatting, regular expressions
 - **std/math** - Mathematical operations, random numbers
-- **std/concurrent** - Threading, async/await, channels
+- **std/concurrent** - Threads, channels, atomics, low-level locks
 - **std/network** - HTTP client/server, TCP/UDP sockets
 - **std/time** - Date, time, duration utilities
 
@@ -440,19 +454,19 @@ The BluePrint standard library is organized into logical bundles:
 ```blueprint
 // Most common imports
 import bundle std.core;        // Always available by default
-import [List, Map] from bundle std.collections;
-import io.FileSystem from bundle std/io;
+import [List, ArrayList, Map] from bundle std.collections;
+import [FileSystem] from bundle std.io;
 import [HttpServer] from bundle std.network;
 
 // Application using standard library
-class StandardApp : System.Application {
+class StandardApp : Application {
     public static void main(str[] args) {
         List<str> arguments = new ArrayList<str>();
         for (str arg : args) {
             arguments.add(arg);
         }
         
-        DefaultLogger.log("Received " + arguments.size() + " arguments");
+        DefaultLogger.log("Received " + arguments.length() + " arguments");
     }
 }
 ```

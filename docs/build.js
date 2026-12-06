@@ -19,10 +19,10 @@ marked.setOptions({
       const blueprintTypes = [
         'i8', 'i16', 'i32', 'i64', 'i128',
         'u8', 'u16', 'u32', 'u64', 'u128',
-        'f32', 'f64',
+        'f32', 'f64', 'fr32', 'fr64',
         'bool', 'str', 'char',
-        'void', 'var', 'final',
-        'blueprint'
+        'void', 'var', 'final', 'self',
+        'blueprint', 'implement', 'primitive', 'implements', 'when', 'pure'
       ];
       
       // Create a regex pattern for BluePrint types
@@ -88,6 +88,7 @@ const docStructure = [
   { file: 'control-flow.md', title: 'Control Flow' },
   { file: 'functions.md', title: 'Functions' },
   { file: 'blueprints.md', title: 'Blueprint Specifications' },
+  { file: 'operators.md', title: 'Operations' },
   { file: 'memory.md', title: 'Memory Management' },
   { file: 'concurrency.md', title: 'Concurrency' },
   { file: 'exceptions.md', title: 'Exception Handling' },

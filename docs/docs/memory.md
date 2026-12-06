@@ -1,17 +1,21 @@
 # Memory Management
 
-BluePrint provides automatic memory management through reference-counted garbage collection combined with RAII-style destructors for deterministic resource cleanup.
+BluePrint manages memory automatically with **reference counting**, combined with RAII-style destructors for deterministic resource cleanup. A cycle collector reclaims reference cycles that reference counting alone cannot free.
 
 ## Reference-Counted Garbage Collection
 
-BluePrint uses reference counting as the primary garbage collection mechanism. The runtime automatically tracks how many references exist to each object. When the reference count reaches zero, the object is immediately scheduled for destruction.
+The runtime tracks how many references exist to each object. When the count reaches zero, the object is destroyed **immediately and deterministically**, at that point in the program. There is no tracing garbage collector and no unpredictable pause.
+
+Reference counts are updated **atomically**, so objects can be shared between threads safely. Copying and dropping references is not a side effect in the sense of [`pure`](blueprints.md#pure-methods).
+
+Reference cycles (A refers to B, B refers to A) never reach zero on their own. A background **cycle collector** finds and frees unreachable cycles. Objects freed this way still have their destructors run, but at a later, unspecified moment. To keep destruction deterministic, break cycles with [weak references](#weak-references).
 
 ### Destruction Process
 
 When an object's reference count reaches zero, BluePrint follows this destruction sequence:
 
-1. **Execute the object's destructor body** (if defined)
-2. **Call destructors of all object fields** (in reverse declaration order)
+1. **Execute the object's destructor body** (if defined, and not already run by an [explicit call](#2-explicit-destruction))
+2. **Release the references held by its fields** (in reverse declaration order). Each referenced object's count drops, and those that reach zero are destroyed in turn
 3. **Deallocate the object's memory**
 
 This ensures proper cleanup order and prevents resource leaks.
@@ -20,20 +24,19 @@ This ensures proper cleanup order and prevents resource leaks.
 
 ```blueprint
 class Example {
-    private String data;
-    
-    public Example(String data) {
-        this.data = data;  // Reference count increases
+    private Buffer data;
+
+    public Example(Buffer data) {
+        this.data = data;  // Buffer's reference count increases
     }
     
     public void demonstrate() {
-        Example obj1 = new Example("Hello");    // Reference count: 1
+        Example obj1 = new Example(new Buffer(64)); // Reference count: 1
         Example obj2 = obj1;                    // Reference count: 2
-        obj1 = null;                           // Reference count: 1
-        obj2 = null;                           // Reference count: 0
-        // Object destruction sequence begins immediately:
+        // At the end of this method obj1 and obj2 go out of scope: reference count 0.
+        // The destruction sequence begins immediately:
         // 1. Execute ~Example() destructor body
-        // 2. Call data.~String()
+        // 2. Release data (Buffer's count drops; destroyed if it reaches 0)
         // 3. Deallocate Example object memory
     }
 }
@@ -45,20 +48,17 @@ Destructors provide deterministic cleanup for resources that require explicit ma
 
 ### Destructor Declaration
 
-Destructors are declared in blueprints using the `~name` syntax:
+Destructors are declared in **classes**, using the `~ClassName()` syntax. They take no parameters and return nothing. Blueprints don't specify destructors: a blueprint that needs early cleanup specifies a `close()` method, usually by extending [`AutoCloseable`](#try-with-resources-pattern).
 
 ```blueprint
 blueprint FileHandler {
-    public ~FileHandler() {
-        // Destructor contract - cleanup specifications
-        ensures: !this.isOpen();
-        ensures: this.allResourcesReleased();
+    public pure isOpen() {
+        output: bool;
     }
-    
+
     public openFile(filename) {
         input: filename: str;
         output: bool;
-        requires: filename != null;
         ensures: (openFile == true) ==> isOpen();
     }
     
@@ -74,7 +74,7 @@ blueprint FileHandler {
 ```blueprint
 class FileManager : FileHandler {
     private FileStream fileStream;
-    private bool isOpen = false;
+    private bool open = false;
     
     public FileManager(str filename) {
         // Constructor
@@ -83,28 +83,34 @@ class FileManager : FileHandler {
     
     public ~FileManager() {
         // Destructor implementation
-        if (this.isOpen) {
+        if (this.open) {
             this.closeFile();
         }
-        if (this.fileStream != null) {
-            this.fileStream.dispose();
-            this.fileStream = null;
-        }
+        this.fileStream.dispose();
+        // fileStream itself is released after the destructor body (step 2)
+    }
+
+    public bool isOpen() {
+        return this.open;
     }
     
     public bool openFile(str filename) {
-        this.isOpen = this.fileStream.open(filename);
-        return this.isOpen;
+        this.open = this.fileStream.open(filename);
+        return this.open;
     }
     
     public void closeFile() {
-        if (this.fileStream != null) {
-            this.fileStream.close();
-        }
-        this.isOpen = false;
+        this.fileStream.close();
+        this.open = false;
     }
 }
 ```
+
+Rules for destructors:
+
+- A destructor may not let an exception escape. The compiler rejects a destructor whose [inferred throw set](exceptions.md#checked-exceptions-and-blueprints) isn't empty: catch inside it.
+- A subclass destructor runs before its superclass's destructor.
+- [Pure](blueprints.md#pure-methods) code may not create objects of a class that has a destructor (or whose superclass has one), because releasing them would run the destructor's side effects.
 
 ### Destructor Call Scenarios
 
@@ -115,7 +121,7 @@ class AutoCleanup {
         FileManager fm = new FileManager("data.txt");
         fm.openFile("data.txt");
         // When fm goes out of scope and no references remain,
-        // destructor is called automatically by GC
+        // the destructor runs immediately
     }
 }
 ```
@@ -132,11 +138,17 @@ class ExplicitCleanup {
             processFile(fm);
         } finally {
             fm.~FileManager();  // Explicit destructor call
-            // Object is still accessible but resources are cleaned up
         }
+        // fm.openFile("other.txt");   // BluePrintException: FileManager@0x1a20 was destroyed
     }
 }
 ```
+
+An explicit destructor call releases resources early, while other references to the object may still exist. Its semantics:
+
+- **Run-once.** The destructor body runs at most once. When the reference count later reaches zero, step 1 of the [destruction process](#destruction-process) is skipped; the fields are released and the memory freed as usual.
+- **Destroyed flag.** Every object of a class with a destructor carries a "destroyed" flag. Calling any method on a destroyed object, or calling the destructor a second time, is a **contract violation** (`BluePrintException`). Like other built-in checks, it is removed by `--contracts=off`.
+- Only classes that declare a destructor (or inherit one) pay for the flag and the check. Calls inside the destructor itself are not checked.
 
 #### 3. RAII Pattern
 ```blueprint
@@ -162,29 +174,40 @@ class RAIIExample {
 
 ### Try-With-Resources Pattern
 
+`AutoCloseable` is part of `std.core`, so it is available without an import:
+
 ```blueprint
+// std.core
 blueprint AutoCloseable {
-    public ~AutoCloseable() {
-        ensures: this.isClosed();
+    public pure isClosed() {
+        output: bool;
     }
-    
+
     public close() {
         output: void;
         ensures: this.isClosed();
     }
 }
+```
 
+`try (R r = ...) { ... }` requires `R : AutoCloseable` and calls `r.close()` when the block is left, normally or by an exception. `close()` should be safe to call more than once. The destructor still runs later, when the last reference is gone, so a class usually calls `close()` from its destructor as a safety net:
+
+```blueprint
 class DatabaseConnection : AutoCloseable {
     private Connection conn;
-    
+
     public ~DatabaseConnection() {
         close();
     }
-    
+
     public void close() {
-        if (conn != null && !conn.isClosed()) {
+        if (!conn.isClosed()) {
             conn.close();
         }
+    }
+
+    public bool isClosed() {
+        return conn.isClosed();
     }
     
     // Usage with automatic cleanup
@@ -192,7 +215,7 @@ class DatabaseConnection : AutoCloseable {
         try (DatabaseConnection db = new DatabaseConnection()) {
             ResultSet results = db.executeQuery(sql);
             processResults(results);
-        } // Destructor automatically called here
+        } // db.close() is called here
     }
 }
 ```
@@ -219,7 +242,7 @@ class Child {
     }
     
     public Parent? getParent() {
-        return parent.get();  // May return null if parent was GC'd
+        return parent.get();  // null once the parent has been destroyed
     }
 }
 ```
@@ -233,37 +256,23 @@ class Child {
 class MemoryDebugExample {
     public void demonstrateTracking() {
         FileManager fm = new FileManager("test.txt");
-        // DEBUG: Object FileManager@0x1234 created
-        
+        // DEBUG: Object FileManager@0x1234 created (refcount 1)
+
         fm.openFile("test.txt");
         // DEBUG: Resource acquired: file handle for "test.txt"
-        
-        fm = null;
-        // DEBUG: Object FileManager@0x1234 eligible for GC
-        
-        System.gc();
-        // DEBUG: Object FileManager@0x1234 destroyed, destructor called
-        // DEBUG: Resource released: file handle for "test.txt"
     }
+    // DEBUG: Object FileManager@0x1234 refcount 0, destructor called
+    // DEBUG: Resource released: file handle for "test.txt"
 }
 ```
 
-### Memory Leak Detection
+### Cycle Detection
 
-The BluePrint runtime can detect common memory leak patterns:
+In debug builds the runtime reports objects that were only reclaimed by the cycle collector, because their destructors ran later than the code suggests:
 
-```blueprint
-class LeakDetection {
-    public void demonstrateLeak() {
-        List<Object> references = new ArrayList<Object>();
-        
-        while (true) {
-            Object obj = new Object();
-            references.add(obj);
-            // WARNING: Potential memory leak - unbounded collection growth
-        }
-    }
-}
+```
+WARNING: Cycle reclaimed by cycle collector: Parent@0x2a10 <-> Child@0x2a40
+  Destructors ran late. Consider a WeakReference for Child.parent (memory.bp:12)
 ```
 
 ## Best Practices
@@ -275,8 +284,8 @@ class LeakDetection {
 
 ### 2. Reference Management
 - Avoid circular references; use weak references when needed
-- Set references to null when no longer needed for earlier GC
 - Use local variables when possible to limit object lifetime
+- Release long-lived references (for example in caches) explicitly when they are no longer needed
 
 ### 3. Performance Considerations
 
@@ -284,32 +293,30 @@ class LeakDetection {
 
 - Object pooling for frequently created/destroyed objects
 - Lazy initialization for expensive objects
-- Avoid large object graphs that delay GC
+- Avoid creating and dropping many short-lived references in hot loops (each one updates a reference count)
 
 ### 4. Destructor Guidelines
 - Keep destructors simple and fast
-- Don't throw exceptions from destructors
+- Don't let exceptions escape destructors (a compile error)
 - Don't access other objects that might have been destroyed
 - Use destructors only for resource cleanup, not business logic
 
 ## Configuration
 
-### Garbage Collection Tuning
-
 ```blueprint
-// JVM-style GC configuration
-// --gc-algorithm=generational|mark-sweep|copying
-// --gc-heap-size=512m
-// --gc-debug=true
+// Compiler and runtime flags
+// --debug-memory            Log object creation and destruction
+// --cycle-collector=on|off  Enable the background cycle collector (default: on)
 
-class GCConfiguration {
-    public static void configureGC() {
-        // Runtime GC hints
-        System.gc();                    // Suggest immediate collection
-        System.getMemoryUsage();        // Get current memory statistics
-        System.setGCStrategy(Strategy.GENERATIONAL);
+class MemoryConfiguration {
+    public static void inspect() {
+        System.collectCycles();               // Run the cycle collector now
+        MemoryStats stats = System.getMemoryUsage();
+        DefaultLogger.log("Live objects: " + stats.liveObjects);
     }
 }
 ```
 
 This memory management system provides both automatic convenience and manual control when needed, ensuring both ease of use and deterministic resource cleanup.
+
+> **Memory safety** holds as long as contracts are checked: array bounds, use after an explicit destructor call and null are all guarded by contract checks or by the type system. Reference counting means there is no use-after-free through ordinary references. A build with `--contracts=off` removes the runtime checks, and a program that would have violated one has undefined behaviour (see [Assertion Modes](blueprints.md#assertion-modes)).

@@ -31,11 +31,11 @@ class BasicMathCalculator : MathCalculator {
     }
 }
 
-class MathCalculatorApp : System.Application {
+class MathCalculatorApp : Application {
     public static void main(str[] args) {
         BasicMathCalculator calc = new BasicMathCalculator();
         f64 result = calc.add(5.0, 3.0);
-        Defaultlogger.logln("5 + 3 = " + result);
+        DefaultLogger.log("5 + 3 = " + result);
     }
 }
 ```
@@ -44,7 +44,7 @@ class MathCalculatorApp : System.Application {
 
 ```blueprint
 blueprint FibonacciSequence {
-    public fibonacci(n) {
+    public pure fibonacci(n) {
         input: n: u32;
         output: u32;
         default: n == 0 ==> 0;
@@ -60,11 +60,11 @@ class RecursiveFibonacciCalculator : FibonacciSequence {
     }
 }
 
-class FibonacciDemoApp : System.Application {
+class FibonacciDemoApp : Application {
     public static void main(str[] args) {
         RecursiveFibonacciCalculator fibCalc = new RecursiveFibonacciCalculator();
         for (u32 i = 0; i < 10; i++) {
-            Defaultlogger.logln("fib(" + i + ") = " + fibCalc.fibonacci(i));
+            DefaultLogger.log("fib(" + i + ") = " + fibCalc.fibonacci(i));
         }
     }
 }
@@ -79,11 +79,10 @@ blueprint Drawable {
     public draw(context) {
         input: context: GraphicsContext;
         output: void;
-        requires: context != null;
         ensures: this.isVisible();
     }
     
-    public isVisible() {
+    public pure isVisible() {
         output: bool;
     }
 }
@@ -96,12 +95,12 @@ blueprint Resizable {
         ensures: this.getWidth() == width && this.getHeight() == height;
     }
     
-    public getWidth() {
+    public pure getWidth() {
         output: u32;
         ensures: getWidth > 0;
     }
     
-    public getHeight() {
+    public pure getHeight() {
         output: u32;
         ensures: getHeight > 0;
     }
@@ -111,92 +110,6 @@ blueprint Clickable {
     public onClick(event) {
         input: event: MouseEvent;
         output: void;
-        requires: event != null;
-    }
-}
-
-class Button : Drawable, Resizable, Clickable {
-    private u32 width, height;
-    private str text;
-    private bool visible;
-    
-    public Button(str text, u32 width, u32 height) {
-        this.text = text;
-        this.width = width;
-        this.height = height;
-        this.visible = true;
-    }
-    
-    public void draw(GraphicsContext context) {
-        context.fillRect(0, 0, this.width, this.height);
-        context.drawText(this.text, this.width / 2, this.height / 2);
-    }
-    
-    public bool isVisible() {
-        return this.visible;
-    }
-    
-    public void resize(u32 width, u32 height) {
-        this.width = width;
-        this.height = height;
-    }
-    
-    public u32 getWidth() {
-        return this.width;
-    }
-    
-    public u32 getHeight() {
-        return this.height;
-    }
-    
-    public void onClick(MouseEvent event) {
-        Defaultlogger.logln("Button clicked: " + this.text);
-    }
-}
-```
-
-## User Interface Widget Example
-
-This example demonstrates multiple inheritance with UI components that must be both drawable and resizable:
-
-```blueprint
-blueprint Drawable {
-    public draw(context) {
-        input: context: GraphicsContext;
-        output: void;
-        requires: context != null;
-        ensures: this.isVisible();
-    }
-    
-    public isVisible() {
-        output: bool;
-    }
-}
-
-blueprint Resizable {
-    public resize(width, height) {
-        input: width: u32, height: u32;
-        output: void;
-        requires: width > 0 && height > 0;
-        ensures: this.getWidth() == width && this.getHeight() == height;
-    }
-    
-    public getWidth() {
-        output: u32;
-        ensures: getWidth > 0;
-    }
-    
-    public getHeight() {
-        output: u32;
-        ensures: getHeight > 0;
-    }
-}
-
-blueprint Clickable {
-    public onClick(event) {
-        input: event: MouseEvent;
-        output: void;
-        requires: event != null;
     }
 }
 
@@ -224,7 +137,7 @@ class Button : Drawable, Resizable, Clickable {
     }
     
     public void onClick(MouseEvent event) {
-        Defaultlogger.logln("Button '" + this.text + "' clicked!");
+        DefaultLogger.log("Button '" + this.text + "' clicked!");
     }
     
     public bool isVisible() {
@@ -240,7 +153,7 @@ class Button : Drawable, Resizable, Clickable {
     }
 }
 
-class UIApplication : System.Application {
+class UIApplication : Application {
     public static void main(str[] args) {
         Button submitButton = new Button("Submit", 100, 30);
         Button cancelButton = new Button("Cancel", 80, 30);
@@ -254,7 +167,7 @@ class UIApplication : System.Application {
         MouseEvent clickEvent = new MouseEvent(50, 15);
         submitButton.onClick(clickEvent);
         
-        Defaultlogger.logln("Submit button size: " + 
+        DefaultLogger.log("Submit button size: " + 
                           submitButton.getWidth() + "x" + submitButton.getHeight());
     }
 }
@@ -264,11 +177,10 @@ class UIApplication : System.Application {
 
 ```blueprint
 blueprint TextProcessor {
-    public processText(input) {
-        input: input: str;
+    public processText(text) {
+        input: text: str;
         output: str;
-        default: input.length == 0 ==> "empty input";
-        requires: input != null;
+        default: text.length == 0 ==> "empty input";
         ensures: processText.length > 0;
     }
     
@@ -276,24 +188,21 @@ blueprint TextProcessor {
         input: text: str;
         output: u32;
         default: text.length == 0 ==> 0;
-        requires: text != null;
-        ensures: countWords >= 0;
+        ensures: countWords <= text.length;
     }
 }
 
 class StringTextAnalyzer : TextProcessor {
-    public str processText(str input) {
-        // Base case handled by blueprint default
-        // Convert str (char array) to String for processing
-        String text = new String(input);
-        return text.toUpperCase().toCharArray(); // Convert back to str
+    public str processText(str text) {
+        // Base case (empty input) handled by blueprint default
+        return text.toUpperCase();
     }
     
     public u32 countWords(str text) {
-        // Base case handled by blueprint default 
+        // Base case handled by blueprint default
         u32 count = 1;
-        for (u32 i = 0; i < text.length; i++) {
-            if (text[i] == ' ') {
+        for (char c : text) {          // iterating is O(n) even for non-ASCII text
+            if (c == ' ') {
                 count++;
             }
         }
@@ -310,14 +219,14 @@ blueprint NumericArrayProcessor {
         input: numbers: i32[]; // Fixed-size array
         output: i32;
         requires: numbers.length > 0;
-        ensures: forall i: 0 <= i < numbers.length ==> findMax >= numbers[i];
+        ensures: forall x in numbers ==> findMax >= x;
     }
     
     public sum(values) {
         input: values: i32[];
         output: i32;
-        requires: forall i: 0 <= i < values.length ==> values[i] >= 0;
-        ensures: sum >= 0;
+        requires: forall x in values ==> x >= 0;
+        ensures: sum >= 0;            // overflow is a contract violation of +, so sum can't wrap
     }
 }
 
@@ -348,20 +257,18 @@ class IntegerArrayProcessor : NumericArrayProcessor {
 blueprint StudentRegistry {
     public addStudent(students, newStudent) {
         input: 
-            students: List<Student>,
-            newStudent: Student;
+            students: List<StudentRecord>,
+            newStudent: StudentRecord;
         output: void;
-        requires: students != null && newStudent != null;
         ensures: students.contains(newStudent);
-        ensures: students.size() == old(students.size()) + 1;
+        ensures: students.length() == old(students.length()) + 1;
     }
     
     public findStudent(students, name) {
         input:
-            students: List<Student>,
+            students: List<StudentRecord>,
             name: str;
-        output: Student?;
-        requires: students != null && name != null;
+        output: StudentRecord?;
     }
 }
 
@@ -384,12 +291,12 @@ class StudentRecord {
 }
 
 class UniversityStudentRegistry : StudentRegistry {
-    public void addStudent(List<Student> students, Student newStudent) {
+    public void addStudent(List<StudentRecord> students, StudentRecord newStudent) {
         students.add(newStudent);
     }
     
-    public Student? findStudent(List<Student> students, str name) {
-        for (Student student : students) {
+    public StudentRecord? findStudent(List<StudentRecord> students, str name) {
+        for (StudentRecord student : students) {
             if (student.getName() == name) {
                 return student;
             }
@@ -407,7 +314,7 @@ See [Modules](modules.md) for import system details.
 
 ```blueprint
 // Import necessary modules
-import [List, Map] from bundle std.collections;
+import [List, Map, HashMap] from bundle std.collections;
 import bundle std.io;
 import [HttpServer, HttpRequest, HttpResponse] from bundle network.http;
 
@@ -417,33 +324,31 @@ blueprint UserService {
         input: userData: UserData;
         output: User;
         throws: ValidationException, DatabaseException;
-        requires: userData != null && userData.isValid();
+        requires: userData.isValid();
         ensures: createUser.getId() > 0;
         ensures: this.findUser(createUser.getId()) != null;
     }
     
-    public findUser(userId) {
+    public pure findUser(userId) {              // pure: used in the contracts below
         input: userId: u32;
         output: User?;
-        throws: DatabaseException;
-        requires: userId > 0;
-        default: userId == 0 ==> null;
+        default: userId == 0 ==> null;          // ID 0 is never assigned
     }
     
     public updateUser(userId, updates) {
         input: userId: u32, updates: UserData;
         output: bool;
         throws: ValidationException, DatabaseException;
-        requires: userId > 0 && updates != null && updates.isValid();
-        default: userId == 0 ==> false;
-        default: updates == null ==> false;
-        ensures: updateUser ==> (this.findUser(userId).getLastModified() > old(this.findUser(userId).getLastModified()));
+        requires: updates.isValid();
+        default: userId == 0 ==> false;         // ID 0 is never assigned
+        // Ordering is never lifted to nullable values, so ?? supplies a value for null
+        ensures: updateUser ==> ((this.findUser(userId)?.getLastModified() ?? 0) >=
+                                 (old(this.findUser(userId)?.getLastModified()) ?? 0));
         ensures: !updateUser ==> (this.findUser(userId) == null);
     }
     
-    public getUserCount() {
+    public pure getUserCount() {
         output: u32;
-        ensures: getUserCount >= 0;
     }
 }
 
@@ -452,9 +357,8 @@ blueprint HttpServer {
     public start(port) {
         input: port: u32;
         output: void;
-        throws: ServerException;
-        requires: port > 0 && port <= 65535;
-        default: port == 0 ==> throw new ServerException("Invalid port");
+        throws: ServerException;                // for example: the port is already in use
+        requires: port > 0 && port <= 65535;    // an invalid port is a caller bug
         ensures: this.isRunning();
     }
     
@@ -462,11 +366,9 @@ blueprint HttpServer {
         input: request: HttpRequest;
         output: Future<HttpResponse>;
         throws: RequestException;
-        requires: request != null;
-        ensures: handleRequest != null;
     }
     
-    public isRunning() {
+    public pure isRunning() {
         output: bool;
     }
     
@@ -478,7 +380,7 @@ blueprint HttpServer {
 
 // Blueprint for validatable data with constraints
 blueprint Validatable {
-    public isValid() {
+    public pure isValid() {
         output: bool;
     }
     
@@ -489,17 +391,7 @@ blueprint Validatable {
     }
 }
 
-// Blueprint for resource management
-blueprint AutoCloseable {
-    public close() {
-        output: void;
-        ensures: this.isClosed();
-    }
-    
-    public isClosed() {
-        output: bool;
-    }
-}
+// AutoCloseable comes from std.core: no declaration or import needed
 ```
 
 See [Exception Handling](exceptions.md) for exception system details.
@@ -553,17 +445,17 @@ class UserData : Validatable {
         this.age = age;
     }
     
-    public bool isValid() {
-        return this.name != null && this.name.length > 0 && 
-               this.email != null && this.email.contains("@") && 
+    public bool isValid() {                  // pure: specified by Validatable
+        return this.name.length > 0 &&
+               this.email.contains("@") &&
                this.age >= 13 && this.age <= 150;
     }
     
     public void validate() {
-        if (this.name == null || this.name.length == 0) {
+        if (this.name.length == 0) {
             throw new ValidationException("Name cannot be empty", "name");
         }
-        if (this.email == null || !this.email.contains("@")) {
+        if (!this.email.contains("@")) {
             throw new ValidationException("Invalid email format", "email");
         }
         if (this.age < 13 || this.age > 150) {
@@ -572,9 +464,9 @@ class UserData : Validatable {
     }
     
     // Getters
-    public str getName() { return this.name; }
-    public str getEmail() { return this.email; }
-    public u32 getAge() { return this.age; }
+    public pure str getName() { return this.name; }
+    public pure str getEmail() { return this.email; }
+    public pure u32 getAge() { return this.age; }
 }
 
 class User {
@@ -585,16 +477,17 @@ class User {
     public User(u32 id, UserData data) {
         this.id = id;
         this.data = data;
-        this.lastModified = System.currentTimeMillis();
+        this.lastModified = DateTime.now().toMillis();
     }
     
-    public u32 getId() { return this.id; }
-    public UserData getData() { return this.data; }
-    public u64 getLastModified() { return this.lastModified; }
+    // pure: UserService's contracts call these
+    public pure u32 getId() { return this.id; }
+    public pure UserData getData() { return this.data; }
+    public pure u64 getLastModified() { return this.lastModified; }
     
     public void updateData(UserData newData) {
         this.data = newData;
-        this.lastModified = System.currentTimeMillis();
+        this.lastModified = DateTime.now().toMillis();
     }
 }
 ```
@@ -613,24 +506,22 @@ class UserServiceImpl : UserService, AutoCloseable {
     }
     
     public User createUser(UserData userData) {
-        // Blueprint preconditions and defaults handle validation automatically
-        // This method only runs if userData != null && userData.isValid()
-        
+        // The precondition guarantees userData.isValid() here
+
         User user = new User(this.nextId++, userData);
         this.users.put(user.getId(), user);
         return user;
     }
     
     public User? findUser(u32 userId) {
-        // Blueprint default handles userId == 0 case automatically
-        // This method only runs if userId > 0
+        // The blueprint default handles userId == 0 automatically
+        // This body only runs for userId > 0
         return this.users.get(userId);
     }
     
     public bool updateUser(u32 userId, UserData updates) {
-        // Blueprint defaults handle invalid inputs automatically
-        // This method only runs if all preconditions are met
-        
+        // Preconditions and the userId == 0 default are handled by the blueprint
+
         User? user = this.findUser(userId);
         if (user != null) {
             user.updateData(updates);
@@ -640,7 +531,7 @@ class UserServiceImpl : UserService, AutoCloseable {
     }
     
     public u32 getUserCount() {
-        return (u32)this.users.size();
+        return this.users.length();
     }
     
     // Resource cleanup with blueprint contracts
@@ -672,25 +563,25 @@ class UserWebService : HttpServer, AutoCloseable {
         // This method only runs if port is valid (1-65535)
         
         this.running = true;
-        Defaultlogger.logln("Server starting on port " + port);
+        DefaultLogger.log("Server starting on port " + port);
     }
     
     public async Future<HttpResponse> handleRequest(HttpRequest request) {
-        // Blueprint preconditions ensure request != null
+        // request can never be null: HttpRequest is not a nullable type
         
         try {
             str path = request.getPath();
             str method = request.getMethod();
             
-            if (path.equals("/users") && method.equals("POST")) {
+            if (path == "/users" && method == "POST") {
                 return await this.createUserEndpoint(request);
-            } else if (path.startsWith("/users/") && method.equals("GET")) {
+            } else if (path.startsWith("/users/") && method == "GET") {
                 u32 userId = this.parseUserId(path);
                 return await this.getUserEndpoint(userId);
-            } else if (path.startsWith("/users/") && method.equals("PUT")) {
+            } else if (path.startsWith("/users/") && method == "PUT") {
                 u32 userId = this.parseUserId(path);
                 return await this.updateUserEndpoint(userId, request);
-            } else if (path.equals("/users/count") && method.equals("GET")) {
+            } else if (path == "/users/count" && method == "GET") {
                 return await this.getUserCountEndpoint();
             }
             
@@ -772,18 +663,19 @@ class UserWebService : HttpServer, AutoCloseable {
         i32 keyIndex = json.indexOf("\"" + key + "\":");
         if (keyIndex == -1) return "";
         
-        i32 valueStart = json.indexOf("\"", keyIndex + key.length + 3) + 1;
-        i32 valueEnd = json.indexOf("\"", valueStart);
-        
-        return json.substring(valueStart, valueEnd);
+        // indexOf returns i32 (-1 when absent) and takes a u32 start position
+        i32 valueStart = json.indexOf("\"", (u32) keyIndex + key.length + 3) + 1;
+        i32 valueEnd = json.indexOf("\"", (u32) valueStart);
+
+        // (u32) -1 would be a contract violation: malformed JSON is a bug in this sketch
+        return json.substring((u32) valueStart, (u32) valueEnd);
     }
     
     private u32 parseInteger(str value) {
-        // Blueprint default could handle invalid numbers
         try {
-            return Integer.parseInt(value);
-        } catch (NumberFormatException e) {
-            return 0;
+            return u32.parse(value);
+        } catch (ParseException e) {
+            return 0;   // 0 is never a valid user ID, so findUser's default handles it
         }
     }
     
@@ -819,27 +711,27 @@ class UserWebService : HttpServer, AutoCloseable {
 }
 ```
 
-See [Standard Library](stdlib.md) for System.Application details.
+See [Standard Library](stdlib.md) for Application details.
 
 ```blueprint
 // Main application with blueprint contracts
-class WebServiceApp : System.Application {
+class WebServiceApp : Application {
     public static void main(str[] args) {
-        Defaultlogger.logln("Starting BluePrint Web Service...");
+        DefaultLogger.log("Starting BluePrint Web Service...");
         
         try (UserWebService server = new UserWebService()) {
             server.start(8080);
-            Defaultlogger.logln("Server started on port 8080");
+            DefaultLogger.log("Server started on port 8080");
             
             // Keep server running
             while (server.isRunning()) {
                 Thread.sleep(1000);
             }
         } catch (Exception e) {
-            Defaultlogger.errorln("Server error: " + e.getMessage());
+            DefaultLogger.error("Server error: " + e.getMessage());
         }
         
-        Defaultlogger.logln("Server shutdown complete");
+        DefaultLogger.log("Server shutdown complete");
     }
 }
 ```
@@ -859,15 +751,15 @@ This comprehensive example demonstrates:
 > **Note on Error Messages**: The error messages shown in this example are not finalized, as the language implementation does not exist yet.
 
 The blueprint system ensures that:
-1. Invalid user IDs (0 or negative) are handled by defaults before method execution
-2. Null or invalid data is caught by preconditions
+1. User ID 0 (never assigned) is handled by blueprint defaults, after the preconditions have been checked
+2. Invalid data is caught by preconditions, and null is ruled out by the type system
 3. Database consistency is maintained through postconditions
 4. Resource cleanup is guaranteed through AutoCloseable contracts
 5. Server state is properly managed through blueprint contracts
 ## Complete Application Demo
 
 ```blueprint
-class ArrayAndStudentDemoApp : System.Application {
+class ArrayAndStudentDemoApp : Application {
     public static void main(str[] args) {
         // Create fixed-size arrays
         i32[] numbers = {1, 5, 3, 9, 2}; // Fixed at 5 elements
@@ -878,8 +770,8 @@ class ArrayAndStudentDemoApp : System.Application {
         i32 maxNumber = processor.findMax(numbers);
         i32 totalSum = processor.sum(positiveValues);
         
-        Defaultlogger.logln("Max: " + maxNumber);
-        Defaultlogger.logln("Sum: " + totalSum);
+        DefaultLogger.log("Max: " + maxNumber);
+        DefaultLogger.log("Sum: " + totalSum);
         
         // Demonstrate student management
         List<StudentRecord> students = new ArrayList<StudentRecord>();
@@ -893,11 +785,11 @@ class ArrayAndStudentDemoApp : System.Application {
         
         StudentRecord? found = registry.findStudent(students, "Alice");
         if (found != null) {
-            Defaultlogger.logln("Found student: " + found.getName() + 
+            DefaultLogger.log("Found student: " + found.getName() + 
                              ", age " + found.getAge());
         }
         
-        Defaultlogger.logln("Total students: " + students.size());
+        DefaultLogger.log("Total students: " + students.length());
     }
 }
 ```

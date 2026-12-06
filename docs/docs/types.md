@@ -1,8 +1,10 @@
 # Type System
 
-BluePrint features a strong static type system with generics, multiple inheritance, and comprehensive type checking.
+BluePrint has a strong static type system with generics, blueprint-based multiple inheritance, and non-null references by default. Every type is a real type, primitives included.
 
 ## Primitive Types
+
+Primitive types are real types, declared in `std.core` like classes. Their operators come from the [operation blueprints](operators.md) in their declarations (`primitive i32 : Sum<self>, Ord<self>, ...`), so a primitive can be used anywhere a class can: as a type argument checked against bounds, in `implements` and `instanceof` tests, or as an `Object` (boxed, with its type kept). See [Built-in Types](operators.md#built-in-types).
 
 ### Integer Types
 
@@ -29,16 +31,20 @@ BluePrint features a strong static type system with generics, multiple inheritan
 | Type | Description |
 |------|-------------|
 | `bool` | Boolean (true/false) |
-| `char` | Unicode character |
-| `str` | Basic string type (equivalent to char[]) |
+| `char` | A Unicode scalar value (32 bits) |
+| `str` | Immutable Unicode string, stored as UTF-8 (see [Strings](#strings)) |
 | `void` | No value (for methods that don't return) |
 
-### Arbitrary Precision Types
+### Fraction Types
+
+Fractions are exact rational numbers of **fixed** size. An operation whose reduced result doesn't fit the components is a contract violation, like integer overflow.
 
 | Type | Description |
 |------|-------------|
 | `fr32` | Fractional value with two i16 components (numerator/denominator) |
 | `fr64` | Fractional value with two i32 components (numerator/denominator) |
+
+The components are available as read-only fields, `frac.numerator` and `frac.denominator`.
 
 #### Automatic Canonical Reduction
 
@@ -52,7 +58,8 @@ Every `fr32` and `fr64` value is automatically reduced to its canonical (lowest-
 ```
 
 ```blueprint
-// Fractional arithmetic maintains exact precision
+// Fractional arithmetic maintains exact precision.
+// 1/2 is a constant expression: evaluated exactly, then stored as an fr64
 fr64 half = 1/2;
 fr64 third = 1/3;
 fr64 result = half + third;  // Exactly 5/6, not 0.833333...
@@ -71,28 +78,25 @@ fr64 neg = -3/4;    // stored as -3/4
 fr64 neg2 = 3/(-4); // normalised to -3/4 automatically
 
 // Type promotion rules:
-// fr32/fr64 + integer = fr32/fr64 (exact arithmetic, reduced)
-// fr32 + fr64 = fr64 (exact arithmetic, reduced)
-// fr32/fr64 + float = float (converts to floating point)
+// fr32/fr64 + integer = fr32/fr64 (exact: the integer widens to the fraction type)
+// fr32 + fr64 = fr64 (exact: fr32 widens to fr64)
+// fr32/fr64 + float = float (declared explicitly, rounds to floating point)
 f64 floatValue = 3.14;
 f64 converted = result + floatValue;  // Becomes floating point: ~3.9733333...
 
 // Examples of type promotion
 fr32 smallHalf = 1/2;
-i32 wholeNumber = 5;
-fr32 exactSum = smallHalf + wholeNumber;     // Exactly 11/2 (fr32)
-f32 floatNum = 2.5f;
-f32 floatResult = smallHalf + floatNum;      // 3.0f (float)
+i32 five = 5;
+fr32 exactSum = smallHalf + (i16) five;      // Exactly 11/2 (fr32); i32 only widens to fr64
+f32 floatNum = 2.5;
+f32 floatResult = smallHalf + floatNum;      // 3.0 (float)
 
-// Overflow protection - throws exception if numerator or denominator exceeds component range
-try {
-    fr64 huge = (i32.MAX_VALUE / 2) * (i32.MAX_VALUE / 2); // May throw OverflowException
-} catch (OverflowException e) {
-    Defaultlogger.errorln("Fractional overflow: " + e.getMessage());
-}
+// Overflow is a contract violation: the reduced result must fit the components
+fr64 big = 1/2147483647;
+fr64 tooBig = big * big;   // BluePrintException: the denominator doesn't fit an i32
 
-// Explicit conversion when needed
-f64 approximate = (f64) result;     // 0.8333333333333334
+// Explicit conversion when needed (fr64 : Cast<f64>, Cast<i32>)
+f64 approximate = (f64) result;     // 0.8333333333333334 (nearest f64)
 i32 truncated = (i32) result;       // 0 (truncates towards zero)
 
 // Practical example: Recipe scaling with exact fractions
@@ -106,76 +110,65 @@ fr64 scaledFlour = originalFlour * scaleFactor;      // 2/1 * 3/2 → 6/2 → re
 fr64 originalSugar = 3/4;            // 3/4 cup sugar
 fr64 scaledSugar = originalSugar * scaleFactor;      // 3/4 * 3/2 → 9/8 (already reduced)
 
-Defaultlogger.logln("Scale factor: " + scaleFactor.toString());     // "3/2"
-Defaultlogger.logln("Scaled flour: " + scaledFlour.toString());     // "3/1"
-Defaultlogger.logln("Scaled sugar: " + scaledSugar.toString());     // "9/8"
+DefaultLogger.log("Scale factor: " + scaleFactor.toString());     // "3/2"
+DefaultLogger.log("Scaled flour: " + scaledFlour.toString());     // "3/1"
+DefaultLogger.log("Scaled sugar: " + scaledSugar.toString());     // "9/8"
 ```
 
-## Reference Types
+Integer division of **variables** stays integer division: with `i32 a = 1, b = 2`, `a / b` is `0`. Only constant expressions such as `1/2` are evaluated as exact fractions (see [Numeric literals](operators.md#numeric-literals)). To divide variables exactly, widen one operand first: `(fr64) a / b` is `1/2`.
 
-### Strings and Character Arrays
+> **Promotion is not a special rule**: The promotion rules above come from the general [conversion rules](operators.md#conversions-castt-and-wident). An operand only converts implicitly if it widens **losslessly** (`i32 : Widen<fr64>`), and lossy combinations are declared as operations (`fr64 : Sum<f64, f64>`). Any other combination is a compile error that asks for an explicit cast. See [Built-in Types](operators.md#built-in-types).
 
-BluePrint distinguishes between basic character arrays and rich string objects:
+## Strings
 
-**Use `str` when:** You need simple string passing, basic character array operations, or performance-critical string handling where you don't need complex string methods.
-
-**Use `String` when:** You need complex string operations like concatenation, searching, formatting, or any advanced string manipulation.
+`str` is BluePrint's only string type: an immutable sequence of Unicode characters (`char`, one per Unicode scalar value). It is a primitive type ([declared](operators.md#arrays-and-strings) with its operations), so it has value equality, ordering and concatenation, and its methods are part of the type:
 
 ```blueprint
-// Basic string type (character array) - for simple string passing
-str name = "Hello, World!";     // Character array (str == char[])
-str empty = "";                 // Empty character array
-str nullStr = null;             // Null reference
+str name = "World";
+str greeting = "Hello, " + name;            // Concatenation: Sum<self>
+str report = "Items: " + 3;                 // Any Printable value: Sum<Printable>
 
-// Character array operations - direct access
-char firstChar = name[0];       // Access individual characters
-u32 length = name.length;       // Get array length
+char first = greeting[0];                   // Read-only indexing: Index<u32, char>
+u32 size = greeting.length;                 // Length in characters, not bytes
 
-// Rich String type - for complex string operations
-String message = new String("Hello");
-String result = message.concat(" World");    // Complex concatenation
-bool isEqual = message.equals("Hello");      // Content comparison
-u32 stringLength = message.length();         // Method-based length
-String upperCase = message.toUpperCase();    // Case transformation
-bool contains = message.contains("ell");     // Search operations
+bool same = name == "World";                // Value equality
+bool before = "apple" < "banana";           // Lexicographic order
 
-// Type conversion rules
-String richString = String.from("Hello");    // Convert str to String
-str basicString = richString.toCharArray();  // Convert String to str
+str upper = greeting.toUpperCase();         // "HELLO, WORLD"
+bool hasWorld = greeting.contains("World"); // true
+str[] words = greeting.split(", ");         // {"Hello", "World"}
+str part = greeting.substring(0, 5);        // "Hello"
 
-// Usage guidelines:
-// str: Pass filenames, simple identifiers, basic text
-// String: Text processing, user input handling, formatted output
+// greeting[0] = 'h';                       // COMPILE ERROR: str has no IndexSet (immutable)
 ```
 
-### Example: String operation in blueprints
+To build or edit text character by character, convert to a `char[]` and back: `char[] chars = greeting.toChars();` and `str.fromChars(chars)`. The full method list is in the [Standard Library](stdlib.md#str).
 
-Below is an example of using string operation in a blueprint.
+**Representation.** A `str` is stored as UTF-8 together with a flag that records whether it is pure ASCII. `length` and `s[i]` count characters (code points), not bytes. For ASCII strings both are O(1); for other strings indexing has to scan, so prefer `for (char c : s)` over index loops. `s.byteLength` and `s.toBytes()` give the UTF-8 form.
 
-See [Blueprint Specifications](blueprints.md) for more information about blueprints.
+### Strings in Blueprints
 
 ```blueprint
-// String operations in blueprints
 blueprint StringUtils {
     public concatenate(a, b) {
         input:
             a: str,
             b: str;
         output: str;
-        requires: a != null && b != null;
         ensures: concatenate.length == a.length + b.length;
     }
-    
-    public toUpperCase(input) {
-        input: input: str;
+
+    public trim(text) {
+        input: text: str;
         output: str;
-        requires: input != null;
-        ensures: toUpperCase.length == input.length;
+        ensures: trim.length <= text.length;
     }
 }
 ```
 
-### Arrays (Fixed-Size)
+## Reference Types
+
+### Arrays
 
 All arrays in BluePrint are fixed-size upon declaration. The type definition specifies it's an array but not the size - the size is determined at instantiation:
 
@@ -183,7 +176,7 @@ All arrays in BluePrint are fixed-size upon declaration. The type definition spe
 // Fixed-size array declarations - size determined at instantiation
 i32[] numbers = {1, 2, 3, 4, 5};        // Array of 5 integers (fixed)
 str[] names = {"Alice", "Bob", "Charlie"}; // Array of 3 strings (fixed)
-f64[] measurements = new f64[10];        // Uninitialized array of 10 floats (fixed)
+f64[] measurements = new f64[10];        // 10 floats, all 0.0 (fixed)
 
 // Array access and manipulation
 numbers[0] = 42;                         // Set first element
@@ -195,9 +188,21 @@ i32[][] matrix = new i32[3][4];          // 3x4 matrix (fixed dimensions)
 matrix[0][0] = 1;                        // Set element
 
 // Arrays cannot change size after creation
-// numbers[5] = 6; // COMPILE ERROR - index out of bounds, array only has 5 elements
+// numbers[5] = 6; // COMPILE ERROR: violates the precondition of indexSet (index < length)
 // Use dynamic collections for resizable data
+
+// Concatenation creates a new fixed-size array (arrays implement Sum<self>)
+i32[] more = numbers + {6, 7};           // {42, 2, 3, 4, 5, 6, 7}
+
+// Arrays of types without a zero value
+str?[] slots = new str?[4];              // {null, null, null, null}
+str[] blanks = new str[4]("");           // {"", "", "", ""}
+// str[] bad = new str[4];               // COMPILE ERROR: str has no zero value
 ```
+
+`new T[n]` creates `n` elements with `T`'s **zero value**. Only the numeric types (`0`), `bool` (`false`), `char` (`'\0'`) and nullable types (`null`) have one. For every other type, give a fill value, `new T[n](value)`, which stores the same value (the same reference, for objects) in every slot, or use a `T?[]`.
+
+Arrays are **invariant**, like generic types: a `Dog[]` is not an `Animal[]`, because writing an `Animal` into it would break it.
 
 > **Note**: Error messages shown in this documentation are not finalized, as the language implementation does not exist yet.
 
@@ -210,7 +215,7 @@ For dynamic sizing, use collection classes:
 List<i32> dynamicNumbers = new ArrayList<i32>();
 dynamicNumbers.add(42);
 dynamicNumbers.add(24);
-u32 count = dynamicNumbers.size();       // Dynamic size
+u32 count = dynamicNumbers.length();     // Dynamic size
 
 Set<str> uniqueNames = new HashSet<str>();
 Map<str, i32> nameToAge = new HashMap<str, i32>();
@@ -220,22 +225,21 @@ blueprint DynamicProcessor<T> {
     public processItems(items) {
         input: items: List<T>;
         output: List<T>;
-        requires: items != null;
-        ensures: processItems.size() <= items.size();
+        ensures: processItems.length() <= items.length();
     }
 }
 ```
 
-### Array and Reference Operations
+### Array Operations in Blueprints
 
 ```blueprint
 blueprint ArrayUtils<T> {
-    public get(array, index) {
+    public pure get(array, index) {
         input:
             array: T[],
             index: u32;
         output: T;
-        requires: array != null && index < array.length;
+        requires: index < array.length;
     }
     
     public set(array, index, value) {
@@ -244,25 +248,11 @@ blueprint ArrayUtils<T> {
             index: u32,
             value: T;
         output: void;
-        requires: array != null && index < array.length;
+        requires: index < array.length;
         ensures: array[index] == value;
     }
 }
 
-blueprint ReferenceUtils<T> {
-    public dereference(ref) {
-        input: ref: T*;
-        output: T;
-        requires: ref != null;
-    }
-    
-    public addressOf(value) {
-        input: value: T;
-        output: T*;
-        ensures: addressOf != null;
-        ensures: *addressOf == value;
-    }
-}
 ```
 
 ## Generic Types
@@ -284,23 +274,22 @@ blueprint Stack<T> {
         ensures: this.size() == old(this.size()) - 1;
     }
     
-    public top() {
+    public pure top() {
         output: T;
         requires: this.size() > 0;
     }
     
-    public size() {
+    public pure size() {
         output: u32;
-        ensures: size >= 0;
     }
 }
 
 class ArrayStack<T> : Stack<T> {
-    private T[] items;
+    private T?[] items;      // T may have no zero value, so the slots are nullable
     private u32 count;
     
     public ArrayStack() {
-        this.items = new T[10];
+        this.items = new T?[10];
         this.count = 0;
     }
     
@@ -312,11 +301,13 @@ class ArrayStack<T> : Stack<T> {
     }
     
     public T pop() {
-        return this.items[--this.count];
+        T item = (T) this.items[--this.count];   // never null below count
+        this.items[this.count] = null;           // release the reference
+        return item;
     }
     
     public T top() {
-        return this.items[this.count - 1];
+        return (T) this.items[this.count - 1];
     }
     
     public u32 size() {
@@ -324,7 +315,7 @@ class ArrayStack<T> : Stack<T> {
     }
     
     private void resize() {
-        T[] newItems = new T[this.items.length * 2];
+        T?[] newItems = new T?[this.items.length * 2];
         for (u32 i = 0; i < this.count; i++) {
             newItems[i] = this.items[i];
         }
@@ -343,7 +334,7 @@ blueprint Utilities {
             i: u32,
             j: u32;
         output: void;
-        requires: array != null && i < array.length && j < array.length;
+        requires: i < array.length && j < array.length;
         ensures: array[i] == old(array[j]) && array[j] == old(array[i]);
     }
     
@@ -351,9 +342,8 @@ blueprint Utilities {
         input:
             a: T,
             b: T,
-            comparator: Function<T, T, i32>;
+            comparator: pure Function<T, T, i32>;
         output: T;
-        requires: comparator != null;
         ensures: comparator(max, a) >= 0 && comparator(max, b) >= 0;
     }
 }
@@ -361,99 +351,110 @@ blueprint Utilities {
 
 ### Bounded Generics
 
-Generics can be constrained to implement specific blueprints using comma-separated lists. Generics are invariant in BluePrint:
+Generics can be constrained to implement specific blueprints. Several bounds on one parameter are joined with `&`; a comma always starts the next type parameter. A type argument must satisfy all of its bounds. Generics are invariant in BluePrint:
 
 ```blueprint
-blueprint Comparable<T> {
-    public compareTo(other) {
-        input: other: T;
-        output: i32;
-        ensures: (compareTo == 0) <==> (this.equals(other));
-        ensures: (compareTo > 0) <==> (other.compareTo(this) < 0);
-    }
-}
-
 blueprint Serializable {
-    public serialize() {
+    public pure serialize() {
         output: str;
-        ensures: serialize != null;
     }
 }
 
-blueprint Cloneable<T> {
-    public clone() {
+// Multiple bounds: T must be ordered (Ord, which includes ==) and serializable
+blueprint SortedContainer<T : Ord<self> & Serializable> {
+    public pure length() { output: u32; }
+    public pure contains(item) { input: item: T; output: bool; }
+    public pure get(index) {
+        input: index: u32;
         output: T;
-        ensures: clone != null;
-        ensures: !clone.equals(this); // Different reference
+        requires: index < length();
     }
-}
 
-// Multiple bounds using comma separation - type must satisfy ALL constraints
-blueprint SortedContainer<T : Comparable, Serializable, Cloneable> {
     public add(item) {
         input: item: T;
-        output: void
-        requires: item != null;
+        output: void;
         ensures: this.contains(item);
-        ensures: forall i: 0 <= i < this.size() - 1 ==> this.get(i).compareTo(this.get(i + 1)) <= 0;
-    }
-    
-    public serialize() {
-        output: str;
-        ensures: serialize != null;
+        ensures: forall i in 1..this.length() ==> this.get(i - 1) <= this.get(i);
     }
 }
 
-// Implementation must satisfy ALL bounds
-class StringList : SortedContainer<String> {
-    // String must implement:
-    // 1. Comparable (for sorting)
-    // 2. Serializable (for serialization)  
-    // 3. Cloneable (for cloning)
-    
-    public void add(String item) {
-        // Implementation must maintain sorted order
-        // Can use item.compareTo() because String : Comparable
+class Name : Ord<self>, Serializable { ... }
+
+class SortedNames : SortedContainer<Name> {
+    public void add(Name item) {
+        // Can use <, <=, == on items because Name : Ord<self>
     }
-    
-    public str serialize() {
-        // Implementation must serialize container
-        // Can use item.serialize() because String : Serializable
-        return "SerializedStringList";
-    }
+    // ... length, contains, get
 }
 
-// Example of constraint verification
-class InvalidList : SortedContainer<i32> {
-    // COMPILE ERROR: i32 does not implement Serializable
-    // All bounds must be satisfied by the type argument
+class InvalidList : SortedContainer<Object> {
+    // COMPILE ERROR: Object does not implement Ord<self> or Serializable
 }
 ```
+
+The type parameters of generic classes and blueprints can only be satisfied by **intrinsic** instances, declared in the type's own header. A [scoped instance](operators.md#scoped-instances-implement-for) imported in one file can satisfy the bound of a generic *method* call, but never a class's type parameter (see [Where instances are chosen](operators.md#where-instances-are-chosen)).
 
 > **Note**: Error messages shown in this documentation are not finalized, as the language implementation does not exist yet.
 
 ```blueprint
-// Generic variance examples showing invariance
+// Generics are invariant
 class Example {
     public void demonstrateInvariance() {
-        SortedContainer<String> stringContainer;
-        SortedContainer<Object> objectContainer;
-        
-        // This would be invalid - generics are invariant
-        // objectContainer = stringContainer; // COMPILE ERROR
-        // stringContainer = objectContainer; // COMPILE ERROR
+        List<str> strings = new ArrayList<str>();
+        List<Object> objects = new ArrayList<Object>();
+
+        // objects = strings; // COMPILE ERROR
+        // strings = objects; // COMPILE ERROR
     }
 }
 ```
 
+### Operation Bounds
+
+Bounds can also require [operation blueprints](operators.md), so generic code can use operators on its type parameters. Inside a bound, `self` refers to the type parameter being constrained:
+
+```blueprint
+blueprint Statistics {
+    public static pure mean<T : Sum<self> & DivL<i32>>(values) {
+        input: values: T[];
+        output: T;
+        requires: values.length > 0;
+    }
+}
+
+class Stats : Statistics {
+    public static T mean<T : Sum<self> & DivL<i32>>(T[] values) {
+        T acc = values[0];
+        for (u32 i = 1; i < values.length; i++) {
+            acc = acc + values[i];               // T : Sum<self>
+        }
+        return acc / (i32) values.length;        // T : DivL<i32>
+    }
+}
+
+f64  m1 = Stats.mean({1.0, 2.0, 4.0});    // f64 / i32: the i32 widens to f64
+fr64 m2 = Stats.mean({1/2, 1/3});         // exact: 5/12
+Vec2 m3 = Stats.mean(points);             // any class that implements Sum<self> and DivL<i32>
+```
+
+A bound such as `T : DivL<i32>` is satisfied when `t / n` with `n: i32` resolves for `T` under the normal [resolution rules](operators.md#resolution-rules), including the lossless widening of `n`. So `f64` satisfies it through `f64 : Div<self>` and `i32 : Widen<f64>`, and `fr64` through `i32 : Widen<fr64>`.
+
+The instance used for each bound is chosen at the call site. See [Where instances are chosen](operators.md#where-instances-are-chosen).
+
+### How Generics Are Compiled
+
+Generic code is **monomorphized**: each combination of type arguments gets its own compiled copy, so `T implements ...` tests and operator calls are resolved per copy, without runtime cost. Type arguments may be nullable types (`List<str?>`). `T?` with `T = str?` is simply `str?`.
+
 ## Multiple Inheritance
 
-### Interface Inheritance
+A class extends **at most one class** and implements **any number of blueprints**. Every class implicitly extends `Object`. Multiple inheritance therefore always goes through blueprints, which carry contracts but no state.
+
+### Implementing Several Blueprints
 
 ```blueprint
 blueprint Drawable {
     public draw() {
-        output: void
+        output: void;
     }
 }
 
@@ -467,7 +468,6 @@ blueprint Movable {
     
     public getPosition() {
         output: Point;
-        ensures: getPosition != null;
     }
 }
 
@@ -479,7 +479,7 @@ blueprint Resizable {
         ensures: this.getArea() == old(this.getArea()) * factor * factor;
     }
     
-    public getArea() {
+    public pure getArea() {
         output: f64;
         ensures: getArea >= 0.0;
     }
@@ -513,73 +513,53 @@ class Shape : Drawable, Movable, Resizable {
 }
 ```
 
-### Diamond Problem Resolution
+### Shared Ancestors
 
-BluePrint uses virtual inheritance (similar to C++) to resolve diamond inheritance problems:
+Blueprints carry contracts but no state, so a blueprint inherited along two paths causes no ambiguity: there is only one `method()`, and the class must satisfy every contract that reaches it, along every path. There is no casting to "choose a path", since an object's checks are the same whichever reference type it is called through.
 
 ```blueprint
 blueprint A {
     public method() {
-        output: String;
-        ensures: method.length() > 0;
+        output: str;
+        ensures: method.length > 0;
     }
 }
 
 blueprint B : A {
     public method() {
-        output: String
-        ensures: method.length() >  5;
+        output: str;
+        ensures: method.length > 5;     // in addition to A's clause
     }
 }
 
 blueprint C : A {
     public method() {
-        output: String
-        ensures: method.length < 10;
-        // ensures: method.length () > 0 inherited from A
+        output: str;
+        ensures: method.length < 10;    // in addition to A's clause
     }
 }
 
-// Virtual inheritance - explicit casting required for access
 class D : B, C {
-    public String method() {
-        return "123456";
+    public str method() {
+        return "123456";                // satisfies length > 0, > 5 and < 10
     }
 }
 
-// Usage requires explicit casting to resolve ambiguity
-class DiamondExample {
-    public void demonstrateVirtualInheritance() {
-        D obj = new D();
-        
-        // Direct access to D's method
-        String directResult = obj.method();  // "123456"
-        
-        // Explicit casting required for blueprint access
-        A asA_fromB = (B) obj;  // Cast to A via B path
-        A asA_fromC = (C) obj;  // Cast to A via C path
-        
-        // This would be ambiguous - compile error
-        // A asA = obj;  // COMPILE ERROR: Ambiguous conversion from D to A
-        
-        // Use specific paths
-        String viaB = asA_fromB.method();  // Uses B's contract path
-        String viaC = asA_fromC.method();  // Uses C's contract path
-    }
-}
+A viaA = new D();
+str r = viaA.method();                  // the same checks run as for a D reference
 ```
 
-> **Note**: Error messages shown in this documentation are not finalized, as the language implementation does not exist yet.
+The rules for combining contracts are in [Combining Contracts from Several Blueprints](blueprints.md#combining-contracts-from-several-blueprints).
 
-#### Contract Conflicts in Diamond Inheritance
+#### Contradictory Contracts
 
-When multiple inheritance paths create conflicting contract requirements, this is a **compile-time error by design**:
+When the combined contracts can be proven contradictory, the class is a compile error:
 
 ```blueprint
 blueprint BaseCalculator {
     public calculate(value) {
         input: value: f64;
-        output: f64
+        output: f64;
         ensures: calculate >= 0.0;  // Must be non-negative
     }
 }
@@ -587,7 +567,7 @@ blueprint BaseCalculator {
 blueprint PositiveCalculator : BaseCalculator {
     public calculate(value) {
         input: value: f64;
-        output: f64
+        output: f64;
         ensures: calculate > 0.0;   // Must be positive (compatible with base)
         ensures: calculate >= 0.0;  // Inherited from BaseCalculator
     }
@@ -596,7 +576,7 @@ blueprint PositiveCalculator : BaseCalculator {
 blueprint NegativeCalculator : BaseCalculator {
     public calculate(value) {
         input: value: f64;
-        output: f64
+        output: f64;
         ensures: calculate < 0.0;   // Must be negative (CONFLICTS with PositiveCalculator)
         ensures: calculate >= 0.0;  // Inherited from BaseCalculator
     }
@@ -628,7 +608,7 @@ Error: Conflicting blueprint contracts in ConflictingCalculator.calculate()
 
 > **Note**: Error messages shown in this documentation are not finalized, as the language implementation does not exist yet.
 
-This design choice ensures that contract violations are caught at compile time rather than causing runtime inconsistencies.
+The compiler only reports contradictions it can prove (here, `> 0.0` and `< 0.0` on the same value). A contradiction it can't prove shows up as a runtime contract violation instead.
 
 ## Type Inference
 
@@ -640,12 +620,15 @@ class Example {
         // Type inferred from initializer
         var number = 42;           // Inferred as i32
         var price = 19.99;         // Inferred as f64
-        var name = "Alice";        // Inferred as String
-        var list = new ArrayList<String>(); // Inferred as ArrayList<String>
+        var name = "Alice";        // Inferred as str
+        var list = new ArrayList<str>(); // Inferred as ArrayList<str>
         
         // Array inference
         var numbers = {1, 2, 3};   // Inferred as i32[]
-        var mixed = {1, 2.5};      // Error: Cannot infer common type
+        var mixed = {1, 2.5};      // Inferred as f64[]: the literal 1 takes type f64
+        var ratio = 1/3;           // Inferred as fr64: exact constant
+        var parts = {1/2, 1/3};    // Inferred as fr64[]
+        var bad = {1, "one"};      // Error: Cannot infer common type
     }
 }
 ```
@@ -657,59 +640,89 @@ class Example {
 ```blueprint
 class GenericExample {
     public void demonstrateGenericInference() {
-        List<String> names = new ArrayList<>();  // <> inferred as <String>
+        List<str> names = new ArrayList<>();  // <> inferred as <str>
     }
 }
 ```
 
 ## Null Safety
 
-### Nullable Types
+References are **non-null by default**. Only a nullable type, written `T?`, can hold `null`, and the compiler checks this everywhere:
+
+```blueprint
+str name = "Ada";
+str? nickname = null;        // OK: nullable
+// str missing = null;       // COMPILE ERROR: str is not nullable
+
+u32 a = name.length;         // OK
+// u32 b = nickname.length;  // COMPILE ERROR: nickname may be null
+```
+
+So contracts never need `requires: x != null` for ordinary parameters. That is guaranteed by the type. Null checks only appear for `T?` values:
 
 ```blueprint
 blueprint FileSystem {
-    public readFile(filename) {
-        input: filename: String;
-        output: String?  // Nullable return type
-        requires: filename != null;
-        ensures: (readFile == null) ==> (!fileExists(filename));
+    public pure fileExists(filename) {
+        input: filename: str;
+        output: bool;
     }
-    
-    public writeFile(filename, content) {
-        input:
-            filename: String,
-            content: String;
-        output: bool
-        requires: filename != null && content != null;
-    }
-}
 
-class FileSystemImpl : FileSystem {
-    public String? readFile(String filename) {
-        if (!fileExists(filename)) {
-            return null;
-        }
-        // Read and return file content
-        return content;
-    }
-    
-    public void useFile() {
-        String? content = readFile("config.txt");
-        
-        // Null check required before use
-        if (content != null) {
-            Defaultlogger.logln(content.length());
-        }
-        
-        // Or use safe navigation
-        u32? length = content?.length();
+    public readFile(filename) {
+        input: filename: str;
+        output: str?;                                   // null when the file doesn't exist
+        ensures: (readFile == null) <==> (!fileExists(filename));
     }
 }
 ```
 
+### Working with nullable values
+
+```blueprint
+str? content = files.readFile("config.txt");
+
+// 1. Null test: content is narrowed to str inside the branch
+if (content != null) {
+    DefaultLogger.log(content.length);
+}
+
+// 2. Safe navigation: the result is null if content is null
+u32? length = content?.length;
+
+// 3. Fallback value
+str text = content ?? "";
+```
+
+`T` widens implicitly to `T?`. Going from `T?` to `T` needs a null test, `??`, or a cast `(T) x`, which asserts that `x` is not null: a null value is a contract violation.
+
+Rules in detail:
+
+- **Narrowing.** A null test narrows local variables, parameters and `final` fields, until they are assigned again. Ordinary fields are not narrowed, because another method or thread could change them between the test and the use: copy the field into a local first.
+- **Equality.** `==` on two nullable values is lifted: two nulls are equal, a null and a non-null value are not, and two non-null values are compared with `T`'s `==`. Ordering is never lifted: `a?.count > 5` is a compile error. Write `(a?.count ?? 0) > 5`.
+- **Fields.** Fields of non-null types must be assigned by the end of every constructor.
+
 ## Type Casting and Checking
 
-### Safe Casting
+### Testing for Blueprints
+
+Two tests check whether a type supports a blueprint:
+
+```blueprint
+// Type test: decided per instantiation at compile time, narrows T
+if (T implements Ord<self>) { ... }
+
+// Value test: decided at runtime on the value's class; works on boxed primitives
+Object o = 42;
+bool isInt  = o instanceof i32;          // true
+bool canAdd = o instanceof Sum<self>;    // true: i32 implements Sum<self>
+```
+
+Only a type test can make an operator usable, because operators dispatch on static types. See [Testing for Operations](operators.md#testing-for-operations).
+
+### Value Conversions
+
+Converting between unrelated types, such as `(i32) total` or `(Point2) p3`, is an operation declared with `Cast<T>` and `Widen<T>`. Lossless widenings like `i32` to `i64` happen implicitly, and everything else needs an explicit cast whose contract states what it does. See [Conversions](operators.md#conversions-castt-and-wident).
+
+### Safe Casting (Class Hierarchies)
 
 ```blueprint
 class Animal { }
@@ -728,8 +741,46 @@ class Example {
         }
         
         // Alternative safe cast
-        Dog? dog = animal as Dog;  // Returns null if cast fails
-        dog?.bark();
+        Dog? maybeDog = animal as Dog;  // Returns null if cast fails
+        maybeDog?.bark();
+
+        Cat cat = (Cat) animal;         // BluePrintException: animal is a Dog, not a Cat
     }
 }
 ```
+
+A downcast `(Dog) animal` that fails is a contract violation, like a cast `(i8) 1000` that is out of range: the caller could have tested with `instanceof` or used `as`. There is no `ClassCastException`.
+
+## Ranges and Iteration
+
+`for (x : xs)` loops and `forall x in xs` quantifiers work on any value that implements `Iterable<T>` from `std.core`:
+
+```blueprint
+blueprint Iterable<T> {
+    public iterator() {
+        output: Iterator<T>;
+    }
+}
+
+blueprint Iterator<T> {
+    public pure hasNext() {
+        output: bool;
+    }
+
+    public next() {
+        output: T;
+        requires: hasNext();
+    }
+}
+```
+
+Arrays, `str` (by character) and every collection implement `Iterable`. A **range** `a..b` (excluding `b`) or `a..=b` (including `b`) is a `Range<T>`, which is `Iterable<T>` for every `T : Step & Ord<self>`: the integer types and `char`, and your own types with `++` and an order.
+
+```blueprint
+for (u32 i : 0..10) { ... }            // 0 to 9
+for (char c : 'a'..='z') { ... }       // the alphabet
+Range<i32> r = -5..5;                  // a value like any other
+bool hit = r.contains(3);              // true
+```
+
+A range with `b < a` is empty. Iterating does not copy: changing a collection while a `for` loop runs over it is a contract violation of its iterator.

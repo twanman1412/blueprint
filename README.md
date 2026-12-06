@@ -1,6 +1,6 @@
 # BluePrint Programming Language
 
-BluePrint is a modern, object oriented programming language designed to be simple, efficient, and expressive. It features a clean syntax, strong static typing, and a powerful standard library. The language's key feature is the blueprint system, which allows developers to define all preconditions, postconditions, and invariants for classes and methods, ensuring robust and reliable code wihtout the fluff of each method having a separate base case, error catching, etc.
+BluePrint is a modern programming language that combines the structure of object-oriented programming, the elegance of functional programming, and the verifiability of design by contract. It is designed to be simple, efficient, and expressive. It features a clean syntax, strong static typing, and a powerful standard library. The language's key feature is the blueprint system, which allows developers to define all preconditions, postconditions, and invariants for classes and methods, ensuring robust and reliable code without the fluff of each method having a separate base case, error catching, etc.
 
 ## Why BluePrint
 
@@ -36,22 +36,32 @@ or alternatively, you can serve the documentation locally using `npm run serve`,
 
 ### Documentation Files
 
-- `docs/blueprints.md` - Blueprint system overview
-- `docs/concurrency.md` - Concurrency model
-- `docs/control-flow.md` - Control flow constructs
-- `docs/examples.md` - Code examples
-- `docs/exceptions.md` - Exception handling and error management
-- `docs/functions.md` - Functions
-- `docs/index.md` - Introduction and getting started
-- `docs/memory.md` - Memory management, garbage collection, and RAII
-- `docs/modules.md` - Module system
-- `docs/stdlib.md` - Standard library
-- `docs/syntax.md` - Language syntax
-- `docs/types.md` - Type system
+- `docs/docs/blueprints.md` - Blueprint system overview
+- `docs/docs/concurrency.md` - Concurrency model
+- `docs/docs/control-flow.md` - Control flow constructs
+- `docs/docs/examples.md` - Code examples
+- `docs/docs/exceptions.md` - Exception handling and error management
+- `docs/docs/functions.md` - Functions
+- `docs/docs/index.md` - Introduction and getting started
+- `docs/docs/memory.md` - Memory management: reference counting, destructors, and RAII
+- `docs/docs/modules.md` - Module system
+- `docs/docs/operators.md` - Operation blueprints (operator typeclasses), conversions, and scoped instances
+- `docs/docs/stdlib.md` - Standard library
+- `docs/docs/syntax.md` - Language syntax
+- `docs/docs/types.md` - Type system
+
+The design decisions behind the docs, and the reasoning for each, are recorded in [DesignReview.md](DesignReview.md).
 
 ## Compiler Development
 
-The compiler is implemented in C++ and targets LLVM IR.
+The compiler is implemented in C++ and targets LLVM IR. It is built with CMake:
+
+```
+cmake -S . -B build
+cmake --build build
+```
+
+The test programs in `test/` track the features of each [roadmap](Roadmap.md) version.
 
 ## License
 

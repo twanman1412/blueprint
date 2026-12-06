@@ -1,460 +1,258 @@
 # Concurrency
 
-BluePrint provides a comprehensive concurrency system built around async/await with channels as the primary concurrency method. The system integrates channels and blueprint contracts for safe concurrent programming.
+BluePrint's concurrency is built around **async/await**: async methods run as lightweight tasks on a runtime thread pool. OS threads, channels, synchronized methods and atomics complete the picture, and all of them work with blueprint contracts.
 
 ## Overview
 
-The concurrency system in BluePrint is built around these key components:
+1. **Async/await**: the primary model. Calling an async method starts a task immediately and returns a `Future<T>`; `await` suspends the caller until it completes.
+2. **Channels**: library types (`std.concurrent`) for passing messages between tasks. Their `send` and `receive` methods are async.
+3. **OS threads**: the `Thread` class runs a `Runnable` on its own operating-system thread, for long-running or blocking work.
+4. **Synchronized methods**: a `synchronized` blueprint method promises that calls are atomic with respect to the object's other synchronized methods. A `synchronized` class method fulfils that promise by taking the object's lock automatically.
+5. **Atomics and `volatile`**: for lock-free code and simple flags.
 
-1. **Async/await** - Primary method for asynchronous programming with channels and futures
-2. **Channels** - Type-safe message passing between concurrent contexts (integrated with async/await)
-3. **Threading** - Both green threads and OS threads available as different base classes
-4. **Synchronized methods** - Built into both method signatures and blueprint contracts
-
-All concurrency constructs integrate seamlessly with BluePrint's blueprint system, allowing for compile-time verification of thread safety and concurrency contracts.
-
-## Concurrency Models
-
-### 1. Async/Await with Channels (Primary Concurrency Method)
-
-BluePrint's primary concurrency approach combines async/await with channels for safe, efficient concurrent programming:
+## Async and Await
 
 ```blueprint
-blueprint AsyncProcessor {
-    public async processWithChannels(inputChannel, outputChannel) {
-        input: 
-            inputChannel: Channel<TaskData>,
-            outputChannel: Channel<Result>;
-        output: Future<void>
-        requires: inputChannel != null && outputChannel != null;
-        ensures: !inputChannel.isClosed() ==> outputChannel.itemsProcessed();
-    }
-    
-    public async batchProcess(items) {
-        input: items: TaskData[];
-        output: Future<Result[]>
-        requires: items != null;
-        ensures: batchProcess.length == items.length;
+blueprint WeatherService {
+    public async temperature(city) {
+        input: city: str;
+        output: Future<f64>;
+        requires: city != "";
     }
 }
 
-class ConcurrentProcessor : AsyncProcessor {
-    public async Future<void> processWithChannels(Channel<TaskData> inputChannel, 
-                                                 Channel<Result> outputChannel) {
-        while (!inputChannel.isClosed()) {
-            TaskData? data = await inputChannel.receiveAsync();
-            if (data != null) {
-                Result result = await processData(data);
-                await outputChannel.sendAsync(result);
-            }
-        }
+class Weather : WeatherService {
+    public async Future<f64> temperature(str city) {
+        str json = await Http.getAsync("https://weather.example/" + city);
+        return Json.parse(json).getF64("temp");
     }
-    
-    public async Future<Result[]> batchProcess(TaskData[] items) {
-        Channel<TaskData> input = new Channel<TaskData>(capacity: 100);
-        Channel<Result> output = new Channel<Result>(capacity: 100);
-        
-        // Start processor
-        Future<void> processor = processWithChannels(input, output);
-        
-        // Send all items
-        for (TaskData item : items) {
-            await input.sendAsync(item);
+
+    public async Future<f64> average(str[] cities) {
+        List<Future<f64>> pending = new ArrayList<Future<f64>>();
+        for (str city : cities) {
+            pending.add(temperature(city));     // each task starts here, in parallel
         }
-        input.close();
-        
-        // Collect results
-        Result[] results = new Result[items.length];
-        for (i32 i = 0; i < items.length; i++) {
-            results[i] = await output.receiveAsync();
-        }
-        
-        await processor; // Wait for processor to finish
-        return results;
-    }
-    
-    private async Future<Result> processData(TaskData data) {
-        // Simulate async processing
-        return await ExternalService.processAsync(data);
+        f64[] temps = await Future.all(pending);
+        return Stats.mean(temps);
     }
 }
 ```
 
-### 2. Threading: Green Threads vs OS Threads
+The rules:
 
-BluePrint provides both green threads and OS threads as different base classes, allowing developers to choose the appropriate threading model:
+- **Eager start.** Calling an async method schedules its body on the runtime's work-stealing thread pool immediately, and returns a `Future<T>`. The task runs whether or not anyone awaits it.
+- **`await f`** suspends the current task, without blocking its OS thread, until `f` completes. It then evaluates to the result, or rethrows the exception the task ended with. `await` is only allowed inside async methods. Synchronous code can block on a future with `f.get()`.
+- **Parallelism.** The pool has one worker per CPU core by default, so tasks really do run in parallel. Data shared between tasks needs the same protection as data shared between threads (`synchronized`, atomics, or channels).
+- **No blocking in tasks.** A blocking call (`Thread.sleep`, synchronous I/O, waiting on a `Mutex`) inside a task blocks its worker thread. Use the async versions (`await Future.delay(ms)`, `Http.getAsync`, ...) instead.
+- **`async void`** methods are fire-and-forget: they return nothing that can be awaited. An exception that escapes one, or that ends a future nobody awaits, is passed to the runtime's unhandled-error handler, which prints it by default.
+- **Contracts.** `requires` is checked when the method is called. `ensures` is checked against the completed value when the task finishes; a violation fails the future (see [Async Methods](functions.md#async-methods)).
 
-```blueprint
-// Base threading contracts
-blueprint ThreadSafeCounter {
-    invariant: count >= 0;
-    invariant: isThreadSafe();
-    
-    public synchronized increment() {
-        output: void
-        ensures: count == old(count) + 1;
-    }
-    
-    public synchronized decrement() {
-        output: void
-        requires: count > 0;
-        ensures: count == old(count) - 1;
-    }
-    
-    public get() {
-        output: i32
-        ensures: get >= 0;
-    }
-}
+Cancellation and timeouts on arbitrary futures are not part of the current design; libraries offer timeouts on their own async operations (`Http.getAsync(url, timeoutMs)`).
 
-// Green thread base class - lightweight, cooperative
-class GreenThread {
-    protected GreenThreadExecutor executor;
-    
-    public GreenThread() {
-        this.executor = GreenThreadExecutor.current();
-    }
-    
-    public void start() {
-        executor.schedule(this::run);
-    }
-    
-    public void yield() {
-        executor.yield();
-    }
-    
-    protected abstract void run();
-}
+## Channels
 
-// OS thread base class - preemptive, system threads  
-class OSThread {
-    protected Thread osThread;
-    
-    public OSThread() {
-        this.osThread = new Thread(this::run);
-    }
-    
-    public void start() {
-        osThread.start();
-    }
-    
-    public void join() {
-        osThread.join();
-    }
-    
-    protected abstract void run();
-}
-
-// Green thread counter implementation
-class GreenThreadCounter : GreenThread, ThreadSafeCounter {
-    private volatile i32 count = 0;
-    private GreenMutex mutex = new GreenMutex();
-    
-    public synchronized void increment() {
-        this.mutex.lock();
-        try {
-            this.count++;
-            this.yield(); // Cooperative yielding
-        } finally {
-            this.mutex.unlock();
-        }
-    }
-    
-    public synchronized void decrement() {
-        this.mutex.lock();
-        try {
-            if (this.count > 0) {
-                this.count--;
-                this.yield(); // Cooperative yielding
-            }
-        } finally {
-            this.mutex.unlock();
-        }
-    }
-    
-    public i32 get() {
-        return this.count;
-    }
-    
-    protected void run() {
-        // Green thread implementation
-        while (isRunning()) {
-            // Work logic here
-            yield();
-        }
-    }
-}
-
-// OS thread counter implementation
-class OSThreadCounter : OSThread, ThreadSafeCounter {
-    private volatile i32 count = 0;
-    private Mutex mutex = new Mutex();
-    
-    public synchronized void increment() {
-        this.mutex.lock();
-        try {
-            this.count++;
-        } finally {
-            this.mutex.unlock();
-        }
-    }
-    
-    public synchronized void decrement() {
-        this.mutex.lock();
-        try {
-            if (this.count > 0) {
-                this.count--;
-            }
-        } finally {
-            this.mutex.unlock();
-        }
-    }
-    
-    public i32 get() {
-        return this.count;
-    }
-    
-    protected void run() {
-        // OS thread implementation
-        while (isRunning()) {
-            // Work logic here
-            Thread.sleep(10); // OS-level sleep
-        }
-    }
-}
-```
-
-### 3. Channels (Integrated with Async/Await)
-
-Channels provide type-safe communication between concurrent contexts and integrate seamlessly with async/await:
+Channels pass values between tasks. They are ordinary library types:
 
 ```blueprint
+// std.concurrent
 blueprint Channel<T> {
-    public async sendAsync(item) {
+    public async send(item) {
         input: item: T;
         output: Future<void>;
-        requires: !this.isClosed();
-        ensures: this.itemSent(item);
+        throws: ChannelClosedException;     // the channel can close at any moment: not a precondition
     }
-    
-    public async receiveAsync() {
-        output: Future<T?>
-        ensures: (receiveAsync != null) ==> itemAvailable();
-        ensures: (receiveAsync == null) ==> (isClosed() || isEmpty());
+
+    public async receive() {
+        output: Future<T?>;                 // null once the channel is closed and drained
     }
-    
-    public send(item) {
+
+    public trySend(item) {
         input: item: T;
-        output: bool
-        requires: !isClosed();
-        ensures: send ==> itemSent(item);
+        output: bool;                       // false if full or closed; never waits
     }
-    
-    public receive() {
-        output: T?
-        ensures: (receive != null) ==> itemAvailable();
-        ensures: (receive == null) ==> (this.isClosed() || this.isEmpty());
+
+    public tryReceive() {
+        output: T?;                         // null if nothing is available; never waits
     }
-    
+
     public close() {
         output: void;
-        ensures: this.isClosed();
+        ensures: isClosed();
     }
-    
-    public isClosed() {
+
+    public synchronized pure isClosed() {
         output: bool;
     }
-    
-    public isEmpty() {
-        output: bool
+}
+```
+
+`BufferedChannel<T>(capacity)` suspends senders while its buffer is full and receivers while it is empty. `UnbufferedChannel<T>` hands each value directly from a sender to a receiver. Both are implemented with async-aware locks, so a waiting task never blocks a worker thread.
+
+```blueprint
+class Summer {
+    public async Future<i64> sumAll(i32[] numbers) {
+        Channel<i32> channel = new BufferedChannel<i32>(16);
+        Future<void> producer = produce(channel, numbers);    // starts now
+
+        i64 total = 0;
+        i32? n = await channel.receive();
+        while (n != null) {
+            total += n;                     // n is narrowed to i32 here
+            n = await channel.receive();
+        }
+        await producer;                     // rethrows if the producer failed
+        return total;
+    }
+
+    private async Future<void> produce(Channel<i32> channel, i32[] numbers) {
+        for (i32 n : numbers) {
+            await channel.send(n);          // suspends while the buffer is full
+        }
+        channel.close();
+    }
+}
+```
+
+## OS Threads
+
+For work that blocks or runs for a long time, start a dedicated OS thread. A thread runs a `Runnable`:
+
+```blueprint
+// std.core
+blueprint Runnable {
+    public run() {
+        output: void;
     }
 }
 
-// Buffered channel implementation
-class BufferedChannel<T> : Channel<T> {
-    private T[] buffer;
-    private i32 capacity;
-    private i32 size = 0;
-    private i32 head = 0;
-    private i32 tail = 0;
-    private bool closed = false;
-    private Mutex mutex = new Mutex();
-    private Condition notEmpty = new Condition();
-    private Condition notFull = new Condition();
-    
-    public BufferedChannel(i32 capacity) {
-        this.capacity = capacity;
-        this.buffer = new T[capacity];
+// std.concurrent (excerpt)
+class Thread {
+    public Thread(Runnable task) { ... }
+    public void start() { ... }
+    public void join() { ... }                     // blocks until run() returns
+    public static void sleep(u32 millis) { ... }   // blocks the current OS thread
+}
+```
+
+```blueprint
+blueprint ThreadSafeCounter {
+    invariant: get() >= 0;
+
+    public synchronized increment() {
+        output: void;
+        ensures: get() == old(get()) + 1;
     }
-    
-    public async Future<void> sendAsync(T item) {
-        while (true) {
-            this.mutex.lock();
-            try {
-                if (this.closed) {
-                    throw new ChannelClosedException();
-                }
-                
-                if (this.size < this.capacity) {
-                    this.buffer[this.tail] = item;
-                    this.tail = (this.tail + 1) % this.capacity;
-                    this.size++;
-                    this.notEmpty.signalAll();
-                    return;
-                }
-            } finally {
-                this.mutex.unlock();
-            }
-            
-            // Channel is full, yield and try again
-            await Future.yield();
+
+    public synchronized decrement() {
+        output: void;
+        requires: get() > 0;
+        ensures: get() == old(get()) - 1;
+    }
+
+    public synchronized pure get() {
+        output: i32;
+    }
+}
+
+class Counter : ThreadSafeCounter {
+    private i32 count = 0;
+
+    // synchronized takes the object's lock: no manual mutex needed
+    public synchronized void increment() {
+        this.count++;
+    }
+
+    public synchronized void decrement() {
+        this.count--;          // requires: get() > 0 is checked inside the lock, before the body
+    }
+
+    public synchronized i32 get() {
+        return this.count;
+    }
+}
+
+class Worker : Runnable {
+    private Counter counter;
+
+    public Worker(Counter counter) { this.counter = counter; }
+
+    public void run() {
+        for (u32 i : 0..1000) {
+            counter.increment();
         }
     }
-    
-    public async Future<T?> receiveAsync() {
-        while (true) {
-            this.mutex.lock();
-            try {
-                if (this.size > 0) {
-                    T item = this.buffer[this.head];
-                    this.buffer[this.head] = null;
-                    this.head = (this.head + 1) % this.capacity;
-                    this.size--;
-                    this.notFull.signalAll();
-                    return item;
-                }
-                
-                if (this.closed) {
-                    return null;
-                }
-            } finally {
-                this.mutex.unlock();
-            }
-            
-            // Channel is empty, yield and try again
-            await Future.yield();
-        }
-    }
-    
-    public bool send(T item) {
-        this.mutex.lock();
-        try {
-            if (this.closed || this.size >= this.capacity) {
-                return false;
-            }
-            
-            this.buffer[this.tail] = item;
-            this.tail = (this.tail + 1) % this.capacity;
-            this.size++;
-            this.notEmpty.signalAll();
-            return true;
-        } finally {
-            this.mutex.unlock();
-        }
-    }
-    
-    public T? receive() {
-        this.mutex.lock();
-        try {
-            if (this.size == 0) {
-                return null;
-            }
-            
-            T item = this.buffer[this.head];
-            this.buffer[this.head] = null;
-            this.head = (this.head + 1) % this.capacity;
-            this.size--;
-            this.notFull.signalAll();
-            return item;
-        } finally {
-            this.mutex.unlock();
-        }
-    }
-    
-    public void close() {
-        this.mutex.lock();
-        try {
-            this.closed = true;
-            this.notEmpty.signalAll();
-            this.notFull.signalAll();
-        } finally {
-            this.mutex.unlock();
-        }
-    }
-    
-    public bool isClosed() {
-        return this.closed;
-    }
-    
-    public bool isEmpty() {
-        this.mutex.lock();
-        try {
-            return this.size == 0;
-        } finally {
-            this.mutex.unlock();
-        }
+}
+
+class Main : Application {
+    public static void main(str[] args) {
+        Counter counter = new Counter();
+        Thread a = new Thread(new Worker(counter));
+        Thread b = new Thread(new Worker(counter));
+        a.start();
+        b.start();
+        a.join();
+        b.join();
+        DefaultLogger.log(counter.get());   // 2000
     }
 }
 ```
 
 ## Thread Safety and Synchronized Methods
 
-BluePrint supports synchronized methods at both the blueprint contract level and implementation level for clarity and safety:
+`synchronized` means something slightly different in a blueprint and in a class:
+
+- **In a blueprint**, it is a **contract**: concurrent calls to the object's synchronized methods behave as if they ran one at a time (they are atomic and linearizable). Their pre- and postconditions hold for each call as if no other thread were running.
+- **In a class**, it is an **implementation**: the method takes the object's lock for its whole body. The lock is reentrant, so a synchronized method can call another synchronized method on `this`.
+
+The **contract checks of a synchronized method run inside the lock**: `requires` is checked after the lock is taken, and `ensures` and invariants before it is released. That is what makes a precondition like `requires: get() > 0` meaningful under concurrency: no other thread can change the state between the check and the body.
+
+A class can fulfil a synchronized contract either with `synchronized` methods or with its own lock-free technique. The compiler checks that each synchronized blueprint method is implemented by a `synchronized` method, or by a method marked `lockfree`. `lockfree` is the implementer's statement that the method is atomic without a lock; the compiler can't check it. The contract checks of a `lockfree` method run without a lock, so they may observe concurrent changes.
 
 ### Synchronized Blueprint Contracts
 
 ```blueprint
 blueprint BankAccount {
-    invariant: balance >= 0;
-    invariant: isThreadSafe();
-    
+    invariant: getBalance() >= 0;
+
     public synchronized deposit(amount) {
         input: amount: fr64;
         output: void;
         requires: amount > 0;
-        ensures: balance == old(balance) + amount;
-        ensures: this.threadSafeAccess();
+        ensures: getBalance() == old(getBalance()) + amount;
     }
-    
+
     public synchronized withdraw(amount) {
         input: amount: fr64;
         output: bool;
         requires: amount > 0;
-        ensures: withdraw ==> (balance == old(balance) - amount);
-        ensures: !withdraw ==> (balance == old(balance));
-        ensures: this.threadSafeAccess();
+        ensures: withdraw ==> (getBalance() == old(getBalance()) - amount);
+        ensures: !withdraw ==> (getBalance() == old(getBalance()));
     }
-    
-    public getBalance() {
-        output: fr64
-        ensures: getBalance >= 0;
-        // Note: not synchronized - snapshot read
+
+    public synchronized pure getBalance() {
+        output: fr64;
     }
 }
 
-// Mixed synchronization in blueprints
-blueprint ConcurrentCache<K, V> {
-    invariant: isThreadSafe();
-    
+blueprint ConcurrentCache<K : Hashable, V> {
     public synchronized put(key, value) {
         input: key: K, value: V;
         output: V?;
-        requires: key != null;
         ensures: this.get(key) == value;
-        ensures: this.threadSafeWrite();
     }
-    
-    public get(key) {
+
+    public synchronized pure get(key) {
         input: key: K;
-        output: V?
-        requires: key != null;
-        // Optimistic read - may be lock-free
+        output: V?;
     }
-    
+
+    public synchronized pure isEmpty() {
+        output: bool;
+    }
+
     public synchronized clear() {
         output: void;
         ensures: this.isEmpty();
-        ensures: this.threadSafeWrite();
     }
 }
 ```
@@ -463,238 +261,146 @@ blueprint ConcurrentCache<K, V> {
 
 ```blueprint
 class ThreadSafeBankAccount : BankAccount {
-    private fr64 balance = 0/1;
-    private Mutex accountMutex = new Mutex();
-    
+    private fr64 balance = 0;
+
     public synchronized void deposit(fr64 amount) {
-        this.accountMutex.lock();
-        try {
-            this.balance += amount;
-            this.notifyBalanceChange();
-        } finally {
-            this.accountMutex.unlock();
-        }
+        this.balance += amount;
+        this.notifyBalanceChange();
     }
-    
+
     public synchronized bool withdraw(fr64 amount) {
-        this.accountMutex.lock();
-        try {
-            if (this.balance >= amount) {
-                this.balance -= amount;
-                this.notifyBalanceChange();
-                return true;
-            }
-            return false;
-        } finally {
-            this.accountMutex.unlock();
+        if (this.balance >= amount) {
+            this.balance -= amount;
+            this.notifyBalanceChange();
+            return true;
         }
+        return false;
     }
-    
-    public fr64 getBalance() {
-        // Atomic read of volatile field - no lock needed
+
+    public synchronized fr64 getBalance() {
         return this.balance;
     }
-    
+
     private void notifyBalanceChange() {
-        // Internal method called within synchronized context
-        Defaultlogger.logln("Balance changed to: " + this.balance);
+        // Called while the lock is held
+        DefaultLogger.log("Balance changed to: " + this.balance);
     }
 }
 
-// Blueprint contracts don't dictate implementation details
-// Lock-free implementation can still satisfy synchronized contracts
-class LockFreeConcurrentCache<K, V> : ConcurrentCache<K, V> {
-    private AtomicReference<Node<K, V>[]> table;
+// The blueprint asks for atomicity, not for a lock:
+// a lock-free implementation can satisfy the same contract
+class LockFreeConcurrentCache<K : Hashable, V> : ConcurrentCache<K, V> {
+    private AtomicReference<Node<K, V>?[]> table = new AtomicReference<Node<K, V>?[]>(new Node<K, V>?[16]);
     private AtomicInteger size = new AtomicInteger(0);
-    
-    public synchronized V? put(K key, V value) {
-        // Blueprint says synchronized, but implementation can be lock-free
-        // Blueprint only cares about thread-safety guarantees, not how they're achieved
-        return putLockFree(key, value);
-    }
-    
-    public V? get(K key) {
-        return getLockFree(key);
-    }
-    
-    public synchronized void clear() {
-        // Atomic operation satisfies synchronization contract
-        table.set(new Node[16]);
+
+    public lockfree V? put(K key, V value) { ... }
+    public lockfree V? get(K key) { ... }
+    public lockfree bool isEmpty() { return size.get() == 0; }
+
+    public lockfree void clear() {
+        table.set(new Node<K, V>?[16]);   // single atomic swap
         size.set(0);
     }
-    
-    private V? putLockFree(K key, V value) {
-        // Lock-free implementation details...
-        return null; // Placeholder
-    }
-    
-    private V? getLockFree(K key) {
-        // Lock-free implementation details...
-        return null; // Placeholder
-    }
 }
 ```
 
-## Complete Example: Async/Await with Channels (Recommended Pattern)
-
-Here's a comprehensive example showing the recommended async/await + channels approach:
+## Atomics
 
 ```blueprint
-blueprint WebServerHandler {
-    public async handleRequest(request, responseChannel) {
-        input: 
-            request: HttpRequest,
-            responseChannel: Channel<HttpResponse>;
-        output: Future<void>
-        requires: request != null && responseChannel != null;
-        ensures: responseChannel.itemsProcessed();
-    }
-    
-    public async processRequestBatch(requests) {
-        input: requests: HttpRequest[];
-        output: Future<HttpResponse[]>
-        requires: requests != null;
-        ensures: processRequestBatch.length == requests.length;
-    }
-}
-
-class AsyncWebServer : WebServerHandler {
-    private Channel<HttpRequest> requestQueue;
-    private Channel<HttpResponse> responseQueue;
-    private GreenThreadExecutor executor;
-    
-    public AsyncWebServer() {
-        this.requestQueue = new BufferedChannel<HttpRequest>(1000);
-        this.responseQueue = new BufferedChannel<HttpResponse>(1000);
-        this.executor = new GreenThreadExecutor(numWorkers: 100);
-    }
-    
-    public async Future<void> handleRequest(HttpRequest request, 
-                                           Channel<HttpResponse> responseChannel) {
-        try {
-            // Process request asynchronously
-            String data = await DatabaseService.queryAsync(request.getQuery());
-            HttpResponse response = new HttpResponse();
-            response.setData(data);
-            response.setStatus(200);
-            
-            // Send response through channel
-            await responseChannel.sendAsync(response);
-            
-        } catch (DatabaseException e) {
-            HttpResponse errorResponse = new HttpResponse();
-            errorResponse.setStatus(500);
-            errorResponse.setError(e.getMessage());
-            await responseChannel.sendAsync(errorResponse);
-        }
-    }
-    
-    public async Future<HttpResponse[]> processRequestBatch(HttpRequest[] requests) {
-        Channel<HttpResponse> responses = new BufferedChannel<HttpResponse>(requests.length);
-        
-        // Start all request handlers concurrently
-        Future<void>[] handlers = new Future[requests.length];
-        for (i32 i = 0; i < requests.length; i++) {
-            handlers[i] = handleRequest(requests[i], responses);
-        }
-        
-        // Collect all responses
-        HttpResponse[] results = new HttpResponse[requests.length];
-        for (i32 i = 0; i < requests.length; i++) {
-            results[i] = await responses.receiveAsync();
-        }
-        
-        // Wait for all handlers to complete
-        for (Future<void> handler : handlers) {
-            await handler;
-        }
-        
-        return results;
-    }
-    
-    // Main server loop using async/await + channels
-    public async void startServer() {
-        while (isRunning()) {
-            // Accept incoming requests
-            HttpRequest? request = await NetworkService.acceptRequestAsync();
-            if (request != null) {
-                // Process asynchronously without blocking
-                Future<void> handler = handleRequest(request, responseQueue);
-                // Don't await - let it run concurrently
-            }
-            
-            // Send any pending responses
-            HttpResponse? response = responseQueue.receive(); // Non-blocking
-            if (response != null) {
-                await NetworkService.sendResponseAsync(response);
-            }
-        }
-    }
-}
-```
-
-```blueprint
-blueprint ThreadSafeCollection<T> {
-    invariant: isThreadSafe();
-    invariant: size() >= 0;
-    
-    public synchronized add(item) {
-        input: item: T;
-        output: void;
-        ensures: this.contains(item);
-        ensures: this.size() == old(this.size()) + 1;
-    }
-    
-    public synchronized remove(item) {
-        input: item: T;
-        output: bool;
-        ensures: (remove == true) ==> (!this.contains(item));
-        ensures: (remove == true) ==> (this.size() == old(this.size()) - 1);
-        ensures: (remove == false) ==> (this.size() == old(this.size()));
-    }
-    
-    public get(index) {
-        input: index: u32;
-        output: T;
-        requires: index < this.size();
-        // Note: not synchronized - may be inconsistent in multi-threaded context
-    }
-}
-```
-
-### Lock-Free Operations
-
-```blueprint
+// std.concurrent
+// No ensures clauses: another thread may change the value right after the
+// operation, so a postcondition about get() could fail even though the
+// operation itself was correct.
 blueprint AtomicOperations<T> {
-    public compareAndSwap(expected, newValue) {
+    public pure get() {
+        output: T;
+    }
+
+    public set(newValue) {
+        input: newValue: T;
+        output: void;
+    }
+
+    public compareAndSwap(expected, newValue) {    // true if the value was expected and is now newValue
         input:
             expected: T,
             newValue: T;
         output: bool;
-        ensures: (compareAndSwap == true) ==> (this.get() == newValue);
-        ensures: (compareAndSwap == false) ==> (this.get() != expected);
     }
-    
-    public getAndSet(newValue) {
+
+    public getAndSet(newValue) {                   // returns the previous value
         input: newValue: T;
         output: T;
-        ensures: this.get() == newValue;
     }
 }
 
-class AtomicInteger : AtomicOperations<i32> {
-    private volatile i32 value;
-    
-    public bool compareAndSwap(i32 expected, i32 newValue) {
-        return Atomic.compareAndSwapInt32(&value, expected, newValue);
+// Each method compiles to a single atomic CPU instruction
+class AtomicInteger : AtomicOperations<i32> { ... }
+class AtomicReference<T> : AtomicOperations<T> { ... }
+
+AtomicInteger counter = new AtomicInteger(0);
+if (counter.compareAndSwap(0, 1)) {
+    DefaultLogger.log("First!");
+}
+```
+
+The same caution applies to your own contracts on shared state: a postcondition about state that other threads can change only holds reliably inside a `synchronized` method, whose checks run while the lock is held.
+
+### `volatile`
+
+A `volatile` field is read and written atomically, and every write is immediately visible to all threads. It is allowed for `bool`, numeric types of at most 64 bits, `char`, and references. Use it for simple flags; anything that combines a read with a write needs `synchronized` or an atomic:
+
+```blueprint
+class Server {
+    private volatile bool running = true;
+
+    public async void serve() {
+        while (running) {
+            HttpRequest request = await Network.acceptAsync();
+            respond(request);               // async void: runs concurrently
+        }
     }
-    
-    public i32 getAndSet(i32 newValue) {
-        return Atomic.exchangeInt32(&value, newValue);
+
+    public void stop() {
+        running = false;                    // seen by serve() on its next check
     }
-    
-    public i32 get() {
-        return value;
+
+    private async void respond(HttpRequest request) { ... }
+}
+```
+
+## Complete Example: Batch Requests
+
+```blueprint
+blueprint WebServerHandler {
+    public async handleRequest(request) {
+        input: request: HttpRequest;
+        output: Future<HttpResponse>;
+    }
+
+    public async processRequestBatch(requests) {
+        input: requests: HttpRequest[];
+        output: Future<HttpResponse[]>;
+        ensures: processRequestBatch.length == requests.length;   // checked on the completed array
+    }
+}
+
+class AsyncWebServer : WebServerHandler {
+    public async Future<HttpResponse> handleRequest(HttpRequest request) {
+        try {
+            str data = await DatabaseService.queryAsync(request.getQuery());
+            return HttpResponse.ok(data);
+        } catch (DatabaseException e) {
+            return HttpResponse.error(500, e.getMessage());
+        }
+    }
+
+    public async Future<HttpResponse[]> processRequestBatch(HttpRequest[] requests) {
+        List<Future<HttpResponse>> handlers = new ArrayList<Future<HttpResponse>>();
+        for (HttpRequest request : requests) {
+            handlers.add(handleRequest(request));    // all start immediately
+        }
+        return await Future.all(handlers);           // results in request order
     }
 }
 ```
@@ -705,12 +411,13 @@ class AtomicInteger : AtomicOperations<i32> {
 blueprint AsyncDatabase {
     public async query(sql) {
         input: sql: str;
-        output: Future<ResultSet>
+        output: Future<ResultSet>;
         throws: SQLException, TimeoutException;
-        requires: sql != null && !sql.isEmpty();
-        ensures: query != null;
+        requires: !sql.isEmpty();
     }
 }
+
+class DatabaseTimeoutException : TimeoutException { ... }
 
 class DatabaseConnection : AsyncDatabase {
     public async Future<ResultSet> query(str sql) {
@@ -723,26 +430,27 @@ class DatabaseConnection : AsyncDatabase {
                 connectionPool.releaseConnection(conn);
             }
         } catch (TimeoutException e) {
+            // allowed: DatabaseTimeoutException is a TimeoutException
             throw new DatabaseTimeoutException("Query timed out: " + sql, e);
         }
     }
-    
+
     public async void processQueries() {
         str[] queries = {"SELECT * FROM users", "SELECT * FROM orders"};
-        
+
         // Parallel execution
-        Future<ResultSet>[] futures = new Future[queries.length];
-        for (i32 i = 0; i < queries.length; i++) {
-            futures[i] = query(queries[i]);
+        List<Future<ResultSet>> futures = new ArrayList<Future<ResultSet>>();
+        for (str q : queries) {
+            futures.add(query(q));
         }
-        
+
         // Collect results
-        for (i32 i = 0; i < futures.length; i++) {
+        for (u32 i : 0..queries.length) {
             try {
-                ResultSet results = await futures[i];
+                ResultSet results = await futures.get(i);
                 processResults(results);
             } catch (SQLException e) {
-                Defaultlogger.errorln("Query failed: " + queries[i] + " - " + e.getMessage());
+                DefaultLogger.error("Query failed: " + queries[i] + " - " + e.getMessage());
             }
         }
     }
@@ -751,34 +459,21 @@ class DatabaseConnection : AsyncDatabase {
 
 ## Best Practices
 
-### 1. Primary Approach: Async/Await with Channels
-- **Async/Await + Channels**: Recommended for most concurrent programming (I/O-bound operations, web services, microservices)
-- **Green Threads**: Use for lightweight concurrency with thousands of concurrent tasks
-- **OS Threads**: Use for CPU-intensive parallel processing that benefits from true parallelism
+### 1. Choosing a Model
+- **Async/await**: the default, for I/O-bound work and for parallel CPU work split into tasks
+- **Channels**: for pipelines and producer/consumer setups between tasks
+- **OS threads** (`Thread`): for work that must block (legacy synchronous APIs) or runs for the program's lifetime
 
-### 2. Threading Choice Guidelines
-- **Green Threads** (`GreenThread` base class): High concurrency, cooperative scheduling, lower memory overhead
-- **OS Threads** (`OSThread` base class): True parallelism, preemptive scheduling, higher memory overhead
+### 2. Synchronization in Blueprints
+- Mark methods `synchronized` in the blueprint when callers rely on atomicity; that is part of the contract
+- Implement them with `synchronized` methods, unless you have a proven lock-free design (`lockfree`)
+- Don't combine `synchronized` with a manual mutex on the same object: the method already holds the lock
+- Write preconditions that another thread could invalidate as exceptions (`throws`), not `requires`, unless the method is synchronized
+- Use `volatile` only for single-word flags that are read without a lock
 
-### 3. Synchronization in Blueprints
-- Use `synchronized` in both blueprint contracts AND method implementations for clarity
-- Specify thread-safety invariants in blueprints (`invariant: isThreadSafe()`)
-- Document blocking vs non-blocking operations in contracts
-- Use `volatile` for simple shared variables
-- Mixed synchronization: synchronized blueprints can have lock-free implementations
+### 3. Channels
+- Close a channel when the producer is done, so receivers see `null` and stop
+- Await producer tasks after draining a channel, so their exceptions aren't lost
+- Use `trySend`/`tryReceive` only where waiting is not an option
 
-### 4. Channel Best Practices
-- Use buffered channels for producer-consumer scenarios
-- Prefer `sendAsync()`/`receiveAsync()` with await for primary concurrency
-- Use synchronous `send()`/`receive()` only for performance-critical sections
-- Always close channels when done to prevent resource leaks
-- Handle channel closure gracefully in receivers
-
-> **Note**: Performance characteristics of channel operations are conceptual, as the language implementation does not exist yet. Actual concurrency performance will be determined during implementation.
-
-### 5. Error Handling
-- Always handle `InterruptedException` in blocking operations
-- Use timeouts for network operations with async methods
-- Provide cancellation mechanisms for long-running async tasks
-- Clean up resources in `finally` blocks or try-with-resources
-- Handle channel exceptions (`ChannelClosedException`) appropriately
+> **Note**: Performance characteristics of the concurrency runtime are conceptual, as the language implementation does not exist yet.
