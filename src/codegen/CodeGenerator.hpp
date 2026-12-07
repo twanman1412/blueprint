@@ -104,9 +104,10 @@ private:
     llvm::AllocaInst* createEntryBlockAlloca(llvm::Function* function, llvm::Type* type, const std::string& name);
     llvm::Value* castValueToType(llvm::Value* value, llvm::Type* targetType);
     llvm::Value* castToBoolean(llvm::Value* value);
-    void adaptUntypedIntegerConstant(llvm::Value*& constant, llvm::Value* other);
-    void chooseIntegerOperationType(llvm::Value* left, llvm::Value* right, unsigned& bits, bool& isUnsigned);
-    void castToCommonIntegerType(llvm::Value*& left, llvm::Value*& right, unsigned& bits, bool& isUnsigned);
+    bool isUntypedConstant(llvm::Value* value) const;
+    void adaptUntypedConstant(llvm::Value*& constant, llvm::Value* other);
+    std::optional<PrimitiveTypeAST::PrimitiveKind> unifyOperandTypes(int op, llvm::Value*& left, llvm::Value*& right);
+    llvm::Value* reportNoOperation(int op, PrimitiveTypeAST::PrimitiveKind left, PrimitiveTypeAST::PrimitiveKind right);
     llvm::Function* getOrCreatePanicFunction();
     void emitRuntimeCheck(llvm::Value* failed, const std::string& message);
     llvm::Value* foldIntegerArithmetic(int op, const llvm::APInt& left, const llvm::APInt& right, PrimitiveTypeAST::PrimitiveKind kind);
@@ -143,7 +144,8 @@ private:
     llvm::Value* codegenArithmetic(int op, llvm::Value* leftValue, llvm::Value* rightValue);
     llvm::Value* codegenBitwise(int op, llvm::Value* leftValue, llvm::Value* rightValue);
     llvm::Value* codegenComparison(int op, llvm::Value* leftValue, llvm::Value* rightValue);
-    bool castToCommonFloatType(llvm::Value*& left, llvm::Value*& right);
+    llvm::Value* createExactIntegerComparison(int op, llvm::Value* left, llvm::Value* right,
+                                              PrimitiveTypeAST::PrimitiveKind leftKind, PrimitiveTypeAST::PrimitiveKind rightKind);
     llvm::Value* createFloatArithmetic(int op, llvm::Value* left, llvm::Value* right);
     llvm::Value* createFloatComparison(int op, llvm::Value* left, llvm::Value* right);
     llvm::Value* createIntegerComparison(int op, llvm::Value* left, llvm::Value* right, bool isUnsigned);

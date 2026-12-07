@@ -89,6 +89,30 @@ std::string getPrimitiveTypeName(PrimitiveTypeAST::PrimitiveKind kind) {
     return "unknown";
 }
 
+const char* getBinaryOperatorSymbol(int op) {
+    switch (op) {
+        case BinaryExprAST::PLUS: return "+";
+        case BinaryExprAST::MINUS: return "-";
+        case BinaryExprAST::MULTIPLY: return "*";
+        case BinaryExprAST::DIVIDE: return "/";
+        case BinaryExprAST::MODULO: return "%";
+        case BinaryExprAST::EQUAL: return "==";
+        case BinaryExprAST::NOT_EQUAL: return "!=";
+        case BinaryExprAST::LESS_THAN: return "<";
+        case BinaryExprAST::LESS_EQUAL: return "<=";
+        case BinaryExprAST::GREATER_THAN: return ">";
+        case BinaryExprAST::GREATER_EQUAL: return ">=";
+        case BinaryExprAST::LOGICAL_AND: return "&&";
+        case BinaryExprAST::LOGICAL_OR: return "||";
+        case BinaryExprAST::BIT_AND: return "&";
+        case BinaryExprAST::BIT_OR: return "|";
+        case BinaryExprAST::BIT_XOR: return "^";
+        case BinaryExprAST::SHIFT_LEFT: return "<<";
+        case BinaryExprAST::SHIFT_RIGHT: return ">>";
+    }
+    return "?";
+}
+
 bool isFloatPrimitiveKind(PrimitiveTypeAST::PrimitiveKind kind) {
     return kind == PrimitiveTypeAST::FLOAT32 || kind == PrimitiveTypeAST::FLOAT64;
 }
@@ -423,7 +447,9 @@ llvm::Value* CodeGenerator::createFractionArithmetic(int op, llvm::Value* leftVa
     if (rightHasKind && rightKind == PrimitiveTypeAST::FRACTIONAL64) {
         targetKind = PrimitiveTypeAST::FRACTIONAL64;
     }
-    if (ExpectedResultKind == PrimitiveTypeAST::FRACTIONAL64) {
+    // For integer `/` stored in a fraction, the stored type decides the precision.
+    const bool hasFractionOperand = (leftHasKind && isFractionalPrimitiveKind(leftKind)) || (rightHasKind && isFractionalPrimitiveKind(rightKind));
+    if (!hasFractionOperand && ExpectedResultKind == PrimitiveTypeAST::FRACTIONAL64) {
         targetKind = PrimitiveTypeAST::FRACTIONAL64;
     }
 
@@ -1080,39 +1106,6 @@ llvm::Value* CodeGenerator::createCheckedShift(int op, llvm::Value* value, llvm:
     return result;
 }
 
-// Picks the width and signedness of integer arithmetic on `left` and `right`:
-// the expected result type when both operands widen into it, otherwise the
-// wider operand (or the expected result, if wider). Mixed signed and
-// unsigned operands use a signed operation, one size above the unsigned operand
-// when it is the widest, so both values fit (`i8 + u16` runs as `i32`). `u64`
-// mixed with a signed type has no such size and stays 64-bit.
-void CodeGenerator::chooseIntegerOperationType(llvm::Value* left, llvm::Value* right, unsigned& bits, bool& isUnsigned) {
-    const unsigned leftBits = left->getType()->getIntegerBitWidth();
-    const unsigned rightBits = right->getType()->getIntegerBitWidth();
-    bits = std::max(leftBits, rightBits);
-    if (ExpectedResultKind.has_value() && isIntegerPrimitiveKind(*ExpectedResultKind)) {
-        // Both operands widen into the expected type: compute in it, so
-        // `i32 sum = aU8 + bU8;` is an i32 addition rather than a u32 one.
-        const PrimitiveTypeAST::PrimitiveKind expected = *ExpectedResultKind;
-        if (isLosslessWidening(inferPrimitiveKind(left), expected) && isLosslessWidening(inferPrimitiveKind(right), expected)) {
-            bits = getIntegerBitWidth(expected);
-            isUnsigned = isUnsignedPrimitiveKind(expected);
-            return;
-        }
-        bits = std::max(bits, getIntegerBitWidth(expected));
-    }
-
-    const bool leftUnsigned = isUnsignedValue(left);
-    const bool rightUnsigned = isUnsignedValue(right);
-    isUnsigned = leftUnsigned && rightUnsigned;
-    if (leftUnsigned != rightUnsigned) {
-        const unsigned unsignedBits = leftUnsigned ? leftBits : rightBits;
-        if (unsignedBits >= bits && bits < 64) {
-            bits *= 2;
-        }
-    }
-}
-
 // The primitive type of `value`: the one recorded for it, or else the one its
 // LLVM type implies (comparisons and float arithmetic don't record one).
 PrimitiveTypeAST::PrimitiveKind CodeGenerator::inferPrimitiveKind(llvm::Value* value) const {
@@ -1430,40 +1423,94 @@ llvm::Value* CodeGenerator::codegenWithExpectedType(ExprAST& expr, PrimitiveType
     return value;
 }
 
-// Casts integer operands `left` and `right` to the type
-// chooseIntegerOperationType picks for them, and reports that type.
-void CodeGenerator::castToCommonIntegerType(llvm::Value*& left, llvm::Value*& right, unsigned& bits, bool& isUnsigned) {
-    chooseIntegerOperationType(left, right, bits, isUnsigned);
-    llvm::Type* type = llvm::Type::getIntNTy(TheContext, bits);
-    left = castValueToType(left, type);
-    right = castValueToType(right, type);
+// Whether `value` is an untyped constant: an integer or decimal literal, or
+// an expression of literals only. Until constant expressions get their own
+// types, these are the i64 and f64 constants.
+bool CodeGenerator::isUntypedConstant(llvm::Value* value) const {
+    const PrimitiveTypeAST::PrimitiveKind kind = inferPrimitiveKind(value);
+    return (llvm::isa<llvm::ConstantInt>(value) && kind == PrimitiveTypeAST::INT64)
+        || (llvm::isa<llvm::ConstantFP>(value) && kind == PrimitiveTypeAST::FLOAT64);
 }
 
-// An integer literal (an `i64` constant) next to a typed, non-constant integer
-// takes that integer's type when its value fits, so `x + 1` on an `i32` is an
-// `i32` operation rather than an `i64` one. A value that doesn't fit is left
-// alone.
-void CodeGenerator::adaptUntypedIntegerConstant(llvm::Value*& constant, llvm::Value* other) {
-    auto* constantInt = llvm::dyn_cast<llvm::ConstantInt>(constant);
-    if (!constantInt || llvm::isa<llvm::Constant>(other)) {
+// An untyped constant operand takes the other operand's type when that type
+// holds its value exactly, so `x + 1` on a `u8` is a `u8` addition and
+// `y * 2.0` on an `f32` an `f32` multiplication. Otherwise it keeps its
+// default type, and the operands meet by widening (`x + 300` is i64).
+void CodeGenerator::adaptUntypedConstant(llvm::Value*& constant, llvm::Value* other) {
+    if (!isUntypedConstant(constant) || isUntypedConstant(other)) {
         return;
     }
+    const PrimitiveTypeAST::PrimitiveKind otherKind = inferPrimitiveKind(other);
 
-    PrimitiveTypeAST::PrimitiveKind constantKind;
-    PrimitiveTypeAST::PrimitiveKind otherKind;
-    if (!getValuePrimitiveKind(constant, constantKind) || constantKind != PrimitiveTypeAST::INT64
-        || !getValuePrimitiveKind(other, otherKind) || !isIntegerPrimitiveKind(otherKind)) {
-        return;
+    llvm::Value* adapted = nullptr;
+    if (auto* integer = llvm::dyn_cast<llvm::ConstantInt>(constant)) {
+        const int64_t value = integer->getSExtValue();
+        if (isIntegerPrimitiveKind(otherKind) && fitsIntegerKind(value, otherKind)) {
+            adapted = llvm::ConstantInt::get(other->getType(), value, true);
+        } else if (isFloatPrimitiveKind(otherKind)) {
+            llvm::APFloat asFloat(other->getType()->getFltSemantics());
+            if (asFloat.convertFromAPInt(integer->getValue(), true, llvm::APFloat::rmNearestTiesToEven) == llvm::APFloat::opOK) {
+                adapted = llvm::ConstantFP::get(other->getType(), asFloat);
+            }
+        } else if (isFractionalPrimitiveKind(otherKind)
+                   && fitsIntegerKind(value, getIntegerPrimitiveKind(getFractionalComponentBitWidth(otherKind), false))) {
+            adapted = castIntegerToFraction(constant, otherKind);
+        }
+    } else if (otherKind == PrimitiveTypeAST::FLOAT32) {
+        llvm::APFloat asFloat = llvm::cast<llvm::ConstantFP>(constant)->getValueAPF();
+        bool losesInfo = false;
+        asFloat.convert(llvm::APFloat::IEEEsingle(), llvm::APFloat::rmNearestTiesToEven, &losesInfo);
+        if (!losesInfo) {
+            adapted = llvm::ConstantFP::get(other->getType(), asFloat);
+        }
     }
 
-    const int64_t value = constantInt->getSExtValue();
-    if (!fitsIntegerKind(value, otherKind)) {
-        return;
+    if (adapted) {
+        setValuePrimitiveKind(adapted, otherKind);
+        constant = adapted;
+    }
+}
+
+llvm::Value* CodeGenerator::reportNoOperation(int op, PrimitiveTypeAST::PrimitiveKind left, PrimitiveTypeAST::PrimitiveKind right) {
+    const std::string symbol = getBinaryOperatorSymbol(op);
+    std::string message = "No operation '" + symbol + "' for " + getPrimitiveTypeName(left);
+    if (left != right) {
+        message += " and " + getPrimitiveTypeName(right);
+        if (canCast(left, right) || canCast(right, left)) {
+            message += " (neither widens to the other without loss); cast one operand to the type to compute in";
+        }
+    }
+    return logError(message.c_str());
+}
+
+// Converts both operands to one type, the way operator lookup does: when one
+// widens losslessly to the other's type (operators.md, "Widening during
+// lookup"). There is never a third, common type: `i8 + u16` is an error.
+std::optional<PrimitiveTypeAST::PrimitiveKind> CodeGenerator::unifyOperandTypes(int op, llvm::Value*& left, llvm::Value*& right) {
+    const PrimitiveTypeAST::PrimitiveKind leftKind = inferPrimitiveKind(left);
+    const PrimitiveTypeAST::PrimitiveKind rightKind = inferPrimitiveKind(right);
+    PrimitiveTypeAST::PrimitiveKind common;
+    if (isLosslessWidening(leftKind, rightKind)) {
+        common = rightKind;
+    } else if (isLosslessWidening(rightKind, leftKind)) {
+        common = leftKind;
+    } else {
+        reportNoOperation(op, leftKind, rightKind);
+        return std::nullopt;
     }
 
-    llvm::Value* adapted = llvm::ConstantInt::get(other->getType(), value, true);
-    setValuePrimitiveKind(adapted, otherKind);
-    constant = adapted;
+    llvm::Type* commonType = getLLVMType(common);
+    for (llvm::Value** operand : {&left, &right}) {
+        if (inferPrimitiveKind(*operand) != common) {
+            *operand = castValueToType(*operand, commonType);
+            if (!*operand) {
+                logError("Operand conversion failed");
+                return std::nullopt;
+            }
+            setValuePrimitiveKind(*operand, common);
+        }
+    }
+    return common;
 }
 
 // `a && b` and `a || b` evaluate `b` only when `a` doesn't decide the result.
@@ -1582,100 +1629,109 @@ llvm::Value* CodeGenerator::createBitwiseOperation(int op, llvm::Value* left, ll
     }
 }
 
-// Converts two operands with at least one float to the wider float type.
-bool CodeGenerator::castToCommonFloatType(llvm::Value*& left, llvm::Value*& right) {
-    llvm::Type* floatType = (left->getType()->isDoubleTy() || right->getType()->isDoubleTy())
-        ? llvm::Type::getDoubleTy(TheContext)
-        : llvm::Type::getFloatTy(TheContext);
-    left = castValueToType(left, floatType);
-    right = castValueToType(right, floatType);
-    return left && right;
-}
-
 llvm::Value* CodeGenerator::codegenArithmetic(int op, llvm::Value* leftValue, llvm::Value* rightValue) {
-    const bool hasFloatOperand = leftValue->getType()->isFloatingPointTy() || rightValue->getType()->isFloatingPointTy();
-    const bool hasFractionalOperand = isFractionalValue(leftValue) || isFractionalValue(rightValue);
+    const PrimitiveTypeAST::PrimitiveKind leftKind = inferPrimitiveKind(leftValue);
+    const PrimitiveTypeAST::PrimitiveKind rightKind = inferPrimitiveKind(rightValue);
 
-    if (op == BinaryExprAST::MODULO) {
-        if (!leftValue->getType()->isIntegerTy() || !rightValue->getType()->isIntegerTy()) {
-            return logError("Modulo requires integer operands");
-        }
-    } else {
-        const bool expectsFractionResult = ExpectedResultKind.has_value() && isFractionalPrimitiveKind(*ExpectedResultKind) && op == BinaryExprAST::DIVIDE && !hasFloatOperand;
-        if ((hasFractionalOperand || expectsFractionResult) && !hasFloatOperand) {
-            llvm::Value* result = createFractionArithmetic(op, leftValue, rightValue);
-            if (!result) {
-                return logError("Type conversion failed for fractional arithmetic");
-            }
-            return result;
-        }
-
-        if (hasFloatOperand) {
-            if (!castToCommonFloatType(leftValue, rightValue)) {
-                return logError("Type conversion failed for floating-point arithmetic");
-            }
-            return createFloatArithmetic(op, leftValue, rightValue);
-        }
-
-        if (!leftValue->getType()->isIntegerTy() || !rightValue->getType()->isIntegerTy()) {
-            return logError("Arithmetic operators require numeric operands");
-        }
+    // Integer `/` stored in a fraction divides exactly (`fr64 half = 1/2;`).
+    if (op == BinaryExprAST::DIVIDE && ExpectedResultKind.has_value() && isFractionalPrimitiveKind(*ExpectedResultKind)
+        && isIntegerPrimitiveKind(leftKind) && isIntegerPrimitiveKind(rightKind)) {
+        return createFractionArithmetic(op, leftValue, rightValue);
     }
 
-    unsigned bits = 0;
-    bool isUnsigned = false;
-    castToCommonIntegerType(leftValue, rightValue, bits, isUnsigned);
-    return createCheckedIntegerArithmetic(op, leftValue, rightValue, isUnsigned, bits);
+    // `fr32 op f32 -> f32` and `fr64 op f64 -> f64` are declared operations,
+    // not widenings: neither type holds every value of the other.
+    auto isFractionFloatPair = [&](PrimitiveTypeAST::PrimitiveKind fraction, PrimitiveTypeAST::PrimitiveKind number) {
+        return (fraction == PrimitiveTypeAST::FRACTIONAL32 && number == PrimitiveTypeAST::FLOAT32)
+            || (fraction == PrimitiveTypeAST::FRACTIONAL64 && number == PrimitiveTypeAST::FLOAT64);
+    };
+    if (op != BinaryExprAST::MODULO && (isFractionFloatPair(leftKind, rightKind) || isFractionFloatPair(rightKind, leftKind))) {
+        const PrimitiveTypeAST::PrimitiveKind floatKind = isFloatPrimitiveKind(leftKind) ? leftKind : rightKind;
+        llvm::Type* floatType = getLLVMType(floatKind);
+        leftValue = castValueToType(leftValue, floatType);
+        rightValue = castValueToType(rightValue, floatType);
+        if (!leftValue || !rightValue) {
+            return logError("Type conversion failed for fraction and float arithmetic");
+        }
+        llvm::Value* result = createFloatArithmetic(op, leftValue, rightValue);
+        setValuePrimitiveKind(result, floatKind);
+        return result;
+    }
+
+    const std::optional<PrimitiveTypeAST::PrimitiveKind> common = unifyOperandTypes(op, leftValue, rightValue);
+    if (!common) {
+        return nullptr;
+    }
+    if (isIntegerPrimitiveKind(*common)) {
+        return createCheckedIntegerArithmetic(op, leftValue, rightValue, isUnsignedPrimitiveKind(*common), getIntegerBitWidth(*common));
+    }
+    if (op != BinaryExprAST::MODULO && isFloatPrimitiveKind(*common)) {
+        llvm::Value* result = createFloatArithmetic(op, leftValue, rightValue);
+        setValuePrimitiveKind(result, *common);
+        return result;
+    }
+    if (op != BinaryExprAST::MODULO && isFractionalPrimitiveKind(*common)) {
+        return createFractionArithmetic(op, leftValue, rightValue);
+    }
+    return reportNoOperation(op, *common, *common);
 }
 
 llvm::Value* CodeGenerator::codegenBitwise(int op, llvm::Value* leftValue, llvm::Value* rightValue) {
     // On bool these are the non-short-circuit logical operators: both sides always run.
-    const bool isBool = leftValue->getType()->isIntegerTy(1) && rightValue->getType()->isIntegerTy(1);
-    PrimitiveTypeAST::PrimitiveKind kind = PrimitiveTypeAST::BOOL;
-    if (!isBool) {
-        if (!isBitwiseIntegerOperand(leftValue) || !isBitwiseIntegerOperand(rightValue)) {
-            return logError("Bitwise operators &, | and ^ require two integer or two bool operands");
-        }
-        unsigned bits = 0;
-        bool isUnsigned = false;
-        castToCommonIntegerType(leftValue, rightValue, bits, isUnsigned);
-        kind = getIntegerPrimitiveKind(bits, isUnsigned);
+    const std::optional<PrimitiveTypeAST::PrimitiveKind> common = unifyOperandTypes(op, leftValue, rightValue);
+    if (!common) {
+        return nullptr;
+    }
+    if (!isIntegerPrimitiveKind(*common) && *common != PrimitiveTypeAST::BOOL) {
+        return reportNoOperation(op, *common, *common);
     }
 
     llvm::Value* result = createBitwiseOperation(op, leftValue, rightValue);
-    setValuePrimitiveKind(result, kind);
+    setValuePrimitiveKind(result, *common);
     return result;
 }
 
-llvm::Value* CodeGenerator::codegenComparison(int op, llvm::Value* leftValue, llvm::Value* rightValue) {
-    const bool hasFloatOperand = leftValue->getType()->isFloatingPointTy() || rightValue->getType()->isFloatingPointTy();
-    const bool hasFractionalOperand = isFractionalValue(leftValue) || isFractionalValue(rightValue);
+// Two integers of any types compare exactly. With mixed signedness both are
+// extended to one bit more than the wider operand, which holds every value
+// of both (`-1 < 200` holds for an i8 and a u8, and for an i64 and a u64).
+llvm::Value* CodeGenerator::createExactIntegerComparison(int op, llvm::Value* left, llvm::Value* right,
+                                                         PrimitiveTypeAST::PrimitiveKind leftKind,
+                                                         PrimitiveTypeAST::PrimitiveKind rightKind) {
+    const bool leftUnsigned = isUnsignedPrimitiveKind(leftKind);
+    const bool rightUnsigned = isUnsignedPrimitiveKind(rightKind);
+    unsigned bits = std::max(left->getType()->getIntegerBitWidth(), right->getType()->getIntegerBitWidth());
+    if (leftUnsigned != rightUnsigned) {
+        bits += 1;
+    }
+    llvm::Type* type = llvm::Type::getIntNTy(TheContext, bits);
+    left = leftUnsigned ? Builder.CreateZExtOrTrunc(left, type, "cmp.left") : Builder.CreateSExtOrTrunc(left, type, "cmp.left");
+    right = rightUnsigned ? Builder.CreateZExtOrTrunc(right, type, "cmp.right") : Builder.CreateSExtOrTrunc(right, type, "cmp.right");
+    return createIntegerComparison(op, left, right, leftUnsigned && rightUnsigned);
+}
 
-    if (hasFractionalOperand && !hasFloatOperand) {
-        llvm::Value* result = createFractionComparison(op, leftValue, rightValue);
-        if (!result) {
-            return logError("Type conversion failed for fractional comparison");
-        }
-        return result;
+llvm::Value* CodeGenerator::codegenComparison(int op, llvm::Value* leftValue, llvm::Value* rightValue) {
+    const PrimitiveTypeAST::PrimitiveKind leftKind = inferPrimitiveKind(leftValue);
+    const PrimitiveTypeAST::PrimitiveKind rightKind = inferPrimitiveKind(rightValue);
+    if (isIntegerPrimitiveKind(leftKind) && isIntegerPrimitiveKind(rightKind)) {
+        return createExactIntegerComparison(op, leftValue, rightValue, leftKind, rightKind);
     }
 
-    if (hasFloatOperand) {
-        if (!castToCommonFloatType(leftValue, rightValue)) {
-            return logError("Type conversion failed for floating-point comparison");
-        }
+    const std::optional<PrimitiveTypeAST::PrimitiveKind> common = unifyOperandTypes(op, leftValue, rightValue);
+    if (!common) {
+        return nullptr;
+    }
+    if (isFloatPrimitiveKind(*common)) {
         return createFloatComparison(op, leftValue, rightValue);
     }
-
-    if (!leftValue->getType()->isIntegerTy() || !rightValue->getType()->isIntegerTy()) {
-        return logError("Comparison requires numeric operands");
+    if (isFractionalPrimitiveKind(*common)) {
+        return createFractionComparison(op, leftValue, rightValue);
     }
-
-    const unsigned maxBits = std::max(leftValue->getType()->getIntegerBitWidth(), rightValue->getType()->getIntegerBitWidth());
-    llvm::Type* targetType = llvm::Type::getIntNTy(TheContext, maxBits);
-    const bool useUnsignedIntegerOps = isUnsignedValue(leftValue) || isUnsignedValue(rightValue);
-    leftValue = castValueToType(leftValue, targetType);
-    rightValue = castValueToType(rightValue, targetType);
-    return createIntegerComparison(op, leftValue, rightValue, useUnsignedIntegerOps);
+    // char is ordered by code point; bool only has == and !=.
+    const bool isEquality = op == BinaryExprAST::EQUAL || op == BinaryExprAST::NOT_EQUAL;
+    if (*common == PrimitiveTypeAST::CHAR || (*common == PrimitiveTypeAST::BOOL && isEquality)) {
+        return createIntegerComparison(op, leftValue, rightValue, true);
+    }
+    return reportNoOperation(op, *common, *common);
 }
 
 llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
@@ -1696,8 +1752,8 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
         return createCheckedShift(op, leftValue, rightValue);
     }
 
-    adaptUntypedIntegerConstant(leftValue, rightValue);
-    adaptUntypedIntegerConstant(rightValue, leftValue);
+    adaptUntypedConstant(leftValue, rightValue);
+    adaptUntypedConstant(rightValue, leftValue);
 
     switch (op) {
         case BinaryExprAST::PLUS:

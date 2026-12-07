@@ -19,12 +19,12 @@ class PrimitiveSuite : Application {
         i8 downfromi16 = (i8) (b / 1000);  // narrowing needs a cast, range-checked at runtime
         i16 downfromi32 = (i16) (c / 10);
 
-        i32 mixsi = a + f;
+        i32 mixsi = (i32) a + f;   // i8 and u16 don't widen into each other: name the type
         i64 mixsiwide = d + g;
         u32 mixui = e + g;
         u64 mixuiwide = h + g;
         i32 mixsub = c - e;
-        u32 mixmul = e * e;
+        u32 mixmul = (u32) e * e;  // u8 * u8 would be a u8 multiplication
         u64 mixdivu = h / e;
         i64 mixdivs = d / a;
         u16 mixmodu = f % e;
@@ -431,11 +431,22 @@ class PrimitiveSuite : Application {
         i64 bigMax = 9223372036854775807;
         Defaultlogger.logln(bigMax - 1);        // 9223372036854775806
 
-        // mixed signed and unsigned operands use a signed operation that fits both
+        // mixed operands: one widens to the other's type, or the expression needs a cast
         i8 minusOne = -1;
         u8 twoHundred = 200;
-        Defaultlogger.logln(minusOne + twoHundred);  // 199
-        Defaultlogger.logln(minusSeven / twoHundred); // 0
+        Defaultlogger.logln((i16) minusOne + twoHundred); // 199: u8 widens to i16
+        Defaultlogger.logln(minusSeven / twoHundred); // 0: u8 widens to i32
+        Defaultlogger.logln(minusOne < twoHundred);   // true: integers of any types compare exactly
+        u32 fourBillion = 4000000000;
+        Defaultlogger.logln(minusSeven < fourBillion); // true
+        i64 minusOneLong = -1;
+        u64 maxLong = ~(u64) 0;
+        Defaultlogger.logln(minusOneLong == maxLong);  // false: same bits, different values
+        Defaultlogger.logln(twoHundred + 1);           // 201: the literal takes u8
+        Defaultlogger.logln(twoHundred + 300);         // 500: 300 doesn't fit u8, so u8 widens
+        f32 quarter = 0.25;
+        Defaultlogger.logln(quarter * 2);              // 0.500000: the literal takes f32
+        Defaultlogger.logln(quarter + minusOne);       // -0.750000: i8 widens to f32
 
         // bitwise operators on integers
         u32 flags = 10;
@@ -453,7 +464,7 @@ class PrimitiveSuite : Application {
         Defaultlogger.logln(highNibble >> 4);   // 15: and shifts in zeros for unsigned ones
         Defaultlogger.logln(highNibble << 4);   // 0: bits shifted out of << are dropped
         Defaultlogger.logln(~highNibble);       // 15
-        Defaultlogger.logln(minusOne & highNibble); // 240: i8 and u8 meet in i16
+        Defaultlogger.logln((i16) minusOne & highNibble); // 240: u8 widens to i16
         i32 one = 1;
         u8 thirtyOne = 31;
         Defaultlogger.logln(one << thirtyOne);  // -2147483648: the result has the left operand's type
@@ -477,8 +488,8 @@ class PrimitiveSuite : Application {
         Defaultlogger.logln(floatThree);        // 3.000000
         Defaultlogger.logln(fractionThree);     // 3/1
         u8 twoFifty = 250;
-        i32 bothWiden = twoFifty + twoFifty;
-        Defaultlogger.logln(bothWiden);         // 500: computed as i32, the type it is stored in
+        i32 bothWiden = (i32) twoFifty + twoFifty;
+        Defaultlogger.logln(bothWiden);         // 500: u8 widens to i32
         i32 hundredTwenty = 120;
         Defaultlogger.logln((i8) hundredTwenty); // 120
         Defaultlogger.logln((u8) (minusOne + 2)); // 1
