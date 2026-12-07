@@ -2038,101 +2038,110 @@ llvm::Value* CodeGenerator::visit(BlockStmtAST& node) {
     return lastValue;
 }
 
+// The printf format (without a newline) and arguments that print `value`
+// the way Defaultlogger.logln shows it. Returns false for values it can't
+// show, such as arrays.
+bool CodeGenerator::getPrintfArguments(llvm::Value* value, std::string& format, std::vector<llvm::Value*>& arguments) {
+    llvm::Type* type = value->getType();
+    PrimitiveTypeAST::PrimitiveKind primitiveKind;
+    const bool hasPrimitiveKind = getValuePrimitiveKind(value, primitiveKind);
+    llvm::Type* int32Type = llvm::Type::getInt32Ty(TheContext);
+
+    if (hasPrimitiveKind && isFractionalPrimitiveKind(primitiveKind)) {
+        llvm::Value* numerator = nullptr;
+        llvm::Value* denominator = nullptr;
+        if (!decomposeFractionValue(value, primitiveKind, numerator, denominator)) {
+            return false;
+        }
+        format = "%d/%d";
+        if (primitiveKind == PrimitiveTypeAST::FRACTIONAL32) {
+            numerator = Builder.CreateSExt(numerator, int32Type, "fr32_num_i32");
+            denominator = Builder.CreateSExt(denominator, int32Type, "fr32_den_i32");
+        }
+        arguments = {numerator, denominator};
+        return true;
+    }
+
+    if (hasPrimitiveKind && primitiveKind == PrimitiveTypeAST::STR) {
+        format = "%s";
+        arguments = {value};
+        return true;
+    }
+
+    if (type->isIntegerTy(32)) {
+        const bool isUnsigned = hasPrimitiveKind && primitiveKind == PrimitiveTypeAST::UINT32;
+        format = isUnsigned ? "%u" : "%d";
+        arguments = {value};
+        return true;
+    }
+
+    if (type->isDoubleTy()) {
+        format = "%f";
+        arguments = {value};
+        return true;
+    }
+
+    if (type->isFloatTy()) {
+        format = "%f";
+        arguments = {Builder.CreateFPExt(value, llvm::Type::getDoubleTy(TheContext), "f32todouble")};
+        return true;
+    }
+
+    if (type->isIntegerTy(1)) {
+        llvm::Value* trueString = Builder.CreateGlobalString("true");
+        llvm::Value* falseString = Builder.CreateGlobalString("false");
+        format = "%s";
+        arguments = {Builder.CreateSelect(value, trueString, falseString, "boolstr")};
+        return true;
+    }
+
+    if (type->isIntegerTy(8)) {
+        if (hasPrimitiveKind && primitiveKind == PrimitiveTypeAST::CHAR) {
+            format = "%c";
+            arguments = {Builder.CreateSExt(value, int32Type, "char_to_i32")};
+            return true;
+        }
+        const bool isUnsigned = hasPrimitiveKind && primitiveKind == PrimitiveTypeAST::UINT8;
+        format = isUnsigned ? "%u" : "%d";
+        arguments = {isUnsigned ? Builder.CreateZExt(value, int32Type, "u8_to_i32") : Builder.CreateSExt(value, int32Type, "i8_to_i32")};
+        return true;
+    }
+
+    if (type->isIntegerTy(16)) {
+        const bool isUnsigned = hasPrimitiveKind && primitiveKind == PrimitiveTypeAST::UINT16;
+        format = isUnsigned ? "%u" : "%d";
+        arguments = {isUnsigned ? Builder.CreateZExt(value, int32Type, "u16_to_i32") : Builder.CreateSExt(value, int32Type, "i16_to_i32")};
+        return true;
+    }
+
+    if (type->isIntegerTy(64)) {
+        const bool isUnsigned = hasPrimitiveKind && primitiveKind == PrimitiveTypeAST::UINT64;
+        format = isUnsigned ? "%llu" : "%lld";
+        arguments = {value};
+        return true;
+    }
+
+    return false;
+}
+
 llvm::Value* CodeGenerator::visit(PrintStmtAST& node) {
     llvm::Value* value = node.getValue()->codegen(*this);
     if (!value) {
         return nullptr;
     }
 
-    llvm::FunctionCallee printfFunction = getPrintfFunction();
-    llvm::Type* type = value->getType();
-    PrimitiveTypeAST::PrimitiveKind primitiveKind;
-    const bool hasPrimitiveKind = getValuePrimitiveKind(value, primitiveKind);
-
     // Guard: arrays cannot be printed directly
-    if (type->isArrayTy()) {
+    if (value->getType()->isArrayTy()) {
         return logError("Defaultlogger.logln does not support array values directly; print individual elements with array[i]");
     }
 
-    if (hasPrimitiveKind && isFractionalPrimitiveKind(primitiveKind)) {
-        llvm::Value* numerator = nullptr;
-        llvm::Value* denominator = nullptr;
-        if (!decomposeFractionValue(value, primitiveKind, numerator, denominator)) {
-            return logError("Could not print fractional value");
-        }
-
-        if (primitiveKind == PrimitiveTypeAST::FRACTIONAL32) {
-            llvm::Value* format = Builder.CreateGlobalString("%d/%d\n");
-            llvm::Value* widenedNum = Builder.CreateSExt(numerator, llvm::Type::getInt32Ty(TheContext), "fr32_num_i32");
-            llvm::Value* widenedDen = Builder.CreateSExt(denominator, llvm::Type::getInt32Ty(TheContext), "fr32_den_i32");
-            return Builder.CreateCall(printfFunction, {format, widenedNum, widenedDen}, "printfr32");
-        }
-
-        llvm::Value* format = Builder.CreateGlobalString("%d/%d\n");
-        return Builder.CreateCall(printfFunction, {format, numerator, denominator}, "printfr64");
+    std::string format;
+    std::vector<llvm::Value*> arguments;
+    if (!getPrintfArguments(value, format, arguments)) {
+        return logError("Defaultlogger.log only supports primitive scalar values");
     }
-
-    if (hasPrimitiveKind && primitiveKind == PrimitiveTypeAST::STR) {
-        llvm::Value* format = Builder.CreateGlobalString("%s\n");
-        return Builder.CreateCall(printfFunction, {format, value}, "printstr");
-    }
-
-    if (type->isIntegerTy(32)) {
-        const bool isUnsigned = hasPrimitiveKind && primitiveKind == PrimitiveTypeAST::UINT32;
-        llvm::Value* format = Builder.CreateGlobalString(isUnsigned ? "%u\n" : "%d\n");
-        return Builder.CreateCall(printfFunction, {format, value}, "printi32");
-    }
-
-    if (type->isDoubleTy()) {
-        llvm::Value* format = Builder.CreateGlobalString("%f\n");
-        return Builder.CreateCall(printfFunction, {format, value}, "printf64");
-    }
-
-    if (type->isFloatTy()) {
-        llvm::Value* format = Builder.CreateGlobalString("%f\n");
-        llvm::Value* widened = Builder.CreateFPExt(value, llvm::Type::getDoubleTy(TheContext), "f32todouble");
-        return Builder.CreateCall(printfFunction, {format, widened}, "printf32");
-    }
-
-    if (type->isIntegerTy(1)) {
-        llvm::Value* trueString = Builder.CreateGlobalString("true");
-        llvm::Value* falseString = Builder.CreateGlobalString("false");
-        llvm::Value* selected = Builder.CreateSelect(value, trueString, falseString, "boolstr");
-        llvm::Value* format = Builder.CreateGlobalString("%s\n");
-        return Builder.CreateCall(printfFunction, {format, selected}, "printbool");
-    }
-
-    if (type->isIntegerTy(8)) {
-        if (hasPrimitiveKind && primitiveKind == PrimitiveTypeAST::CHAR) {
-            llvm::Value* format = Builder.CreateGlobalString("%c\n");
-            llvm::Value* widened = Builder.CreateSExt(value, llvm::Type::getInt32Ty(TheContext), "char_to_i32");
-            return Builder.CreateCall(printfFunction, {format, widened}, "printchar");
-        }
-
-        const bool isUnsigned = hasPrimitiveKind && primitiveKind == PrimitiveTypeAST::UINT8;
-        llvm::Value* widened = isUnsigned
-            ? Builder.CreateZExt(value, llvm::Type::getInt32Ty(TheContext), "u8_to_i32")
-            : Builder.CreateSExt(value, llvm::Type::getInt32Ty(TheContext), "i8_to_i32");
-        llvm::Value* format = Builder.CreateGlobalString(isUnsigned ? "%u\n" : "%d\n");
-        return Builder.CreateCall(printfFunction, {format, widened}, "printi8");
-    }
-
-    if (type->isIntegerTy(16)) {
-        const bool isUnsigned = hasPrimitiveKind && primitiveKind == PrimitiveTypeAST::UINT16;
-        llvm::Value* widened = isUnsigned
-            ? Builder.CreateZExt(value, llvm::Type::getInt32Ty(TheContext), "u16_to_i32")
-            : Builder.CreateSExt(value, llvm::Type::getInt32Ty(TheContext), "i16_to_i32");
-        llvm::Value* format = Builder.CreateGlobalString(isUnsigned ? "%u\n" : "%d\n");
-        return Builder.CreateCall(printfFunction, {format, widened}, "printi16");
-    }
-
-    if (type->isIntegerTy(64)) {
-        const bool isUnsigned = hasPrimitiveKind && primitiveKind == PrimitiveTypeAST::UINT64;
-        llvm::Value* format = Builder.CreateGlobalString(isUnsigned ? "%llu\n" : "%lld\n");
-        return Builder.CreateCall(printfFunction, {format, value}, "printi64");
-    }
-
-    return logError("Defaultlogger.log only supports primitive scalar values");
+    arguments.insert(arguments.begin(), Builder.CreateGlobalString(format + "\n"));
+    return Builder.CreateCall(getPrintfFunction(), arguments, "print");
 }
 
 llvm::Value* CodeGenerator::visit(IfStmtAST& node) {

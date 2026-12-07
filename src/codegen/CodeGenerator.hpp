@@ -118,6 +118,7 @@ private:
     bool isBitwiseIntegerOperand(llvm::Value* value) const;
     llvm::Value* createCheckedShift(int op, llvm::Value* value, llvm::Value* amount);
     llvm::FunctionCallee getPrintfFunction();
+    bool getPrintfArguments(llvm::Value* value, std::string& format, std::vector<llvm::Value*>& arguments);
     llvm::FunctionCallee getStrcmpFunction();
     llvm::FunctionCallee getStrlenFunction();
     bool codegenLoopBody(StmtAST& body, llvm::BasicBlock* breakBlock, llvm::BasicBlock* continueBlock);
