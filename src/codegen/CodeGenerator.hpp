@@ -5,6 +5,7 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Value.h>
 #include <llvm/IR/Type.h>
+#include <functional>
 #include <memory>
 #include <map>
 #include <string>
@@ -105,6 +106,15 @@ private:
     llvm::FunctionCallee getPrintfFunction();
     llvm::FunctionCallee getStrcmpFunction();
     bool codegenLoopBody(StmtAST& body, llvm::BasicBlock* breakBlock, llvm::BasicBlock* continueBlock);
+    llvm::Value* codegenCountingLoop(const std::string& name,
+                                     llvm::Type* variableType,
+                                     PrimitiveTypeAST::PrimitiveKind variableKind,
+                                     llvm::Value* start,
+                                     llvm::Value* end,
+                                     bool inclusive,
+                                     bool isUnsigned,
+                                     const std::function<llvm::Value*(llvm::Value*)>& valueAt,
+                                     StmtAST& body);
     llvm::Value* codegenCondition(ExprAST& condition, const char* context);
     const PrimitiveTypeAST* getPrimitiveType(const TypeAST* typeAST) const;
     bool isUnsignedPrimitiveKind(PrimitiveTypeAST::PrimitiveKind kind) const;

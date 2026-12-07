@@ -1482,11 +1482,74 @@ llvm::Value* CodeGenerator::visit(ForStmtAST& node) {
     return llvm::ConstantInt::getTrue(TheContext);
 }
 
-// Lowers `for (T i : a..b)` to a counting loop. A hidden counter drives the
-// iteration and is copied into `i` at the start of each pass, so assigning to
-// `i` in the body does not change which values come next. The exit test runs
-// before the increment (`c + 1 == b`, or `c == b` for `..=`), so a range that
-// ends at the type's maximum value never overflows.
+// Emits a loop that counts a hidden counter from `start` to `end` (excluding
+// `end`, or including it when `inclusive`; zero passes when `start` is past
+// `end`). Each pass stores `valueAt(counter)` into the loop variable `name`, so
+// assigning to the variable in the body does not change which values come
+// next. The exit test runs before the increment (`c + 1 == end`, or
+// `c == end` when inclusive), so a counter ending at its type's maximum value
+// never overflows. `start` and `end` must have the same integer type.
+llvm::Value* CodeGenerator::codegenCountingLoop(const std::string& name,
+                                                llvm::Type* variableType,
+                                                PrimitiveTypeAST::PrimitiveKind variableKind,
+                                                llvm::Value* start,
+                                                llvm::Value* end,
+                                                bool inclusive,
+                                                bool isUnsigned,
+                                                const std::function<llvm::Value*(llvm::Value*)>& valueAt,
+                                                StmtAST& body) {
+    llvm::Type* counterType = start->getType();
+
+    VariableScopeGuard scope(*this);
+
+    llvm::AllocaInst* counterAlloca = createEntryBlockAlloca(CurrentFunction, counterType, name + ".counter");
+    llvm::AllocaInst* variableAlloca = createEntryBlockAlloca(CurrentFunction, variableType, name);
+    Builder.CreateStore(start, counterAlloca);
+
+    llvm::BasicBlock* bodyBlock = llvm::BasicBlock::Create(TheContext, "loop.body", CurrentFunction);
+    llvm::BasicBlock* stepBlock = llvm::BasicBlock::Create(TheContext, "loop.step", CurrentFunction);
+    llvm::BasicBlock* exitBlock = llvm::BasicBlock::Create(TheContext, "loop.end", CurrentFunction);
+
+    llvm::CmpInst::Predicate emptyPredicate;
+    if (inclusive) {
+        emptyPredicate = isUnsigned ? llvm::CmpInst::ICMP_UGT : llvm::CmpInst::ICMP_SGT;
+    } else {
+        emptyPredicate = isUnsigned ? llvm::CmpInst::ICMP_UGE : llvm::CmpInst::ICMP_SGE;
+    }
+    llvm::Value* isEmpty = Builder.CreateICmp(emptyPredicate, start, end, "loop.empty");
+    Builder.CreateCondBr(isEmpty, exitBlock, bodyBlock);
+
+    Builder.SetInsertPoint(bodyBlock);
+    llvm::Value* currentCounter = Builder.CreateLoad(counterType, counterAlloca, name + ".cur");
+    llvm::Value* currentValue = valueAt(currentCounter);
+    if (!currentValue) {
+        return nullptr;
+    }
+    Builder.CreateStore(currentValue, variableAlloca);
+    setNamedValue(name, variableAlloca);
+    setNamedPrimitiveKind(name, variableKind);
+    if (!codegenLoopBody(body, exitBlock, stepBlock)) {
+        return nullptr;
+    }
+    if (!isCurrentBlockTerminated()) {
+        Builder.CreateBr(stepBlock);
+    }
+
+    Builder.SetInsertPoint(stepBlock);
+    llvm::Value* counterValue = Builder.CreateLoad(counterType, counterAlloca, name + ".counter.val");
+    llvm::Value* nextValue = Builder.CreateAdd(counterValue, llvm::ConstantInt::get(counterType, 1), name + ".next");
+    Builder.CreateStore(nextValue, counterAlloca);
+    llvm::Value* isLast = inclusive
+        ? Builder.CreateICmpEQ(counterValue, end, "loop.last")
+        : Builder.CreateICmpEQ(nextValue, end, "loop.last");
+    Builder.CreateCondBr(isLast, exitBlock, bodyBlock);
+
+    Builder.SetInsertPoint(exitBlock);
+
+    return llvm::ConstantInt::getTrue(TheContext);
+}
+
+// Lowers `for (T i : a..b)` to a counting loop over `T` itself.
 llvm::Value* CodeGenerator::visit(RangeForStmtAST& node) {
     if (!CurrentFunction) {
         return logError("Range for statement outside of function");
@@ -1531,49 +1594,8 @@ llvm::Value* CodeGenerator::visit(RangeForStmtAST& node) {
         return nullptr;
     }
 
-    VariableScopeGuard scope(*this);
-
-    llvm::AllocaInst* counterAlloca = createEntryBlockAlloca(CurrentFunction, counterType, node.getName() + ".counter");
-    llvm::AllocaInst* variableAlloca = createEntryBlockAlloca(CurrentFunction, counterType, node.getName());
-    Builder.CreateStore(startValue, counterAlloca);
-
-    llvm::BasicBlock* bodyBlock = llvm::BasicBlock::Create(TheContext, "range.body", CurrentFunction);
-    llvm::BasicBlock* stepBlock = llvm::BasicBlock::Create(TheContext, "range.step", CurrentFunction);
-    llvm::BasicBlock* exitBlock = llvm::BasicBlock::Create(TheContext, "range.end", CurrentFunction);
-
-    llvm::CmpInst::Predicate emptyPredicate;
-    if (node.isInclusive()) {
-        emptyPredicate = isUnsigned ? llvm::CmpInst::ICMP_UGT : llvm::CmpInst::ICMP_SGT;
-    } else {
-        emptyPredicate = isUnsigned ? llvm::CmpInst::ICMP_UGE : llvm::CmpInst::ICMP_SGE;
-    }
-    llvm::Value* isEmpty = Builder.CreateICmp(emptyPredicate, startValue, endValue, "range.empty");
-    Builder.CreateCondBr(isEmpty, exitBlock, bodyBlock);
-
-    Builder.SetInsertPoint(bodyBlock);
-    llvm::Value* currentValue = Builder.CreateLoad(counterType, counterAlloca, node.getName() + ".cur");
-    Builder.CreateStore(currentValue, variableAlloca);
-    setNamedValue(node.getName(), variableAlloca);
-    setNamedPrimitiveKind(node.getName(), kind);
-    if (!codegenLoopBody(*node.getBody(), exitBlock, stepBlock)) {
-        return nullptr;
-    }
-    if (!isCurrentBlockTerminated()) {
-        Builder.CreateBr(stepBlock);
-    }
-
-    Builder.SetInsertPoint(stepBlock);
-    llvm::Value* counterValue = Builder.CreateLoad(counterType, counterAlloca, node.getName() + ".counter.val");
-    llvm::Value* nextValue = Builder.CreateAdd(counterValue, llvm::ConstantInt::get(counterType, 1), node.getName() + ".next");
-    Builder.CreateStore(nextValue, counterAlloca);
-    llvm::Value* isLast = node.isInclusive()
-        ? Builder.CreateICmpEQ(counterValue, endValue, "range.last")
-        : Builder.CreateICmpEQ(nextValue, endValue, "range.last");
-    Builder.CreateCondBr(isLast, exitBlock, bodyBlock);
-
-    Builder.SetInsertPoint(exitBlock);
-
-    return llvm::ConstantInt::getTrue(TheContext);
+    return codegenCountingLoop(node.getName(), counterType, kind, startValue, endValue, node.isInclusive(), isUnsigned,
+                               [](llvm::Value* counter) { return counter; }, *node.getBody());
 }
 
 llvm::Value* CodeGenerator::visit(SwitchStmtAST& node) {
