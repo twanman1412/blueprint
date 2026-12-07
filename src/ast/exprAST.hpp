@@ -119,6 +119,11 @@ class BinaryExprAST : public ExprAST {
 			GREATER_EQUAL,
 			LOGICAL_AND,
 			LOGICAL_OR,
+			BIT_AND,
+			BIT_OR,
+			BIT_XOR,
+			SHIFT_LEFT,
+			SHIFT_RIGHT,
 		};
 
 
@@ -141,6 +146,7 @@ class UnaryExprAST : public ExprAST {
 		enum Operator {
 			NEGATE,
 			LOGICAL_NOT,
+			BIT_NOT,
 		};
 
 		UnaryExprAST(int op, std::unique_ptr<ExprAST> operand)

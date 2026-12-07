@@ -863,6 +863,16 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
     if (node.getOp() == BinaryExprAST::LOGICAL_AND || node.getOp() == BinaryExprAST::LOGICAL_OR) {
         return codegenShortCircuit(node);
     }
+    switch (node.getOp()) {
+        case BinaryExprAST::BIT_AND:
+        case BinaryExprAST::BIT_OR:
+        case BinaryExprAST::BIT_XOR:
+        case BinaryExprAST::SHIFT_LEFT:
+        case BinaryExprAST::SHIFT_RIGHT:
+            return logError("Bitwise operators (&, |, ^, <<, >>) are not implemented yet");
+        default:
+            break;
+    }
 
     llvm::Value* leftValue = node.getLHS()->codegen(*this);
     llvm::Value* rightValue = node.getRHS()->codegen(*this);
@@ -1062,6 +1072,10 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
 }
 
 llvm::Value* CodeGenerator::visit(UnaryExprAST& node) {
+    if (node.getOp() == UnaryExprAST::BIT_NOT) {
+        return logError("Bitwise operator ~ is not implemented yet");
+    }
+
     llvm::Value* operandValue = node.getOperand()->codegen(*this);
     if (!operandValue) {
         return nullptr;

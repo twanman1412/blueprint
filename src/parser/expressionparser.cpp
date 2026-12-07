@@ -4,64 +4,53 @@
 #include "parser.hpp"
 #include "../lexer/tokens.hpp"
 
-static std::map<int16_t, int> getOperatorPrecedenceMap() {
-    return {
-        {tok_or_or, 5},
-        {tok_and_and, 6},
-        {tok_equal_equal, 10},
-        {tok_not_equal, 10},
-        {'<', 15},
-        {'>', 15},
-        {tok_less_equal, 15},
-        {tok_greater_equal, 15},
-        {'+', 20},
-        {'-', 20},
-        {'*', 40},
-        {'/', 40},
-        {'%', 40},
+namespace {
+
+enum class Associativity { Left, Right, None };
+
+struct BinaryOperatorInfo {
+    int op;      // BinaryExprAST::Operator
+    int level;   // level in the precedence table; lower binds tighter
+    Associativity associativity;
+};
+
+// Binary operators by their level in the precedence table of syntax.md.
+// Missing levels belong to operators that don't exist yet (`as` at 3, `??` at
+// 11, `==>` / `<==>` at 16) or that are only loop syntax so far (`..` at 10).
+// "None" operators can't be chained: `a < b < c` is a compile error.
+const std::map<int16_t, BinaryOperatorInfo>& getBinaryOperators() {
+    static const std::map<int16_t, BinaryOperatorInfo> operators = {
+        {'*', {BinaryExprAST::MULTIPLY, 4, Associativity::Left}},
+        {'/', {BinaryExprAST::DIVIDE, 4, Associativity::Left}},
+        {'%', {BinaryExprAST::MODULO, 4, Associativity::Left}},
+        {'+', {BinaryExprAST::PLUS, 5, Associativity::Left}},
+        {'-', {BinaryExprAST::MINUS, 5, Associativity::Left}},
+        {tok_shift_left, {BinaryExprAST::SHIFT_LEFT, 6, Associativity::Left}},
+        {tok_shift_right, {BinaryExprAST::SHIFT_RIGHT, 6, Associativity::Left}},
+        {'&', {BinaryExprAST::BIT_AND, 7, Associativity::Left}},
+        {'^', {BinaryExprAST::BIT_XOR, 8, Associativity::Left}},
+        {'|', {BinaryExprAST::BIT_OR, 9, Associativity::Left}},
+        {'<', {BinaryExprAST::LESS_THAN, 12, Associativity::None}},
+        {tok_less_equal, {BinaryExprAST::LESS_EQUAL, 12, Associativity::None}},
+        {'>', {BinaryExprAST::GREATER_THAN, 12, Associativity::None}},
+        {tok_greater_equal, {BinaryExprAST::GREATER_EQUAL, 12, Associativity::None}},
+        {tok_equal_equal, {BinaryExprAST::EQUAL, 13, Associativity::None}},
+        {tok_not_equal, {BinaryExprAST::NOT_EQUAL, 13, Associativity::None}},
+        {tok_and_and, {BinaryExprAST::LOGICAL_AND, 14, Associativity::Left}},
+        {tok_or_or, {BinaryExprAST::LOGICAL_OR, 15, Associativity::Left}},
     };
+    return operators;
 }
 
-static int getTokenPrecedence(int16_t token) {
-    static std::map<int16_t, int> operatorPrecedence = getOperatorPrecedenceMap();
-    auto it = operatorPrecedence.find(token);
-    if (it != operatorPrecedence.end()) {
-        return it->second;
-    }
-    return -1;
+const BinaryOperatorInfo* findBinaryOperator(int16_t token) {
+    const auto& operators = getBinaryOperators();
+    auto it = operators.find(token);
+    return it == operators.end() ? nullptr : &it->second;
 }
 
-static int getBinaryOperatorToken(int16_t token) {
-    switch (token) {
-        case '+':
-            return BinaryExprAST::PLUS;
-        case '-':
-            return BinaryExprAST::MINUS;
-        case '*':
-            return BinaryExprAST::MULTIPLY;
-        case '/':
-            return BinaryExprAST::DIVIDE;
-        case '%':
-            return BinaryExprAST::MODULO;
-        case tok_equal_equal:
-            return BinaryExprAST::EQUAL;
-        case tok_not_equal:
-            return BinaryExprAST::NOT_EQUAL;
-        case '<':
-            return BinaryExprAST::LESS_THAN;
-        case tok_less_equal:
-            return BinaryExprAST::LESS_EQUAL;
-        case '>':
-            return BinaryExprAST::GREATER_THAN;
-        case tok_greater_equal:
-            return BinaryExprAST::GREATER_EQUAL;
-        case tok_and_and:
-            return BinaryExprAST::LOGICAL_AND;
-        case tok_or_or:
-            return BinaryExprAST::LOGICAL_OR;
-        default:
-            return -1;
-    }
+constexpr int kRangeLevel = 10;
+constexpr int kLoosestBinaryLevel = 15;
+
 }
 
 std::unique_ptr<ExprAST> Parser::parseExpression() {
@@ -70,17 +59,23 @@ std::unique_ptr<ExprAST> Parser::parseExpression() {
     if (!lhs) {
         return nullptr;
     }
-    return parseBinaryOpRHS(0, std::move(lhs));
+    auto expr = parseBinaryOpRHS(kLoosestBinaryLevel, std::move(lhs));
+    if (expr && lexer.getCurrentToken() == '=') {
+        // Nothing can follow an expression with `=`: `x = y = 0` and `if (x = 5)`.
+        std::cerr << "Error: Assignment is a statement, not an expression (use '==' to compare)." << std::endl;
+        return nullptr;
+    }
+    return expr;
 }
 
-// One bound of `a..b` / `a..=b`. Ranges bind looser than arithmetic and tighter
-// than comparisons, so a bound takes only operators from `+`/`-` upward.
+// One bound of `a..b` / `a..=b`: only operators that bind tighter than `..`,
+// so `0..n + 1` works and `0..n < m` doesn't parse.
 std::unique_ptr<ExprAST> Parser::parseRangeBound() {
     auto lhs = parseUnaryExpression();
     if (!lhs) {
         return nullptr;
     }
-    return parseBinaryOpRHS(getTokenPrecedence('+'), std::move(lhs));
+    return parseBinaryOpRHS(kRangeLevel - 1, std::move(lhs));
 }
 
 std::unique_ptr<ExprAST> Parser::parseBinaryExpression() {
@@ -89,8 +84,16 @@ std::unique_ptr<ExprAST> Parser::parseBinaryExpression() {
 
 std::unique_ptr<ExprAST> Parser::parseUnaryExpression() {
     const int16_t currentToken = lexer.getCurrentToken();
-    if (currentToken == '-' || currentToken == '!') {
-        const int unaryOperator = (currentToken == '-') ? UnaryExprAST::NEGATE : UnaryExprAST::LOGICAL_NOT;
+    int unaryOperator = -1;
+    if (currentToken == '-') {
+        unaryOperator = UnaryExprAST::NEGATE;
+    } else if (currentToken == '!') {
+        unaryOperator = UnaryExprAST::LOGICAL_NOT;
+    } else if (currentToken == '~') {
+        unaryOperator = UnaryExprAST::BIT_NOT;
+    }
+
+    if (unaryOperator >= 0) {
         lexer.getNextToken();
         auto operand = parseUnaryExpression();
         if (!operand) {
@@ -125,18 +128,19 @@ std::unique_ptr<ExprAST> Parser::parseParenExpression() {
     return expr;
 }
 
-std::unique_ptr<ExprAST> Parser::parseBinaryOpRHS(int exprPrecedence, std::unique_ptr<ExprAST> lhs) {
+// Precedence climbing: extends `lhs` with operators at `maxLevel` or tighter.
+std::unique_ptr<ExprAST> Parser::parseBinaryOpRHS(int maxLevel, std::unique_ptr<ExprAST> lhs) {
+    // Level of the non-associative operator `lhs` ends with, to reject chains.
+    int chainedLevel = -1;
     while (true) {
-        const int16_t currentToken = lexer.getCurrentToken();
-        const int tokenPrecedence = getTokenPrecedence(currentToken);
-
-        if (tokenPrecedence < exprPrecedence) {
+        const BinaryOperatorInfo* info = findBinaryOperator(lexer.getCurrentToken());
+        if (!info || info->level > maxLevel) {
             return lhs;
         }
 
-        const int binaryOperator = getBinaryOperatorToken(currentToken);
-        if (binaryOperator < 0) {
-            return lhs;
+        if (info->associativity == Associativity::None && info->level == chainedLevel) {
+            std::cerr << "Error: Comparison operators can't be chained (like 'a < b < c'); use parentheses or '&&'." << std::endl;
+            return nullptr;
         }
 
         lexer.getNextToken();
@@ -145,14 +149,15 @@ std::unique_ptr<ExprAST> Parser::parseBinaryOpRHS(int exprPrecedence, std::uniqu
             return nullptr;
         }
 
-        const int nextPrecedence = getTokenPrecedence(lexer.getCurrentToken());
-        if (tokenPrecedence < nextPrecedence) {
-            rhs = parseBinaryOpRHS(tokenPrecedence + 1, std::move(rhs));
-            if (!rhs) {
-                return nullptr;
-            }
+        // A left-associative right operand only takes tighter operators; a
+        // right-associative one also takes operators of the same level.
+        const int rhsMaxLevel = info->associativity == Associativity::Right ? info->level : info->level - 1;
+        rhs = parseBinaryOpRHS(rhsMaxLevel, std::move(rhs));
+        if (!rhs) {
+            return nullptr;
         }
 
-        lhs = std::make_unique<BinaryExprAST>(binaryOperator, std::move(lhs), std::move(rhs));
+        lhs = std::make_unique<BinaryExprAST>(info->op, std::move(lhs), std::move(rhs));
+        chainedLevel = info->associativity == Associativity::None ? info->level : -1;
     }
 }

@@ -395,5 +395,17 @@ class PrimitiveSuite : Application {
         bool either = zero > 0 || zero < 0;
         Defaultlogger.logln(both);
         Defaultlogger.logln(either);
+
+        // precedence and associativity
+        Defaultlogger.logln(1 + 2 * 3);         // 7
+        Defaultlogger.logln((1 + 2) * 3);       // 9
+        Defaultlogger.logln(10 - 4 - 3);        // 3: left-associative
+        Defaultlogger.logln(100 / 10 / 5);      // 2
+        Defaultlogger.logln(17 % 5 * 2);        // 4: same level, left to right
+        Defaultlogger.logln(-2 * -3 + 1);       // 7: prefix binds tightest
+        Defaultlogger.logln(1 < 2 == 3 < 4);    // true: < binds tighter than ==
+        Defaultlogger.logln(true || false && false); // true: && binds tighter than ||
+        Defaultlogger.logln(!false == true);    // true: ! applies to false only
+        Defaultlogger.logln((1 < 2) == (2 < 1)); // false
     }
 }

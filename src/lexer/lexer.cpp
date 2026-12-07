@@ -199,6 +199,10 @@ int16_t Lexer::getNextToken() {
             this->currentToken = tok_less_equal;
             return this->currentToken;
         }
+        if (nextChar == '<') {
+            this->currentToken = tok_shift_left;
+            return this->currentToken;
+        }
         ungetCurrentToken();
     }
 
@@ -206,6 +210,10 @@ int16_t Lexer::getNextToken() {
         char nextChar = this->getchar();
         if (nextChar == '=') {
             this->currentToken = tok_greater_equal;
+            return this->currentToken;
+        }
+        if (nextChar == '>') {
+            this->currentToken = tok_shift_right;
             return this->currentToken;
         }
         ungetCurrentToken();

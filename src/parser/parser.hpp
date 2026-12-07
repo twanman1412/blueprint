@@ -21,7 +21,7 @@ class Parser {
         std::unique_ptr<ExprAST> parseParenExpression();
 		std::unique_ptr<ExprAST> parseBinaryExpression();
 		std::unique_ptr<ExprAST> parseUnaryExpression();
-		std::unique_ptr<ExprAST> parseBinaryOpRHS(int exprPrecedence, std::unique_ptr<ExprAST> lhs);
+		std::unique_ptr<ExprAST> parseBinaryOpRHS(int maxLevel, std::unique_ptr<ExprAST> lhs);
 		std::unique_ptr<ExprAST> parseRangeBound();
 
 		std::unique_ptr<ExprAST> parsePrimaryExpression();
