@@ -2,6 +2,7 @@
 #include <llvm/IR/BasicBlock.h>
 #include <llvm/IR/Function.h>
 #include <llvm/IR/Instructions.h>
+#include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Verifier.h>
 #include <llvm/Support/raw_ostream.h>
 #include <cstdio>
@@ -51,6 +52,20 @@ bool isIntegerPrimitiveKind(PrimitiveTypeAST::PrimitiveKind kind) {
             return true;
         default:
             return false;
+    }
+}
+
+const char* getIntegerTypeName(PrimitiveTypeAST::PrimitiveKind kind) {
+    switch (kind) {
+        case PrimitiveTypeAST::INT8: return "i8";
+        case PrimitiveTypeAST::INT16: return "i16";
+        case PrimitiveTypeAST::INT32: return "i32";
+        case PrimitiveTypeAST::INT64: return "i64";
+        case PrimitiveTypeAST::UINT8: return "u8";
+        case PrimitiveTypeAST::UINT16: return "u16";
+        case PrimitiveTypeAST::UINT32: return "u32";
+        case PrimitiveTypeAST::UINT64: return "u64";
+        default: return "integer";
     }
 }
 
@@ -813,6 +828,123 @@ llvm::Value* CodeGenerator::visit(IdentifierExprAST& node) {
     return loadedValue;
 }
 
+// Prints `Error: <message>` to stderr and aborts, after flushing stdout so the
+// program's earlier output isn't lost. Shared by every runtime check.
+llvm::Function* CodeGenerator::getOrCreatePanicFunction() {
+    if (llvm::Function* existing = TheModule->getFunction("bp.panic")) {
+        return existing;
+    }
+
+    llvm::Type* pointerType = llvm::PointerType::getUnqual(TheContext);
+    llvm::Type* int32Type = llvm::Type::getInt32Ty(TheContext);
+    llvm::Type* voidType = llvm::Type::getVoidTy(TheContext);
+
+    llvm::Function* panic = llvm::Function::Create(llvm::FunctionType::get(voidType, {pointerType}, false),
+                                                   llvm::Function::InternalLinkage, "bp.panic", *TheModule);
+    panic->setDoesNotReturn();
+
+    llvm::IRBuilder<> builder(llvm::BasicBlock::Create(TheContext, "entry", panic));
+    llvm::FunctionCallee fflushFunction = TheModule->getOrInsertFunction(
+        "fflush", llvm::FunctionType::get(int32Type, {pointerType}, false));
+    builder.CreateCall(fflushFunction, {llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(TheContext))});
+
+    llvm::FunctionCallee dprintfFunction = TheModule->getOrInsertFunction(
+        "dprintf", llvm::FunctionType::get(int32Type, {int32Type, pointerType}, true));
+    llvm::Value* format = builder.CreateGlobalString("Error: %s\n", "panic.format");
+    builder.CreateCall(dprintfFunction, {builder.getInt32(2), format, panic->getArg(0)});
+
+    llvm::FunctionCallee abortFunction = TheModule->getOrInsertFunction("abort", llvm::FunctionType::get(voidType, false));
+    builder.CreateCall(abortFunction);
+    builder.CreateUnreachable();
+    return panic;
+}
+
+// Aborts with `message` when `failed` is true at runtime. A check that is
+// known to pass (a constant false) emits nothing.
+void CodeGenerator::emitRuntimeCheck(llvm::Value* failed, const std::string& message) {
+    if (auto* constant = llvm::dyn_cast<llvm::ConstantInt>(failed); constant && constant->isZero()) {
+        return;
+    }
+    if (!CurrentFunction) {
+        return;
+    }
+
+    llvm::BasicBlock* failBlock = llvm::BasicBlock::Create(TheContext, "check.fail", CurrentFunction);
+    llvm::BasicBlock* okBlock = llvm::BasicBlock::Create(TheContext, "check.ok", CurrentFunction);
+    Builder.CreateCondBr(failed, failBlock, okBlock);
+
+    Builder.SetInsertPoint(failBlock);
+    llvm::Value* text = Builder.CreateGlobalString(message, "check.message");
+    Builder.CreateCall(getOrCreatePanicFunction(), {text});
+    Builder.CreateUnreachable();
+
+    Builder.SetInsertPoint(okBlock);
+}
+
+// Integer `+ - * / %` on operands of one type. Overflow, division by zero and
+// `MIN / -1` abort. `/` truncates toward zero and `%` takes the sign of the
+// dividend (LLVM's sdiv/srem); `MIN % -1` is 0.
+llvm::Value* CodeGenerator::createCheckedIntegerArithmetic(int op, llvm::Value* left, llvm::Value* right, bool isUnsigned, unsigned bits) {
+    const PrimitiveTypeAST::PrimitiveKind kind = getIntegerPrimitiveKind(bits, isUnsigned);
+    const std::string typeName = getIntegerTypeName(kind);
+    llvm::Type* type = left->getType();
+    llvm::Value* result = nullptr;
+
+    switch (op) {
+        case BinaryExprAST::PLUS:
+        case BinaryExprAST::MINUS:
+        case BinaryExprAST::MULTIPLY: {
+            llvm::Intrinsic::ID intrinsic;
+            const char* operationName;
+            if (op == BinaryExprAST::PLUS) {
+                intrinsic = isUnsigned ? llvm::Intrinsic::uadd_with_overflow : llvm::Intrinsic::sadd_with_overflow;
+                operationName = "addition";
+            } else if (op == BinaryExprAST::MINUS) {
+                intrinsic = isUnsigned ? llvm::Intrinsic::usub_with_overflow : llvm::Intrinsic::ssub_with_overflow;
+                operationName = "subtraction";
+            } else {
+                intrinsic = isUnsigned ? llvm::Intrinsic::umul_with_overflow : llvm::Intrinsic::smul_with_overflow;
+                operationName = "multiplication";
+            }
+            llvm::Value* resultWithOverflow = Builder.CreateIntrinsic(intrinsic, {type}, {left, right}, nullptr, "arith");
+            result = Builder.CreateExtractValue(resultWithOverflow, 0, "arith.val");
+            llvm::Value* overflowed = Builder.CreateExtractValue(resultWithOverflow, 1, "arith.ovf");
+            emitRuntimeCheck(overflowed, "Integer overflow in " + typeName + " " + operationName);
+            break;
+        }
+
+        case BinaryExprAST::DIVIDE:
+        case BinaryExprAST::MODULO: {
+            const bool isDivide = op == BinaryExprAST::DIVIDE;
+            llvm::Value* isZero = Builder.CreateICmpEQ(right, llvm::ConstantInt::get(type, 0), "div.zero");
+            emitRuntimeCheck(isZero, isDivide ? "Division by zero" : "Modulo by zero");
+
+            if (isUnsigned) {
+                result = isDivide ? Builder.CreateUDiv(left, right, "udivtmp") : Builder.CreateURem(left, right, "uremtmp");
+                break;
+            }
+
+            llvm::Value* isMinusOne = Builder.CreateICmpEQ(right, llvm::ConstantInt::getSigned(type, -1), "div.minus.one");
+            if (isDivide) {
+                llvm::Value* isMin = Builder.CreateICmpEQ(left, llvm::ConstantInt::get(TheContext, llvm::APInt::getSignedMinValue(bits)), "div.min");
+                emitRuntimeCheck(Builder.CreateAnd(isMin, isMinusOne), "Integer overflow in " + typeName + " division (MIN / -1)");
+                result = Builder.CreateSDiv(left, right, "sdivtmp");
+            } else {
+                // x % -1 is always 0, but srem traps on MIN % -1: divide by 1 instead.
+                llvm::Value* divisor = Builder.CreateSelect(isMinusOne, llvm::ConstantInt::get(type, 1), right, "rem.divisor");
+                result = Builder.CreateSRem(left, divisor, "sremtmp");
+            }
+            break;
+        }
+
+        default:
+            return logError("Invalid integer arithmetic operator");
+    }
+
+    setValuePrimitiveKind(result, kind);
+    return result;
+}
+
 // Picks the width and signedness of integer arithmetic on `left` and `right`:
 // the wider operand (or the expected result, if wider). Mixed signed and
 // unsigned operands use a signed operation, one size above the unsigned operand
@@ -991,37 +1123,7 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
             leftValue = castValueToType(leftValue, targetType);
             rightValue = castValueToType(rightValue, targetType);
 
-            switch (node.getOp()) {
-                case BinaryExprAST::PLUS:
-                    {
-                        llvm::Value* result = Builder.CreateAdd(leftValue, rightValue, "addtmp");
-                        setValuePrimitiveKind(result, getIntegerPrimitiveKind(maxBits, useUnsignedIntegerOps));
-                        return result;
-                    }
-                case BinaryExprAST::MINUS:
-                    {
-                        llvm::Value* result = Builder.CreateSub(leftValue, rightValue, "subtmp");
-                        setValuePrimitiveKind(result, getIntegerPrimitiveKind(maxBits, useUnsignedIntegerOps));
-                        return result;
-                    }
-                case BinaryExprAST::MULTIPLY:
-                    {
-                        llvm::Value* result = Builder.CreateMul(leftValue, rightValue, "multmp");
-                        setValuePrimitiveKind(result, getIntegerPrimitiveKind(maxBits, useUnsignedIntegerOps));
-                        return result;
-                    }
-                case BinaryExprAST::DIVIDE:
-                    {
-                        llvm::Value* result = useUnsignedIntegerOps
-                            ? Builder.CreateUDiv(leftValue, rightValue, "udivtmp")
-                            : Builder.CreateSDiv(leftValue, rightValue, "sdivtmp");
-                        setValuePrimitiveKind(result, getIntegerPrimitiveKind(maxBits, useUnsignedIntegerOps));
-                        return result;
-                    }
-                default:
-                    break;
-            }
-            return logError("Invalid arithmetic operator");
+            return createCheckedIntegerArithmetic(node.getOp(), leftValue, rightValue, useUnsignedIntegerOps, maxBits);
         }
 
         case BinaryExprAST::MODULO: {
@@ -1035,11 +1137,7 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
             llvm::Type* targetType = llvm::Type::getIntNTy(TheContext, maxBits);
             leftValue = castValueToType(leftValue, targetType);
             rightValue = castValueToType(rightValue, targetType);
-            llvm::Value* result = useUnsignedIntegerOps
-                ? Builder.CreateURem(leftValue, rightValue, "uremtmp")
-                : Builder.CreateSRem(leftValue, rightValue, "sremtmp");
-            setValuePrimitiveKind(result, getIntegerPrimitiveKind(maxBits, useUnsignedIntegerOps));
-            return result;
+            return createCheckedIntegerArithmetic(node.getOp(), leftValue, rightValue, useUnsignedIntegerOps, maxBits);
         }
 
         case BinaryExprAST::LESS_THAN:
@@ -1142,9 +1240,18 @@ llvm::Value* CodeGenerator::visit(UnaryExprAST& node) {
                 return Builder.CreateFNeg(operandValue, "fnegtmp");
             }
             if (operandValue->getType()->isIntegerTy()) {
-                llvm::Value* result = Builder.CreateNeg(operandValue, "negtmp");
                 PrimitiveTypeAST::PrimitiveKind operandKind;
-                if (getValuePrimitiveKind(operandValue, operandKind)) {
+                const bool hasOperandKind = getValuePrimitiveKind(operandValue, operandKind);
+                if (hasOperandKind && isIntegerPrimitiveKind(operandKind)) {
+                    // -MIN doesn't fit, and neither does the negation of a non-zero unsigned value.
+                    const unsigned bits = operandValue->getType()->getIntegerBitWidth();
+                    llvm::Value* overflows = isUnsignedPrimitiveKind(operandKind)
+                        ? Builder.CreateICmpNE(operandValue, llvm::ConstantInt::get(operandValue->getType(), 0), "neg.ovf")
+                        : Builder.CreateICmpEQ(operandValue, llvm::ConstantInt::get(TheContext, llvm::APInt::getSignedMinValue(bits)), "neg.ovf");
+                    emitRuntimeCheck(overflows, std::string("Integer overflow in ") + getIntegerTypeName(operandKind) + " negation");
+                }
+                llvm::Value* result = Builder.CreateNeg(operandValue, "negtmp");
+                if (hasOperandKind) {
                     setValuePrimitiveKind(result, operandKind);
                 }
                 return result;

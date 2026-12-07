@@ -170,7 +170,7 @@ Options:
   --emit-exe <path>      Link object file into native executable
 ```
 
-The test programs in [`test/`](test/) track the features of each [roadmap](Roadmap.md) version.
+The test programs in [`test/`](test/) track the features of each [roadmap](Roadmap.md) version. Programs that must abort at runtime (overflow, division by zero, ...) live in [`test/aborts/`](test/aborts/); `test/run-abort-tests.sh build/BluePrint` checks each one fails with its expected message.
 
 <details>
 <summary><strong>Project structure</strong></summary>

@@ -106,6 +106,9 @@ private:
     llvm::Value* castToBoolean(llvm::Value* value);
     void adaptUntypedIntegerConstant(llvm::Value*& constant, llvm::Value* other);
     void chooseIntegerOperationType(llvm::Value* left, llvm::Value* right, unsigned& bits, bool& isUnsigned);
+    llvm::Function* getOrCreatePanicFunction();
+    void emitRuntimeCheck(llvm::Value* failed, const std::string& message);
+    llvm::Value* createCheckedIntegerArithmetic(int op, llvm::Value* left, llvm::Value* right, bool isUnsigned, unsigned bits);
     llvm::FunctionCallee getPrintfFunction();
     llvm::FunctionCallee getStrcmpFunction();
     llvm::FunctionCallee getStrlenFunction();

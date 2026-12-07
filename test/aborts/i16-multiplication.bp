@@ -1,0 +1,7 @@
+// expect: Error: Integer overflow in i16 multiplication
+class AbortTest : Application {
+    public void main() {
+        i16 x = 20000;
+        Defaultlogger.logln(x * 2);
+    }
+}

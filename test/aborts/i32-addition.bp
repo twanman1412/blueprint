@@ -1,0 +1,10 @@
+// expect: Error: Integer overflow in i32 addition
+// stdout: printed before the abort
+class AbortTest : Application {
+    public void main() {
+        i32 x = 2147483647;
+        Defaultlogger.logln("printed before the abort");
+        x = x + 1;
+        Defaultlogger.logln("never");
+    }
+}

@@ -1,0 +1,9 @@
+// expect: Error: Integer overflow in u8 addition
+class AbortTest : Application {
+    public void main() {
+        u8 total = 0;
+        for (u8 i : 0..=255) {
+            total = total + i;
+        }
+    }
+}

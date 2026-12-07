@@ -407,5 +407,34 @@ class PrimitiveSuite : Application {
         Defaultlogger.logln(true || false && false); // true: && binds tighter than ||
         Defaultlogger.logln(!false == true);    // true: ! applies to false only
         Defaultlogger.logln((1 < 2) == (2 < 1)); // false
+
+        // integer semantics: / truncates toward zero, % takes the dividend's sign
+        i32 seven = 7;
+        i32 minusSeven = -7;
+        Defaultlogger.logln(minusSeven / 2);    // -3
+        Defaultlogger.logln(seven / -2);        // -3
+        Defaultlogger.logln(minusSeven % 2);    // -1
+        Defaultlogger.logln(seven % -2);        // 1
+        i32 intMin = -2147483648;
+        Defaultlogger.logln(intMin % -1);       // 0
+        Defaultlogger.logln(intMin / 1);        // -2147483648
+
+        // results right at the limits are fine
+        i8 small = 127;
+        Defaultlogger.logln(small - 1 + 1);     // 127
+        i8 smallest = -128;
+        Defaultlogger.logln(smallest + 0);      // -128
+        u8 byte = 255;
+        Defaultlogger.logln(byte * 1);          // 255
+        u8 zeroByte = 0;
+        Defaultlogger.logln(-zeroByte);         // 0
+        i64 bigMax = 9223372036854775807;
+        Defaultlogger.logln(bigMax - 1);        // 9223372036854775806
+
+        // mixed signed and unsigned operands use a signed operation that fits both
+        i8 minusOne = -1;
+        u8 twoHundred = 200;
+        Defaultlogger.logln(minusOne + twoHundred);  // 199
+        Defaultlogger.logln(minusSeven / twoHundred); // 0
     }
 }

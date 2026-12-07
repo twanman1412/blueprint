@@ -49,6 +49,8 @@ Thumbs.db
 # Test files
 test/*
 !test/*.bp
+!test/*.sh
+!test/aborts/
 
 # Cache files
 .cache/

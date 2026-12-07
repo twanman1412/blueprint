@@ -1,0 +1,8 @@
+// expect: Error: Division by zero
+class AbortTest : Application {
+    public void main() {
+        u64 zero = 0;
+        u64 x = 10;
+        x = x / zero;
+    }
+}
