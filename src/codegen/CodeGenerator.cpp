@@ -40,6 +40,33 @@ private:
 
 }
 
+class CodeGenerator::VariableScopeGuard {
+public:
+    explicit VariableScopeGuard(CodeGenerator& generator)
+        : generator(generator),
+          namedValues(generator.NamedValues),
+          namedPrimitiveKinds(generator.NamedPrimitiveKinds),
+          namedArrayElementKinds(generator.NamedArrayElementKinds),
+          namedArrayTypes(generator.NamedArrayTypes) {}
+
+    ~VariableScopeGuard() {
+        generator.NamedValues = std::move(namedValues);
+        generator.NamedPrimitiveKinds = std::move(namedPrimitiveKinds);
+        generator.NamedArrayElementKinds = std::move(namedArrayElementKinds);
+        generator.NamedArrayTypes = std::move(namedArrayTypes);
+    }
+
+    VariableScopeGuard(const VariableScopeGuard&) = delete;
+    VariableScopeGuard& operator=(const VariableScopeGuard&) = delete;
+
+private:
+    CodeGenerator& generator;
+    std::map<std::string, llvm::AllocaInst*> namedValues;
+    std::map<std::string, PrimitiveTypeAST::PrimitiveKind> namedPrimitiveKinds;
+    std::map<std::string, PrimitiveTypeAST::PrimitiveKind> namedArrayElementKinds;
+    std::map<std::string, llvm::ArrayType*> namedArrayTypes;
+};
+
 CodeGenerator::CodeGenerator()
     : TheContext(), Builder(TheContext), TheModule(nullptr), NamedValues(), NamedPrimitiveKinds(), ValuePrimitiveKinds(), ExpectedIntegerResultBits(std::nullopt), ExpectedFractionResultKind(std::nullopt), CurrentFunction(nullptr), CurrentClassName(), CurrentClassIsApplication(false) {
     TheModule = std::make_unique<llvm::Module>("BluePrint", TheContext);
@@ -1396,19 +1423,9 @@ llvm::Value* CodeGenerator::visit(ForStmtAST& node) {
 
     // A variable declared in the initializer (or the body) is only visible
     // inside the loop.
-    const auto savedNamedValues = NamedValues;
-    const auto savedNamedPrimitiveKinds = NamedPrimitiveKinds;
-    const auto savedNamedArrayElementKinds = NamedArrayElementKinds;
-    const auto savedNamedArrayTypes = NamedArrayTypes;
-    auto restoreScope = [&]() {
-        NamedValues = savedNamedValues;
-        NamedPrimitiveKinds = savedNamedPrimitiveKinds;
-        NamedArrayElementKinds = savedNamedArrayElementKinds;
-        NamedArrayTypes = savedNamedArrayTypes;
-    };
+    VariableScopeGuard scope(*this);
 
     if (node.getInit() && !node.getInit()->codegen(*this)) {
-        restoreScope();
         return nullptr;
     }
 
@@ -1423,7 +1440,6 @@ llvm::Value* CodeGenerator::visit(ForStmtAST& node) {
     if (node.getCondition()) {
         llvm::Value* conditionValue = codegenCondition(*node.getCondition(), "For");
         if (!conditionValue) {
-            restoreScope();
             return nullptr;
         }
         Builder.CreateCondBr(conditionValue, bodyBlock, exitBlock);
@@ -1433,7 +1449,6 @@ llvm::Value* CodeGenerator::visit(ForStmtAST& node) {
 
     Builder.SetInsertPoint(bodyBlock);
     if (!codegenLoopBody(*node.getBody(), exitBlock, stepBlock)) {
-        restoreScope();
         return nullptr;
     }
     if (!isCurrentBlockTerminated()) {
@@ -1442,13 +1457,11 @@ llvm::Value* CodeGenerator::visit(ForStmtAST& node) {
 
     Builder.SetInsertPoint(stepBlock);
     if (node.getUpdate() && !node.getUpdate()->codegen(*this)) {
-        restoreScope();
         return nullptr;
     }
     Builder.CreateBr(conditionBlock);
 
     Builder.SetInsertPoint(exitBlock);
-    restoreScope();
 
     return llvm::ConstantInt::getTrue(TheContext);
 }

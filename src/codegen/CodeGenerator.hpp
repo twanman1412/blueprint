@@ -87,6 +87,10 @@ private:
         llvm::BasicBlock* continueBlock;
     };
     std::vector<JumpTargets> JumpTargetStack;
+
+    // Restores the variable maps when it goes out of scope, so variables
+    // declared in a loop header or body are only visible inside the loop.
+    class VariableScopeGuard;
     std::string CurrentClassName;
     bool CurrentClassIsApplication;
 

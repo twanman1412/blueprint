@@ -38,6 +38,8 @@ class Parser {
 		std::unique_ptr<MethodImplAST> parseMethodImplementation();
 		std::unique_ptr<StmtAST> parseStatement();
 		std::unique_ptr<StmtAST> parseAssignment();
+		std::unique_ptr<TypeAST> parseVariableType();
+		std::unique_ptr<StmtAST> parseVariableDeclarationRest(std::unique_ptr<TypeAST> type, const std::string &name);
 		std::unique_ptr<StmtAST> parseDoWhileStatement();
 		std::unique_ptr<StmtAST> parseForStatement();
 		std::unique_ptr<StmtAST> parseSwitchStatement();

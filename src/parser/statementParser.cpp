@@ -110,50 +110,19 @@ std::unique_ptr<StmtAST> Parser::parseStatement() {
     }
 
     if (TokenUtils::isPrimitiveTypeToken(currentToken)) {
-        std::unique_ptr<TypeAST> elementType = ParserUtils::getPrimitiveTypeFromToken(currentToken);
-        std::unique_ptr<TypeAST> variableType;
-
-        currentToken = lexer.getNextToken();
-
-        // Check for array type suffix: T[]
-        if (currentToken == '[') {
-            currentToken = lexer.getNextToken();
-            if (currentToken != ']') {
-                std::cerr << "Error: Expected ']' to close array type." << std::endl;
-                return nullptr;
-            }
-            variableType = std::make_unique<ArrayTypeAST>(std::move(elementType));
-            currentToken = lexer.getNextToken();
-        } else {
-            variableType = std::move(elementType);
+        auto variableType = parseVariableType();
+        if (!variableType) {
+            return nullptr;
         }
 
-        if (currentToken != tok_identifier) {
+        if (lexer.getCurrentToken() != tok_identifier) {
             std::cerr << "Error: Expected variable name identifier." << std::endl;
             return nullptr;
         }
 
         const std::string variableName = lexer.getIdentifierName();
-
-        currentToken = lexer.getNextToken();
-        if (currentToken != '=') {
-            std::cerr << "Error: Expected '=' after variable name." << std::endl;
-            return nullptr;
-        }
-
         lexer.getNextToken();
-        auto initializer = parseExpression();
-        if (!initializer) {
-            return nullptr;
-        }
-
-        if (lexer.getCurrentToken() != ';') {
-            std::cerr << "Error: Expected ';' after variable declaration." << std::endl;
-            return nullptr;
-        }
-
-        lexer.getNextToken();
-        return std::make_unique<VarDeclStmtAST>(std::move(variableType), variableName, std::move(initializer));
+        return parseVariableDeclarationRest(std::move(variableType), variableName);
     }
 
     if (currentToken == tok_identifier && lexer.getIdentifierName() == "Defaultlogger") {
@@ -211,6 +180,49 @@ std::unique_ptr<StmtAST> Parser::parseStatement() {
 
     std::cerr << "Error: Unknown statement starting token." << std::endl;
     return nullptr;
+}
+
+// Parses a variable type `T` or `T[]`, starting at the primitive type token.
+// Stops at the token after the type.
+std::unique_ptr<TypeAST> Parser::parseVariableType() {
+    std::unique_ptr<TypeAST> elementType = ParserUtils::getPrimitiveTypeFromToken(lexer.getCurrentToken());
+    if (!elementType) {
+        std::cerr << "Error: Expected a type." << std::endl;
+        return nullptr;
+    }
+
+    if (lexer.getNextToken() != '[') {
+        return elementType;
+    }
+
+    if (lexer.getNextToken() != ']') {
+        std::cerr << "Error: Expected ']' to close array type." << std::endl;
+        return nullptr;
+    }
+    lexer.getNextToken();
+    return std::make_unique<ArrayTypeAST>(std::move(elementType));
+}
+
+// Parses `= value;` after `T name`, consuming the ';'.
+std::unique_ptr<StmtAST> Parser::parseVariableDeclarationRest(std::unique_ptr<TypeAST> type, const std::string &name) {
+    if (lexer.getCurrentToken() != '=') {
+        std::cerr << "Error: Expected '=' after variable name." << std::endl;
+        return nullptr;
+    }
+
+    lexer.getNextToken();
+    auto initializer = parseExpression();
+    if (!initializer) {
+        return nullptr;
+    }
+
+    if (lexer.getCurrentToken() != ';') {
+        std::cerr << "Error: Expected ';' after variable declaration." << std::endl;
+        return nullptr;
+    }
+
+    lexer.getNextToken();
+    return std::make_unique<VarDeclStmtAST>(std::move(type), name, std::move(initializer));
 }
 
 // Parses `name = value` or `name[index] = value`, starting at the identifier.
