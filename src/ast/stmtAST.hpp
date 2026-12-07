@@ -123,3 +123,72 @@ class IndexAssignStmtAST : public StmtAST {
         std::unique_ptr<ExprAST> value;
 };
 
+
+class DoWhileStmtAST : public StmtAST {
+    public:
+        DoWhileStmtAST(std::unique_ptr<StmtAST> body, std::unique_ptr<ExprAST> condition)
+            : body(std::move(body)), condition(std::move(condition)) {}
+
+        StmtAST *getBody() const { return body.get(); }
+        ExprAST *getCondition() const { return condition.get(); }
+        llvm::Value *codegen(CodeGenerator& generator) override;
+
+    private:
+        std::unique_ptr<StmtAST> body;
+        std::unique_ptr<ExprAST> condition;
+};
+
+// C-style `for (init; condition; update) body`. Each of init, condition and
+// update may be omitted (nullptr); a missing condition means "always true".
+class ForStmtAST : public StmtAST {
+    public:
+        ForStmtAST(std::unique_ptr<StmtAST> init,
+                   std::unique_ptr<ExprAST> condition,
+                   std::unique_ptr<StmtAST> update,
+                   std::unique_ptr<StmtAST> body)
+            : init(std::move(init)), condition(std::move(condition)), update(std::move(update)), body(std::move(body)) {}
+
+        StmtAST *getInit() const { return init.get(); }
+        ExprAST *getCondition() const { return condition.get(); }
+        StmtAST *getUpdate() const { return update.get(); }
+        StmtAST *getBody() const { return body.get(); }
+        llvm::Value *codegen(CodeGenerator& generator) override;
+
+    private:
+        std::unique_ptr<StmtAST> init;
+        std::unique_ptr<ExprAST> condition;
+        std::unique_ptr<StmtAST> update;
+        std::unique_ptr<StmtAST> body;
+};
+
+// One group of `case X:` / `default:` labels followed by the statements they
+// run. Execution falls through into the next section unless it hits `break`.
+struct SwitchSectionAST {
+    std::vector<std::unique_ptr<ExprAST>> labels;
+    bool isDefault = false;
+    std::vector<std::unique_ptr<StmtAST>> statements;
+};
+
+class SwitchStmtAST : public StmtAST {
+    public:
+        SwitchStmtAST(std::unique_ptr<ExprAST> subject, std::vector<SwitchSectionAST> sections)
+            : subject(std::move(subject)), sections(std::move(sections)) {}
+
+        ExprAST *getSubject() const { return subject.get(); }
+        const std::vector<SwitchSectionAST> &getSections() const { return sections; }
+        llvm::Value *codegen(CodeGenerator& generator) override;
+
+    private:
+        std::unique_ptr<ExprAST> subject;
+        std::vector<SwitchSectionAST> sections;
+};
+
+class BreakStmtAST : public StmtAST {
+    public:
+        llvm::Value *codegen(CodeGenerator& generator) override;
+};
+
+class ContinueStmtAST : public StmtAST {
+    public:
+        llvm::Value *codegen(CodeGenerator& generator) override;
+};

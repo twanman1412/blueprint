@@ -18,7 +18,7 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 - [x] **Fractional Types:** Native support for `fr32` and `fr64` (numerator/denominator logic) and their arithmetic promotion rules.
 - [x] **Strings:** Implementation of the `str` type and string literals.
 - [x] **Arrays:** Fixed-size array syntax (`T[]`), initialization literals, and index access.
-- [ ] **Control Flow II:** `do-while`, C-style `for`, and `switch` (integer/`char`/`str` constants, C fall-through).
+- [x] **Control Flow II:** `do-while`, C-style `for`, and `switch` (integer/`char`/`str` constants, C fall-through).
 - [ ] **Range Loops:** `for (u32 i : 0..n)` and `0..=n` over integers, where the range is part of the loop syntax and compiles to a counting loop; it is not a value yet (it becomes a `Range<T>` in v1.6).
 - [ ] **Array Loops:** `for (i32 x : arr)` over arrays (and `str`, by character), built into the syntax as a counting loop over the indices (it becomes an ordinary `Iterable<T>` loop in v1.6).
 - [ ] **Precedence Table:** Parse with the precedence and associativity table in `syntax.md` (bitwise above comparisons, non-associative comparisons). Assignment is a statement, not an expression. Operators added later (`??` in v0.3, `==>` / `<==>` in v1.2) take the place the table gives them.

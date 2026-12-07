@@ -156,5 +156,102 @@ class PrimitiveSuite : Application {
         i32[] indexFromVar = {1, 2, 3};
         i32 idx = 1;
         Defaultlogger.logln(indexFromVar[idx]);
+
+        // do-while: the body runs once even though the condition is false
+        i32 doCount = 10;
+        do {
+            Defaultlogger.logln(doCount);
+            doCount = doCount + 1;
+        } while (doCount < 3);
+
+        // C-style for, with continue (skips 2) and break (stops at 4)
+        for (i32 i = 0; i < 10; i = i + 1) {
+            if (i == 2) continue;
+            if (i == 4) break;
+            Defaultlogger.logln(i);
+        }
+
+        // for with an assignment initializer, writing into an array
+        i32 total = 0;
+        i32 k = 0;
+        for (k = 0; k < 5; k = k + 1) {
+            nums[k] = k * k;
+            total = total + nums[k];
+        }
+        Defaultlogger.logln(total);
+
+        // for with every clause empty
+        i32 spins = 0;
+        for (;;) {
+            spins = spins + 1;
+            if (spins == 3) break;
+        }
+        Defaultlogger.logln(spins);
+
+        // switch on an integer, with fall-through and default
+        i32 day = 2;
+        switch (day) {
+            case 1:
+                Defaultlogger.logln("one");
+                break;
+            case 2:
+            case 3:
+                Defaultlogger.logln("two or three");
+            case 4:
+                Defaultlogger.logln("fell through to four");
+                break;
+            default:
+                Defaultlogger.logln("other");
+        }
+
+        i8 small = -1;
+        switch (small) {
+            case -1:
+                Defaultlogger.logln("minus one");
+                break;
+            default:
+                Defaultlogger.logln("not minus one");
+        }
+
+        // switch on a char, default in the middle
+        char grade = 'B';
+        switch (grade) {
+            case 'A':
+                Defaultlogger.logln("excellent");
+                break;
+            default:
+                Defaultlogger.logln("unknown grade");
+                break;
+            case 'B':
+                Defaultlogger.logln("good");
+                break;
+        }
+
+        // switch on a str, no match and no default
+        str command = "stop";
+        switch (command) {
+            case "start":
+                Defaultlogger.logln("starting");
+                break;
+            case "stop":
+                Defaultlogger.logln("stopping");
+                break;
+        }
+        switch (command) {
+            case "pause":
+                Defaultlogger.logln("pausing");
+        }
+
+        // break inside a switch leaves the switch; continue goes to the loop
+        for (i32 j = 0; j < 4; j = j + 1) {
+            switch (j) {
+                case 1:
+                    continue;
+                case 3:
+                    break;
+                default:
+                    Defaultlogger.logln(j);
+            }
+        }
     }
 }

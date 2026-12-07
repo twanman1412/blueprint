@@ -84,6 +84,31 @@ std::unique_ptr<StmtAST> Parser::parseStatement() {
         return std::make_unique<WhileStmtAST>(std::move(condition), std::move(body));
     }
 
+    if (currentToken == tok_do) {
+        return parseDoWhileStatement();
+    }
+
+    if (currentToken == tok_for) {
+        return parseForStatement();
+    }
+
+    if (currentToken == tok_switch) {
+        return parseSwitchStatement();
+    }
+
+    if (currentToken == tok_break || currentToken == tok_continue) {
+        const bool isBreak = currentToken == tok_break;
+        if (lexer.getNextToken() != ';') {
+            std::cerr << "Error: Expected ';' after " << (isBreak ? "break" : "continue") << "." << std::endl;
+            return nullptr;
+        }
+        lexer.getNextToken();
+        if (isBreak) {
+            return std::make_unique<BreakStmtAST>();
+        }
+        return std::make_unique<ContinueStmtAST>();
+    }
+
     if (TokenUtils::isPrimitiveTypeToken(currentToken)) {
         std::unique_ptr<TypeAST> elementType = ParserUtils::getPrimitiveTypeFromToken(currentToken);
         std::unique_ptr<TypeAST> variableType;
@@ -131,86 +156,290 @@ std::unique_ptr<StmtAST> Parser::parseStatement() {
         return std::make_unique<VarDeclStmtAST>(std::move(variableType), variableName, std::move(initializer));
     }
 
-    if (currentToken == tok_identifier) {
-        const std::string identifierName = lexer.getIdentifierName();
+    if (currentToken == tok_identifier && lexer.getIdentifierName() == "Defaultlogger") {
+        if (lexer.getNextToken() != '.') {
+            std::cerr << "Error: Expected '.' after Defaultlogger." << std::endl;
+            return nullptr;
+        }
+
         currentToken = lexer.getNextToken();
-
-        if (currentToken == '[') {
-            lexer.getNextToken();
-            auto indexExpr = parseExpression();
-            if (!indexExpr) return nullptr;
-            if (lexer.getCurrentToken() != ']') {
-                std::cerr << "Error: Expected ']' after array index in assignment." << std::endl;
-                return nullptr;
-            }
-            if (lexer.getNextToken() != '=') {
-                std::cerr << "Error: Expected '=' after array index in assignment." << std::endl;
-                return nullptr;
-            }
-            lexer.getNextToken();
-            auto valueExpr = parseExpression();
-            if (!valueExpr) return nullptr;
-            if (lexer.getCurrentToken() != ';') {
-                std::cerr << "Error: Expected ';' after array index assignment." << std::endl;
-                return nullptr;
-            }
-            lexer.getNextToken();
-            return std::make_unique<IndexAssignStmtAST>(identifierName, std::move(indexExpr), std::move(valueExpr));
+        if (currentToken != tok_identifier || lexer.getIdentifierName() != "logln") {
+            std::cerr << "Error: Expected Defaultlogger.logln call." << std::endl;
+            return nullptr;
         }
 
-        if (identifierName == "Defaultlogger" && currentToken == '.') {
-            currentToken = lexer.getNextToken();
-            if (currentToken != tok_identifier || lexer.getIdentifierName() != "logln") {
-                std::cerr << "Error: Expected Defaultlogger.logln call." << std::endl;
-                return nullptr;
-            }
-
-            currentToken = lexer.getNextToken();
-            if (currentToken != '(') {
-                std::cerr << "Error: Expected '(' in Defaultlogger.logln call." << std::endl;
-                return nullptr;
-            }
-
-            lexer.getNextToken();
-            auto loggedValue = parseExpression();
-            if (!loggedValue) {
-                return nullptr;
-            }
-
-            if (lexer.getCurrentToken() != ')') {
-                std::cerr << "Error: Expected ')' in Defaultlogger.logln call." << std::endl;
-                return nullptr;
-            }
-
-            if (lexer.getNextToken() != ';') {
-                std::cerr << "Error: Expected ';' after Defaultlogger.logln call." << std::endl;
-                return nullptr;
-            }
-
-            lexer.getNextToken();
-            return std::make_unique<PrintStmtAST>(std::move(loggedValue));
+        currentToken = lexer.getNextToken();
+        if (currentToken != '(') {
+            std::cerr << "Error: Expected '(' in Defaultlogger.logln call." << std::endl;
+            return nullptr;
         }
 
-        if (currentToken == '=') {
-            lexer.getNextToken();
-            auto assignedValue = parseExpression();
-            if (!assignedValue) {
-                return nullptr;
-            }
-
-            if (lexer.getCurrentToken() != ';') {
-                std::cerr << "Error: Expected ';' after assignment." << std::endl;
-                return nullptr;
-            }
-
-            lexer.getNextToken();
-            return std::make_unique<AssignmentStmtAST>(identifierName, std::move(assignedValue));
+        lexer.getNextToken();
+        auto loggedValue = parseExpression();
+        if (!loggedValue) {
+            return nullptr;
         }
 
-        std::cerr << "Error: Unsupported identifier statement." << std::endl;
-        return nullptr;
+        if (lexer.getCurrentToken() != ')') {
+            std::cerr << "Error: Expected ')' in Defaultlogger.logln call." << std::endl;
+            return nullptr;
+        }
+
+        if (lexer.getNextToken() != ';') {
+            std::cerr << "Error: Expected ';' after Defaultlogger.logln call." << std::endl;
+            return nullptr;
+        }
+
+        lexer.getNextToken();
+        return std::make_unique<PrintStmtAST>(std::move(loggedValue));
+    }
+
+    if (currentToken == tok_identifier) {
+        auto assignment = parseAssignment();
+        if (!assignment) {
+            return nullptr;
+        }
+
+        if (lexer.getCurrentToken() != ';') {
+            std::cerr << "Error: Expected ';' after assignment." << std::endl;
+            return nullptr;
+        }
+
+        lexer.getNextToken();
+        return assignment;
     }
 
     std::cerr << "Error: Unknown statement starting token." << std::endl;
     return nullptr;
+}
+
+// Parses `name = value` or `name[index] = value`, starting at the identifier.
+// Stops at the token after the value: the caller checks for `;` (or `)` in a
+// for-loop update clause).
+std::unique_ptr<StmtAST> Parser::parseAssignment() {
+    if (lexer.getCurrentToken() != tok_identifier) {
+        std::cerr << "Error: Expected variable name in assignment." << std::endl;
+        return nullptr;
+    }
+
+    const std::string identifierName = lexer.getIdentifierName();
+    int16_t currentToken = lexer.getNextToken();
+
+    std::unique_ptr<ExprAST> indexExpr;
+    if (currentToken == '[') {
+        lexer.getNextToken();
+        indexExpr = parseExpression();
+        if (!indexExpr) {
+            return nullptr;
+        }
+        if (lexer.getCurrentToken() != ']') {
+            std::cerr << "Error: Expected ']' after array index in assignment." << std::endl;
+            return nullptr;
+        }
+        currentToken = lexer.getNextToken();
+    }
+
+    if (currentToken != '=') {
+        std::cerr << "Error: Expected '=' in assignment to '" << identifierName << "'." << std::endl;
+        return nullptr;
+    }
+
+    lexer.getNextToken();
+    auto valueExpr = parseExpression();
+    if (!valueExpr) {
+        return nullptr;
+    }
+
+    if (indexExpr) {
+        return std::make_unique<IndexAssignStmtAST>(identifierName, std::move(indexExpr), std::move(valueExpr));
+    }
+    return std::make_unique<AssignmentStmtAST>(identifierName, std::move(valueExpr));
+}
+
+// do <statement> while (<condition>);
+std::unique_ptr<StmtAST> Parser::parseDoWhileStatement() {
+    lexer.getNextToken(); // consume 'do'
+    auto body = parseStatement();
+    if (!body) {
+        return nullptr;
+    }
+
+    if (lexer.getCurrentToken() != tok_while) {
+        std::cerr << "Error: Expected 'while' after do-while body." << std::endl;
+        return nullptr;
+    }
+
+    if (lexer.getNextToken() != '(') {
+        std::cerr << "Error: Expected '(' after while in do-while." << std::endl;
+        return nullptr;
+    }
+
+    lexer.getNextToken();
+    auto condition = parseExpression();
+    if (!condition) {
+        return nullptr;
+    }
+
+    if (lexer.getCurrentToken() != ')') {
+        std::cerr << "Error: Expected ')' after do-while condition." << std::endl;
+        return nullptr;
+    }
+
+    if (lexer.getNextToken() != ';') {
+        std::cerr << "Error: Expected ';' after do-while condition." << std::endl;
+        return nullptr;
+    }
+
+    lexer.getNextToken();
+    return std::make_unique<DoWhileStmtAST>(std::move(body), std::move(condition));
+}
+
+// for (<init>; <condition>; <update>) <statement>
+// init is a variable declaration or an assignment; every part may be empty.
+std::unique_ptr<StmtAST> Parser::parseForStatement() {
+    if (lexer.getNextToken() != '(') {
+        std::cerr << "Error: Expected '(' after for." << std::endl;
+        return nullptr;
+    }
+
+    int16_t currentToken = lexer.getNextToken();
+
+    std::unique_ptr<StmtAST> init;
+    if (currentToken == ';') {
+        lexer.getNextToken();
+    } else if (TokenUtils::isPrimitiveTypeToken(currentToken)) {
+        init = parseStatement(); // a variable declaration, consumes its ';'
+        if (!init) {
+            return nullptr;
+        }
+    } else if (currentToken == tok_identifier) {
+        init = parseAssignment();
+        if (!init) {
+            return nullptr;
+        }
+        if (lexer.getCurrentToken() != ';') {
+            std::cerr << "Error: Expected ';' after for-loop initializer." << std::endl;
+            return nullptr;
+        }
+        lexer.getNextToken();
+    } else {
+        std::cerr << "Error: Expected a variable declaration or assignment as for-loop initializer." << std::endl;
+        return nullptr;
+    }
+
+    std::unique_ptr<ExprAST> condition;
+    if (lexer.getCurrentToken() != ';') {
+        condition = parseExpression();
+        if (!condition) {
+            return nullptr;
+        }
+        if (lexer.getCurrentToken() != ';') {
+            std::cerr << "Error: Expected ';' after for-loop condition." << std::endl;
+            return nullptr;
+        }
+    }
+    lexer.getNextToken();
+
+    std::unique_ptr<StmtAST> update;
+    if (lexer.getCurrentToken() != ')') {
+        update = parseAssignment();
+        if (!update) {
+            return nullptr;
+        }
+        if (lexer.getCurrentToken() != ')') {
+            std::cerr << "Error: Expected ')' after for-loop update." << std::endl;
+            return nullptr;
+        }
+    }
+    lexer.getNextToken();
+
+    auto body = parseStatement();
+    if (!body) {
+        return nullptr;
+    }
+
+    return std::make_unique<ForStmtAST>(std::move(init), std::move(condition), std::move(update), std::move(body));
+}
+
+// switch (<subject>) { case <constant>: ... default: ... }
+// Consecutive labels share one section; statements run until `break` or the
+// end of the switch, falling through into later sections like C.
+std::unique_ptr<StmtAST> Parser::parseSwitchStatement() {
+    if (lexer.getNextToken() != '(') {
+        std::cerr << "Error: Expected '(' after switch." << std::endl;
+        return nullptr;
+    }
+
+    lexer.getNextToken();
+    auto subject = parseExpression();
+    if (!subject) {
+        return nullptr;
+    }
+
+    if (lexer.getCurrentToken() != ')') {
+        std::cerr << "Error: Expected ')' after switch value." << std::endl;
+        return nullptr;
+    }
+
+    if (lexer.getNextToken() != '{') {
+        std::cerr << "Error: Expected '{' to open switch body." << std::endl;
+        return nullptr;
+    }
+
+    std::vector<SwitchSectionAST> sections;
+    bool hasDefault = false;
+    int16_t currentToken = lexer.getNextToken();
+
+    while (currentToken != '}') {
+        if (currentToken == tok_case || currentToken == tok_default) {
+            // A label after statements starts a new section.
+            if (sections.empty() || !sections.back().statements.empty()) {
+                sections.emplace_back();
+            }
+
+            if (currentToken == tok_case) {
+                lexer.getNextToken();
+                auto label = parseExpression();
+                if (!label) {
+                    return nullptr;
+                }
+                sections.back().labels.push_back(std::move(label));
+            } else {
+                if (hasDefault) {
+                    std::cerr << "Error: A switch can have only one 'default' label." << std::endl;
+                    return nullptr;
+                }
+                hasDefault = true;
+                sections.back().isDefault = true;
+                lexer.getNextToken();
+            }
+
+            if (lexer.getCurrentToken() != ':') {
+                std::cerr << "Error: Expected ':' after switch label." << std::endl;
+                return nullptr;
+            }
+            currentToken = lexer.getNextToken();
+            continue;
+        }
+
+        if (currentToken == tok_eof) {
+            std::cerr << "Error: Unterminated switch body." << std::endl;
+            return nullptr;
+        }
+
+        if (sections.empty()) {
+            std::cerr << "Error: Statement in switch body before the first 'case' or 'default' label." << std::endl;
+            return nullptr;
+        }
+
+        auto statement = parseStatement();
+        if (!statement) {
+            return nullptr;
+        }
+        sections.back().statements.push_back(std::move(statement));
+        currentToken = lexer.getCurrentToken();
+    }
+
+    lexer.getNextToken(); // consume '}'
+    return std::make_unique<SwitchStmtAST>(std::move(subject), std::move(sections));
 }

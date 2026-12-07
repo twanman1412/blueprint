@@ -9,6 +9,7 @@
 #include <map>
 #include <string>
 #include <optional>
+#include <vector>
 
 #include "../ast/exprAST.hpp"
 #include "../ast/stmtAST.hpp"
@@ -37,6 +38,11 @@ public:
     llvm::Value* visit(WhileStmtAST& node);
     llvm::Value* visit(BlockStmtAST& node);
     llvm::Value* visit(PrintStmtAST& node);
+    llvm::Value* visit(DoWhileStmtAST& node);
+    llvm::Value* visit(ForStmtAST& node);
+    llvm::Value* visit(SwitchStmtAST& node);
+    llvm::Value* visit(BreakStmtAST& node);
+    llvm::Value* visit(ContinueStmtAST& node);
 
     // Visitor methods for class/program AST nodes
 
@@ -72,6 +78,15 @@ private:
     std::optional<unsigned> ExpectedIntegerResultBits;
     std::optional<PrimitiveTypeAST::PrimitiveKind> ExpectedFractionResultKind;
     llvm::Function* CurrentFunction;
+
+    // Innermost-last stack of the blocks `break` and `continue` jump to.
+    // A switch pushes a target without a continue block, so `continue` inside
+    // a switch goes to the enclosing loop.
+    struct JumpTargets {
+        llvm::BasicBlock* breakBlock;
+        llvm::BasicBlock* continueBlock;
+    };
+    std::vector<JumpTargets> JumpTargetStack;
     std::string CurrentClassName;
     bool CurrentClassIsApplication;
 
@@ -83,6 +98,9 @@ private:
     llvm::Value* castValueToType(llvm::Value* value, llvm::Type* targetType);
     llvm::Value* castToBoolean(llvm::Value* value);
     llvm::FunctionCallee getPrintfFunction();
+    llvm::FunctionCallee getStrcmpFunction();
+    bool codegenLoopBody(StmtAST& body, llvm::BasicBlock* breakBlock, llvm::BasicBlock* continueBlock);
+    llvm::Value* codegenCondition(ExprAST& condition, const char* context);
     const PrimitiveTypeAST* getPrimitiveType(const TypeAST* typeAST) const;
     bool isUnsignedPrimitiveKind(PrimitiveTypeAST::PrimitiveKind kind) const;
     void setNamedPrimitiveKind(const std::string& name, PrimitiveTypeAST::PrimitiveKind kind);

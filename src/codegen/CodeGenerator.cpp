@@ -6,6 +6,9 @@
 #include <llvm/Support/raw_ostream.h>
 #include <cstdio>
 #include <algorithm>
+#include <set>
+#include <string>
+#include <utility>
 
 #include "CodeGenerator.hpp"
 #include "../ast/exprAST.hpp"
@@ -20,6 +23,20 @@ std::optional<int64_t> getStaticIntegerIndex(const ExprAST* expr) {
     }
     return std::nullopt;
 }
+
+// Pushes a value on a stack for the lifetime of the guard, so every early
+// return pops it again.
+template <typename T>
+class ScopedPush {
+public:
+    ScopedPush(std::vector<T>& stack, T value) : stack(stack) { stack.push_back(std::move(value)); }
+    ~ScopedPush() { stack.pop_back(); }
+    ScopedPush(const ScopedPush&) = delete;
+    ScopedPush& operator=(const ScopedPush&) = delete;
+
+private:
+    std::vector<T>& stack;
+};
 
 }
 
@@ -679,6 +696,16 @@ llvm::Value* CodeGenerator::castToBoolean(llvm::Value* value) {
     return nullptr;
 }
 
+llvm::FunctionCallee CodeGenerator::getStrcmpFunction() {
+    llvm::Type* int8PointerType = llvm::PointerType::getUnqual(TheContext);
+    llvm::FunctionType* strcmpType = llvm::FunctionType::get(
+        llvm::Type::getInt32Ty(TheContext),
+        {int8PointerType, int8PointerType},
+        false
+    );
+    return TheModule->getOrInsertFunction("strcmp", strcmpType);
+}
+
 llvm::FunctionCallee CodeGenerator::getPrintfFunction() {
     llvm::Type* int8PointerType = llvm::PointerType::getUnqual(TheContext);
     llvm::FunctionType* printfType = llvm::FunctionType::get(
@@ -1281,32 +1308,45 @@ llvm::Value* CodeGenerator::visit(IfStmtAST& node) {
     return llvm::ConstantInt::getTrue(TheContext);
 }
 
+llvm::Value* CodeGenerator::codegenCondition(ExprAST& condition, const char* context) {
+    llvm::Value* conditionValue = condition.codegen(*this);
+    if (!conditionValue) {
+        return nullptr;
+    }
+
+    conditionValue = castToBoolean(conditionValue);
+    if (!conditionValue) {
+        const std::string message = std::string(context) + " condition is not boolean-compatible";
+        return logError(message.c_str());
+    }
+    return conditionValue;
+}
+
+bool CodeGenerator::codegenLoopBody(StmtAST& body, llvm::BasicBlock* breakBlock, llvm::BasicBlock* continueBlock) {
+    ScopedPush<JumpTargets> targets(JumpTargetStack, JumpTargets{breakBlock, continueBlock});
+    return body.codegen(*this) || isCurrentBlockTerminated();
+}
+
 llvm::Value* CodeGenerator::visit(WhileStmtAST& node) {
     if (!CurrentFunction) {
         return logError("While statement outside of function");
     }
 
-    llvm::Function* function = Builder.GetInsertBlock()->getParent();
-
-    llvm::BasicBlock* conditionBlock = llvm::BasicBlock::Create(TheContext, "while.cond", function);
-    llvm::BasicBlock* bodyBlock = llvm::BasicBlock::Create(TheContext, "while.body", function);
-    llvm::BasicBlock* exitBlock = llvm::BasicBlock::Create(TheContext, "while.end", function);
+    llvm::BasicBlock* conditionBlock = llvm::BasicBlock::Create(TheContext, "while.cond", CurrentFunction);
+    llvm::BasicBlock* bodyBlock = llvm::BasicBlock::Create(TheContext, "while.body", CurrentFunction);
+    llvm::BasicBlock* exitBlock = llvm::BasicBlock::Create(TheContext, "while.end", CurrentFunction);
 
     Builder.CreateBr(conditionBlock);
 
     Builder.SetInsertPoint(conditionBlock);
-    llvm::Value* conditionValue = node.getCondition()->codegen(*this);
+    llvm::Value* conditionValue = codegenCondition(*node.getCondition(), "While");
     if (!conditionValue) {
         return nullptr;
-    }
-    conditionValue = castToBoolean(conditionValue);
-    if (!conditionValue) {
-        return logError("While condition is not boolean-compatible");
     }
     Builder.CreateCondBr(conditionValue, bodyBlock, exitBlock);
 
     Builder.SetInsertPoint(bodyBlock);
-    if (!node.getBody()->codegen(*this) && !isCurrentBlockTerminated()) {
+    if (!codegenLoopBody(*node.getBody(), exitBlock, conditionBlock)) {
         return nullptr;
     }
     if (!isCurrentBlockTerminated()) {
@@ -1316,6 +1356,232 @@ llvm::Value* CodeGenerator::visit(WhileStmtAST& node) {
     Builder.SetInsertPoint(exitBlock);
 
     return llvm::ConstantInt::getTrue(TheContext);
+}
+
+llvm::Value* CodeGenerator::visit(DoWhileStmtAST& node) {
+    if (!CurrentFunction) {
+        return logError("Do-while statement outside of function");
+    }
+
+    llvm::BasicBlock* bodyBlock = llvm::BasicBlock::Create(TheContext, "do.body", CurrentFunction);
+    llvm::BasicBlock* conditionBlock = llvm::BasicBlock::Create(TheContext, "do.cond", CurrentFunction);
+    llvm::BasicBlock* exitBlock = llvm::BasicBlock::Create(TheContext, "do.end", CurrentFunction);
+
+    Builder.CreateBr(bodyBlock);
+
+    Builder.SetInsertPoint(bodyBlock);
+    if (!codegenLoopBody(*node.getBody(), exitBlock, conditionBlock)) {
+        return nullptr;
+    }
+    if (!isCurrentBlockTerminated()) {
+        Builder.CreateBr(conditionBlock);
+    }
+
+    Builder.SetInsertPoint(conditionBlock);
+    llvm::Value* conditionValue = codegenCondition(*node.getCondition(), "Do-while");
+    if (!conditionValue) {
+        return nullptr;
+    }
+    Builder.CreateCondBr(conditionValue, bodyBlock, exitBlock);
+
+    Builder.SetInsertPoint(exitBlock);
+
+    return llvm::ConstantInt::getTrue(TheContext);
+}
+
+llvm::Value* CodeGenerator::visit(ForStmtAST& node) {
+    if (!CurrentFunction) {
+        return logError("For statement outside of function");
+    }
+
+    // A variable declared in the initializer (or the body) is only visible
+    // inside the loop.
+    const auto savedNamedValues = NamedValues;
+    const auto savedNamedPrimitiveKinds = NamedPrimitiveKinds;
+    const auto savedNamedArrayElementKinds = NamedArrayElementKinds;
+    const auto savedNamedArrayTypes = NamedArrayTypes;
+    auto restoreScope = [&]() {
+        NamedValues = savedNamedValues;
+        NamedPrimitiveKinds = savedNamedPrimitiveKinds;
+        NamedArrayElementKinds = savedNamedArrayElementKinds;
+        NamedArrayTypes = savedNamedArrayTypes;
+    };
+
+    if (node.getInit() && !node.getInit()->codegen(*this)) {
+        restoreScope();
+        return nullptr;
+    }
+
+    llvm::BasicBlock* conditionBlock = llvm::BasicBlock::Create(TheContext, "for.cond", CurrentFunction);
+    llvm::BasicBlock* bodyBlock = llvm::BasicBlock::Create(TheContext, "for.body", CurrentFunction);
+    llvm::BasicBlock* stepBlock = llvm::BasicBlock::Create(TheContext, "for.step", CurrentFunction);
+    llvm::BasicBlock* exitBlock = llvm::BasicBlock::Create(TheContext, "for.end", CurrentFunction);
+
+    Builder.CreateBr(conditionBlock);
+
+    Builder.SetInsertPoint(conditionBlock);
+    if (node.getCondition()) {
+        llvm::Value* conditionValue = codegenCondition(*node.getCondition(), "For");
+        if (!conditionValue) {
+            restoreScope();
+            return nullptr;
+        }
+        Builder.CreateCondBr(conditionValue, bodyBlock, exitBlock);
+    } else {
+        Builder.CreateBr(bodyBlock);
+    }
+
+    Builder.SetInsertPoint(bodyBlock);
+    if (!codegenLoopBody(*node.getBody(), exitBlock, stepBlock)) {
+        restoreScope();
+        return nullptr;
+    }
+    if (!isCurrentBlockTerminated()) {
+        Builder.CreateBr(stepBlock);
+    }
+
+    Builder.SetInsertPoint(stepBlock);
+    if (node.getUpdate() && !node.getUpdate()->codegen(*this)) {
+        restoreScope();
+        return nullptr;
+    }
+    Builder.CreateBr(conditionBlock);
+
+    Builder.SetInsertPoint(exitBlock);
+    restoreScope();
+
+    return llvm::ConstantInt::getTrue(TheContext);
+}
+
+llvm::Value* CodeGenerator::visit(SwitchStmtAST& node) {
+    if (!CurrentFunction) {
+        return logError("Switch statement outside of function");
+    }
+
+    llvm::Value* subject = node.getSubject()->codegen(*this);
+    if (!subject) {
+        return nullptr;
+    }
+
+    PrimitiveTypeAST::PrimitiveKind subjectKind;
+    const bool isStrSwitch = getValuePrimitiveKind(subject, subjectKind) && subjectKind == PrimitiveTypeAST::STR;
+    llvm::Type* subjectType = subject->getType();
+    const bool isIntegerSwitch = !isStrSwitch && subjectType->isIntegerTy() && !subjectType->isIntegerTy(1);
+    if (!isStrSwitch && !isIntegerSwitch) {
+        return logError("Switch value must be an integer, char or str");
+    }
+
+    const auto& sections = node.getSections();
+    std::vector<llvm::BasicBlock*> sectionBlocks;
+    llvm::BasicBlock* defaultBlock = nullptr;
+    for (const auto& section : sections) {
+        sectionBlocks.push_back(llvm::BasicBlock::Create(TheContext, section.isDefault ? "switch.default" : "switch.case", CurrentFunction));
+        if (section.isDefault) {
+            defaultBlock = sectionBlocks.back();
+        }
+    }
+    llvm::BasicBlock* endBlock = llvm::BasicBlock::Create(TheContext, "switch.end", CurrentFunction);
+    if (!defaultBlock) {
+        defaultBlock = endBlock;
+    }
+
+    // Dispatch to the section of the matching label.
+    if (isIntegerSwitch) {
+        std::vector<std::pair<llvm::ConstantInt*, llvm::BasicBlock*>> cases;
+        std::set<uint64_t> seenLabels;
+        for (size_t i = 0; i < sections.size(); i++) {
+            for (const auto& label : sections[i].labels) {
+                llvm::Value* labelValue = label->codegen(*this);
+                if (!labelValue) {
+                    return nullptr;
+                }
+                if (!labelValue->getType()->isIntegerTy() || labelValue->getType()->isIntegerTy(1)) {
+                    return logError("Case label of an integer or char switch must be an integer or char constant");
+                }
+                auto* constant = llvm::dyn_cast_or_null<llvm::ConstantInt>(castValueToType(labelValue, subjectType));
+                if (!constant) {
+                    return logError("Case label must be a constant");
+                }
+                if (!seenLabels.insert(constant->getZExtValue()).second) {
+                    return logError("Duplicate case label in switch");
+                }
+                cases.emplace_back(constant, sectionBlocks[i]);
+            }
+        }
+
+        llvm::SwitchInst* switchInst = Builder.CreateSwitch(subject, defaultBlock, cases.size());
+        for (const auto& [constant, block] : cases) {
+            switchInst->addCase(constant, block);
+        }
+    } else {
+        std::set<std::string> seenLabels;
+        for (const auto& section : sections) {
+            for (const auto& label : section.labels) {
+                const auto* strLabel = dynamic_cast<const StrExprAST*>(label.get());
+                if (!strLabel) {
+                    return logError("Case label of a str switch must be a string literal");
+                }
+                if (!seenLabels.insert(strLabel->getValue()).second) {
+                    return logError("Duplicate case label in switch");
+                }
+            }
+        }
+
+        // Compare against each label in order; the first match wins.
+        llvm::FunctionCallee strcmpFunction = getStrcmpFunction();
+        llvm::Value* zero = llvm::ConstantInt::get(llvm::Type::getInt32Ty(TheContext), 0);
+        for (size_t i = 0; i < sections.size(); i++) {
+            for (const auto& label : sections[i].labels) {
+                llvm::Value* labelValue = label->codegen(*this);
+                if (!labelValue) {
+                    return nullptr;
+                }
+                llvm::Value* comparison = Builder.CreateCall(strcmpFunction, {subject, labelValue}, "switch.strcmp");
+                llvm::Value* matches = Builder.CreateICmpEQ(comparison, zero, "switch.streq");
+                llvm::BasicBlock* nextTest = llvm::BasicBlock::Create(TheContext, "switch.next", CurrentFunction);
+                Builder.CreateCondBr(matches, sectionBlocks[i], nextTest);
+                Builder.SetInsertPoint(nextTest);
+            }
+        }
+        Builder.CreateBr(defaultBlock);
+    }
+
+    // Emit the sections in source order; one without `break` falls through.
+    ScopedPush<JumpTargets> targets(JumpTargetStack, JumpTargets{endBlock, nullptr});
+    for (size_t i = 0; i < sections.size(); i++) {
+        Builder.SetInsertPoint(sectionBlocks[i]);
+        for (const auto& statement : sections[i].statements) {
+            if (!statement->codegen(*this) && !isCurrentBlockTerminated()) {
+                return nullptr;
+            }
+            if (isCurrentBlockTerminated()) {
+                break;
+            }
+        }
+        if (!isCurrentBlockTerminated()) {
+            Builder.CreateBr(i + 1 < sections.size() ? sectionBlocks[i + 1] : endBlock);
+        }
+    }
+
+    Builder.SetInsertPoint(endBlock);
+
+    return llvm::ConstantInt::getTrue(TheContext);
+}
+
+llvm::Value* CodeGenerator::visit(BreakStmtAST&) {
+    if (JumpTargetStack.empty()) {
+        return logError("'break' outside of a loop or switch");
+    }
+    return Builder.CreateBr(JumpTargetStack.back().breakBlock);
+}
+
+llvm::Value* CodeGenerator::visit(ContinueStmtAST&) {
+    for (auto it = JumpTargetStack.rbegin(); it != JumpTargetStack.rend(); ++it) {
+        if (it->continueBlock) {
+            return Builder.CreateBr(it->continueBlock);
+        }
+    }
+    return logError("'continue' outside of a loop");
 }
 
 llvm::Value* CodeGenerator::visit(MethodImplAST& node) {

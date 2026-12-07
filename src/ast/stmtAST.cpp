@@ -30,3 +30,23 @@ llvm::Value *PrintStmtAST::codegen(CodeGenerator& generator) {
 llvm::Value *IndexAssignStmtAST::codegen(CodeGenerator& generator) {
     return generator.visit(*this);
 }
+
+llvm::Value *DoWhileStmtAST::codegen(CodeGenerator& generator) {
+    return generator.visit(*this);
+}
+
+llvm::Value *ForStmtAST::codegen(CodeGenerator& generator) {
+    return generator.visit(*this);
+}
+
+llvm::Value *SwitchStmtAST::codegen(CodeGenerator& generator) {
+    return generator.visit(*this);
+}
+
+llvm::Value *BreakStmtAST::codegen(CodeGenerator& generator) {
+    return generator.visit(*this);
+}
+
+llvm::Value *ContinueStmtAST::codegen(CodeGenerator& generator) {
+    return generator.visit(*this);
+}

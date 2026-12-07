@@ -44,6 +44,13 @@ enum Token : int16_t {
     tok_if = -200, 
     tok_else = -201, 
     tok_while = -202, 
+    tok_do = -203,
+    tok_for = -204,
+    tok_switch = -205,
+    tok_case = -206,
+    tok_default = -207,
+    tok_break = -208,
+    tok_continue = -209,
 
 	// Access modifiers
 	tok_public = -250,
@@ -100,8 +107,8 @@ namespace TokenUtils {
 		return false;
 	}
 
-	inline std::array<Token, 3> getControlFlowTokens() {
-		return {tok_if, tok_else, tok_while};
+	inline std::array<Token, 10> getControlFlowTokens() {
+		return {tok_if, tok_else, tok_while, tok_do, tok_for, tok_switch, tok_case, tok_default, tok_break, tok_continue};
 	}
 
 	inline static bool isControlFlowToken(int16_t token) {

@@ -37,6 +37,10 @@ class Parser {
 		std::unique_ptr<ClassAST> parseClassDefinition();
 		std::unique_ptr<MethodImplAST> parseMethodImplementation();
 		std::unique_ptr<StmtAST> parseStatement();
+		std::unique_ptr<StmtAST> parseAssignment();
+		std::unique_ptr<StmtAST> parseDoWhileStatement();
+		std::unique_ptr<StmtAST> parseForStatement();
+		std::unique_ptr<StmtAST> parseSwitchStatement();
 
 		void logln(const std::string &message) {
 			if (verbose) {
