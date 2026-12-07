@@ -44,13 +44,14 @@ class BoolExprAST : public ExprAST {
         bool value;
 };
 
+// A char literal: one Unicode scalar value.
 class CharExprAST : public ExprAST {
     public:
-        CharExprAST(char value) : value(value) {}
-        char getValue() const { return value; }
+        CharExprAST(uint32_t value) : value(value) {}
+        uint32_t getValue() const { return value; }
         llvm::Value *codegen(CodeGenerator& generator) override;
     private:
-        char value;
+        uint32_t value;
 };
 
 class StrExprAST : public ExprAST {
@@ -82,6 +83,16 @@ class ArrayNewExprAST : public ExprAST {
     private:
         std::unique_ptr<TypeAST> elementType;
         std::unique_ptr<ExprAST> size;
+};
+
+// `e.length`: the number of elements of an array, or of characters of a str.
+class LengthExprAST : public ExprAST {
+    public:
+        LengthExprAST(std::unique_ptr<ExprAST> operand) : operand(std::move(operand)) {}
+        ExprAST* getOperand() const { return operand.get(); }
+        llvm::Value *codegen(CodeGenerator& generator) override;
+    private:
+        std::unique_ptr<ExprAST> operand;
 };
 
 class IndexExprAST : public ExprAST {

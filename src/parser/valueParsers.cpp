@@ -68,7 +68,7 @@ std::unique_ptr<BoolExprAST> Parser::parseBoolValue() {
 }
 
 std::unique_ptr<CharExprAST> Parser::parseCharValue() {
-    char value = lexer.getCharValue();
+    uint32_t value = lexer.getCharValue();
     lexer.getNextToken();
     return std::make_unique<CharExprAST>(value);
 }

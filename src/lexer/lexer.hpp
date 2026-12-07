@@ -21,7 +21,7 @@ class Lexer {
         uint64_t getIntegerValue();
         const std::string& getFloatText();
         bool getBoolValue();
-        char getCharValue();
+        uint32_t getCharValue();
         std::string getStringValue();
 
         // Identifier retrieval
@@ -40,7 +40,7 @@ class Lexer {
         uint64_t integerValue;
         std::string floatText; // the digits of a decimal literal, read exactly later
         bool boolValue;
-        char charValue;
+        uint32_t charValue; // a Unicode scalar value
         std::string stringValue;
 
         // Identifier storage
@@ -52,5 +52,6 @@ class Lexer {
         // Helper methods
         Token getKeywordToken(const std::string& identifier);
         Token lexNumber(int firstChar);
+        bool readCharacter(char quote, uint32_t& out);
         Token finishIntegerLiteral(const std::string& digits, int base);
 };

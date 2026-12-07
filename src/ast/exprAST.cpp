@@ -56,6 +56,11 @@ llvm::Value *ArrayNewExprAST::codegen(CodeGenerator& generator) {
     return generator.visit(*this);
 }
 
+// LengthExprAST codegen - delegates to visitor
+llvm::Value *LengthExprAST::codegen(CodeGenerator& generator) {
+    return generator.visit(*this);
+}
+
 // IndexExprAST codegen - delegates to visitor
 llvm::Value *IndexExprAST::codegen(CodeGenerator& generator) {
     return generator.visit(*this);

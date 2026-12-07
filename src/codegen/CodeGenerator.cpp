@@ -13,6 +13,7 @@
 
 #include "CodeGenerator.hpp"
 #include "ConstantExpression.hpp"
+#include "../lexer/utf8.hpp"
 #include "../ast/exprAST.hpp"
 #include "../ast/stmtAST.hpp"
 #include "../ast/commonAST.hpp"
@@ -657,7 +658,7 @@ llvm::Type* CodeGenerator::getLLVMType(const TypeAST* typeAST) {
         case PrimitiveTypeAST::BOOL:
             return llvm::Type::getInt1Ty(TheContext);
         case PrimitiveTypeAST::CHAR:
-            return llvm::Type::getInt8Ty(TheContext);
+            return llvm::Type::getInt32Ty(TheContext);
         case PrimitiveTypeAST::STR:
             return llvm::PointerType::getUnqual(TheContext);
         case PrimitiveTypeAST::VOID:
@@ -810,15 +811,6 @@ llvm::FunctionCallee CodeGenerator::getStrcmpFunction() {
     return TheModule->getOrInsertFunction("strcmp", strcmpType);
 }
 
-llvm::FunctionCallee CodeGenerator::getStrlenFunction() {
-    llvm::FunctionType* strlenType = llvm::FunctionType::get(
-        llvm::Type::getInt64Ty(TheContext),
-        {llvm::PointerType::getUnqual(TheContext)},
-        false
-    );
-    return TheModule->getOrInsertFunction("strlen", strlenType);
-}
-
 llvm::FunctionCallee CodeGenerator::getPrintfFunction() {
     llvm::Type* int8PointerType = llvm::PointerType::getUnqual(TheContext);
     llvm::FunctionType* printfType = llvm::FunctionType::get(
@@ -827,6 +819,328 @@ llvm::FunctionCallee CodeGenerator::getPrintfFunction() {
         true
     );
     return TheModule->getOrInsertFunction("printf", printfType);
+}
+
+// A `str` points to a header followed by its UTF-8 bytes and a NUL:
+// { i64 byteLength, i64 length (in characters), i8 isAscii, bytes }. The bytes
+// start at offset 17 in every str, literal or built at runtime. A str is
+// immutable, so values are shared freely; runtime strings are never freed
+// until reference counting arrives (v0.3).
+llvm::StructType* CodeGenerator::getStrHeaderType() {
+    if (llvm::StructType* existing = llvm::StructType::getTypeByName(TheContext, "bp.str")) {
+        return existing;
+    }
+    llvm::Type* int64Type = llvm::Type::getInt64Ty(TheContext);
+    llvm::Type* int8Type = llvm::Type::getInt8Ty(TheContext);
+    return llvm::StructType::create(TheContext, {int64Type, int64Type, int8Type, llvm::ArrayType::get(int8Type, 0)}, "bp.str");
+}
+
+llvm::Value* CodeGenerator::strByteLength(llvm::IRBuilder<>& builder, llvm::Value* str) {
+    return builder.CreateLoad(builder.getInt64Ty(), builder.CreateStructGEP(getStrHeaderType(), str, 0), "str.bytelen");
+}
+
+llvm::Value* CodeGenerator::strLength(llvm::IRBuilder<>& builder, llvm::Value* str) {
+    return builder.CreateLoad(builder.getInt64Ty(), builder.CreateStructGEP(getStrHeaderType(), str, 1), "str.len");
+}
+
+llvm::Value* CodeGenerator::strIsAscii(llvm::IRBuilder<>& builder, llvm::Value* str) {
+    llvm::Value* flag = builder.CreateLoad(builder.getInt8Ty(), builder.CreateStructGEP(getStrHeaderType(), str, 2), "str.ascii");
+    return builder.CreateICmpNE(flag, builder.getInt8(0), "str.is.ascii");
+}
+
+llvm::Value* CodeGenerator::strBytes(llvm::IRBuilder<>& builder, llvm::Value* str) {
+    return builder.CreateStructGEP(getStrHeaderType(), str, 3, "str.bytes");
+}
+
+// A str literal: a constant with its header filled in at compile time.
+llvm::Value* CodeGenerator::createStrLiteral(const std::string& text) {
+    llvm::Type* int64Type = llvm::Type::getInt64Ty(TheContext);
+    llvm::Type* int8Type = llvm::Type::getInt8Ty(TheContext);
+    llvm::Constant* bytes = llvm::ConstantDataArray::getString(TheContext, text, true);
+    llvm::StructType* type = llvm::StructType::get(TheContext, {int64Type, int64Type, int8Type, bytes->getType()});
+    llvm::Constant* initializer = llvm::ConstantStruct::get(type, {
+        llvm::ConstantInt::get(int64Type, text.size()),
+        llvm::ConstantInt::get(int64Type, utf8::countCodePoints(text)),
+        llvm::ConstantInt::get(int8Type, utf8::isAscii(text) ? 1 : 0),
+        bytes,
+    });
+    auto* global = new llvm::GlobalVariable(*TheModule, type, true, llvm::GlobalValue::PrivateLinkage, initializer, "str.literal");
+    global->setUnnamedAddr(llvm::GlobalValue::UnnamedAddr::Global);
+    global->setAlignment(llvm::Align(8));
+    setValuePrimitiveKind(global, PrimitiveTypeAST::STR);
+    return global;
+}
+
+// Creates the internal function `name` on first use, with `build` filling
+// in its body through its own builder.
+llvm::Function* CodeGenerator::getOrCreateRuntimeFunction(const std::string& name, llvm::FunctionType* type,
+                                                          const std::function<void(llvm::Function*, llvm::IRBuilder<>&)>& build) {
+    if (llvm::Function* existing = TheModule->getFunction(name)) {
+        return existing;
+    }
+    llvm::Function* function = llvm::Function::Create(type, llvm::Function::InternalLinkage, name, *TheModule);
+    llvm::IRBuilder<> builder(llvm::BasicBlock::Create(TheContext, "entry", function));
+    build(function, builder);
+    return function;
+}
+
+// The length of the UTF-8 sequence that starts with the byte `lead`.
+llvm::Value* CodeGenerator::emitUtf8SequenceLength(llvm::IRBuilder<>& builder, llvm::Value* lead) {
+    llvm::Value* length = builder.CreateSelect(builder.CreateICmpULT(lead, builder.getInt8(0xF0)), builder.getInt64(3), builder.getInt64(4));
+    length = builder.CreateSelect(builder.CreateICmpULT(lead, builder.getInt8(0xE0)), builder.getInt64(2), length);
+    return builder.CreateSelect(builder.CreateICmpULT(lead, builder.getInt8(0x80)), builder.getInt64(1), length, "utf8.len");
+}
+
+// i32 bp.utf8.decode(ptr p): the character whose UTF-8 encoding starts at p.
+llvm::Function* CodeGenerator::getUtf8DecodeFunction() {
+    llvm::Type* pointerType = llvm::PointerType::getUnqual(TheContext);
+    auto* type = llvm::FunctionType::get(llvm::Type::getInt32Ty(TheContext), {pointerType}, false);
+    return getOrCreateRuntimeFunction("bp.utf8.decode", type, [&](llvm::Function* function, llvm::IRBuilder<>& b) {
+        llvm::Value* bytes = function->getArg(0);
+        auto byteAt = [&](unsigned i) {
+            llvm::Value* byte = b.CreateLoad(b.getInt8Ty(), b.CreateConstGEP1_64(b.getInt8Ty(), bytes, i));
+            return b.CreateZExt(byte, b.getInt32Ty());
+        };
+        auto continuation = [&](unsigned i, unsigned shift) {
+            return b.CreateShl(b.CreateAnd(byteAt(i), 0x3F), shift);
+        };
+        llvm::BasicBlock* one = llvm::BasicBlock::Create(TheContext, "one", function);
+        llvm::BasicBlock* multi = llvm::BasicBlock::Create(TheContext, "multi", function);
+        llvm::BasicBlock* two = llvm::BasicBlock::Create(TheContext, "two", function);
+        llvm::BasicBlock* longer = llvm::BasicBlock::Create(TheContext, "longer", function);
+        llvm::BasicBlock* three = llvm::BasicBlock::Create(TheContext, "three", function);
+        llvm::BasicBlock* four = llvm::BasicBlock::Create(TheContext, "four", function);
+
+        llvm::Value* lead = byteAt(0);
+        b.CreateCondBr(b.CreateICmpULT(lead, b.getInt32(0x80)), one, multi);
+        b.SetInsertPoint(one);
+        b.CreateRet(lead);
+        b.SetInsertPoint(multi);
+        b.CreateCondBr(b.CreateICmpULT(lead, b.getInt32(0xE0)), two, longer);
+        b.SetInsertPoint(two);
+        b.CreateRet(b.CreateOr(b.CreateShl(b.CreateAnd(lead, 0x1F), 6), continuation(1, 0)));
+        b.SetInsertPoint(longer);
+        b.CreateCondBr(b.CreateICmpULT(lead, b.getInt32(0xF0)), three, four);
+        b.SetInsertPoint(three);
+        b.CreateRet(b.CreateOr(b.CreateOr(b.CreateShl(b.CreateAnd(lead, 0x0F), 12), continuation(1, 6)), continuation(2, 0)));
+        b.SetInsertPoint(four);
+        b.CreateRet(b.CreateOr(b.CreateOr(b.CreateShl(b.CreateAnd(lead, 0x07), 18), continuation(1, 12)),
+                               b.CreateOr(continuation(2, 6), continuation(3, 0))));
+    });
+}
+
+// i64 bp.utf8.encode(i32 c, ptr out): writes the UTF-8 encoding of c (1 to 4
+// bytes) to out and returns its length.
+llvm::Function* CodeGenerator::getUtf8EncodeFunction() {
+    llvm::Type* pointerType = llvm::PointerType::getUnqual(TheContext);
+    auto* type = llvm::FunctionType::get(llvm::Type::getInt64Ty(TheContext), {llvm::Type::getInt32Ty(TheContext), pointerType}, false);
+    return getOrCreateRuntimeFunction("bp.utf8.encode", type, [&](llvm::Function* function, llvm::IRBuilder<>& b) {
+        llvm::Value* c = function->getArg(0);
+        llvm::Value* out = function->getArg(1);
+        auto store = [&](unsigned i, llvm::Value* value) {
+            b.CreateStore(b.CreateTrunc(value, b.getInt8Ty()), b.CreateConstGEP1_64(b.getInt8Ty(), out, i));
+        };
+        auto continuation = [&](unsigned shift) {
+            return b.CreateOr(b.CreateAnd(b.CreateLShr(c, shift), 0x3F), 0x80);
+        };
+        llvm::BasicBlock* one = llvm::BasicBlock::Create(TheContext, "one", function);
+        llvm::BasicBlock* multi = llvm::BasicBlock::Create(TheContext, "multi", function);
+        llvm::BasicBlock* two = llvm::BasicBlock::Create(TheContext, "two", function);
+        llvm::BasicBlock* longer = llvm::BasicBlock::Create(TheContext, "longer", function);
+        llvm::BasicBlock* three = llvm::BasicBlock::Create(TheContext, "three", function);
+        llvm::BasicBlock* four = llvm::BasicBlock::Create(TheContext, "four", function);
+
+        b.CreateCondBr(b.CreateICmpULT(c, b.getInt32(0x80)), one, multi);
+        b.SetInsertPoint(one);
+        store(0, c);
+        b.CreateRet(b.getInt64(1));
+        b.SetInsertPoint(multi);
+        b.CreateCondBr(b.CreateICmpULT(c, b.getInt32(0x800)), two, longer);
+        b.SetInsertPoint(two);
+        store(0, b.CreateOr(b.CreateLShr(c, 6), 0xC0));
+        store(1, continuation(0));
+        b.CreateRet(b.getInt64(2));
+        b.SetInsertPoint(longer);
+        b.CreateCondBr(b.CreateICmpULT(c, b.getInt32(0x10000)), three, four);
+        b.SetInsertPoint(three);
+        store(0, b.CreateOr(b.CreateLShr(c, 12), 0xE0));
+        store(1, continuation(6));
+        store(2, continuation(0));
+        b.CreateRet(b.getInt64(3));
+        b.SetInsertPoint(four);
+        store(0, b.CreateOr(b.CreateLShr(c, 18), 0xF0));
+        store(1, continuation(12));
+        store(2, continuation(6));
+        store(3, continuation(0));
+        b.CreateRet(b.getInt64(4));
+    });
+}
+
+llvm::FunctionCallee CodeGenerator::getMallocFunction() {
+    llvm::Type* pointerType = llvm::PointerType::getUnqual(TheContext);
+    return TheModule->getOrInsertFunction("malloc", llvm::FunctionType::get(pointerType, {llvm::Type::getInt64Ty(TheContext)}, false));
+}
+
+// ptr bp.str.make(ptr bytes, i64 n): a new str holding a copy of n bytes of
+// valid UTF-8, with its length and ASCII flag counted.
+llvm::Function* CodeGenerator::getStrMakeFunction() {
+    llvm::Type* pointerType = llvm::PointerType::getUnqual(TheContext);
+    auto* type = llvm::FunctionType::get(pointerType, {pointerType, llvm::Type::getInt64Ty(TheContext)}, false);
+    return getOrCreateRuntimeFunction("bp.str.make", type, [&](llvm::Function* function, llvm::IRBuilder<>& b) {
+        llvm::Value* bytes = function->getArg(0);
+        llvm::Value* n = function->getArg(1);
+        llvm::Value* result = b.CreateCall(getMallocFunction(), {b.CreateAdd(n, b.getInt64(18))}, "str");
+        b.CreateStore(n, b.CreateStructGEP(getStrHeaderType(), result, 0));
+        llvm::Value* target = strBytes(b, result);
+        b.CreateMemCpy(target, llvm::MaybeAlign(1), bytes, llvm::MaybeAlign(1), n);
+        b.CreateStore(b.getInt8(0), b.CreateGEP(b.getInt8Ty(), target, n));
+
+        // Count the characters (the bytes that aren't 10xxxxxx) and look for non-ASCII bytes.
+        llvm::BasicBlock* entry = b.GetInsertBlock();
+        llvm::BasicBlock* loop = llvm::BasicBlock::Create(TheContext, "loop", function);
+        llvm::BasicBlock* done = llvm::BasicBlock::Create(TheContext, "done", function);
+        b.CreateCondBr(b.CreateICmpEQ(n, b.getInt64(0)), done, loop);
+        b.SetInsertPoint(loop);
+        llvm::PHINode* index = b.CreatePHI(b.getInt64Ty(), 2, "i");
+        llvm::PHINode* count = b.CreatePHI(b.getInt64Ty(), 2, "count");
+        llvm::PHINode* ascii = b.CreatePHI(b.getInt1Ty(), 2, "ascii");
+        llvm::Value* byte = b.CreateLoad(b.getInt8Ty(), b.CreateGEP(b.getInt8Ty(), bytes, index));
+        llvm::Value* startsCharacter = b.CreateICmpNE(b.CreateAnd(byte, 0xC0), b.getInt8(0x80));
+        llvm::Value* nextCount = b.CreateAdd(count, b.CreateZExt(startsCharacter, b.getInt64Ty()));
+        llvm::Value* nextAscii = b.CreateAnd(ascii, b.CreateICmpULT(byte, b.getInt8(0x80)));
+        llvm::Value* nextIndex = b.CreateAdd(index, b.getInt64(1));
+        index->addIncoming(b.getInt64(0), entry);
+        index->addIncoming(nextIndex, loop);
+        count->addIncoming(b.getInt64(0), entry);
+        count->addIncoming(nextCount, loop);
+        ascii->addIncoming(b.getTrue(), entry);
+        ascii->addIncoming(nextAscii, loop);
+        b.CreateCondBr(b.CreateICmpEQ(nextIndex, n), done, loop);
+
+        b.SetInsertPoint(done);
+        llvm::PHINode* finalCount = b.CreatePHI(b.getInt64Ty(), 2, "length");
+        finalCount->addIncoming(b.getInt64(0), entry);
+        finalCount->addIncoming(nextCount, loop);
+        llvm::PHINode* finalAscii = b.CreatePHI(b.getInt1Ty(), 2, "is.ascii");
+        finalAscii->addIncoming(b.getTrue(), entry);
+        finalAscii->addIncoming(nextAscii, loop);
+        b.CreateStore(finalCount, b.CreateStructGEP(getStrHeaderType(), result, 1));
+        b.CreateStore(b.CreateZExt(finalAscii, b.getInt8Ty()), b.CreateStructGEP(getStrHeaderType(), result, 2));
+        b.CreateRet(result);
+    });
+}
+
+// ptr bp.str.concat(ptr a, ptr b): a new str holding a followed by b.
+llvm::Function* CodeGenerator::getStrConcatFunction() {
+    llvm::Type* pointerType = llvm::PointerType::getUnqual(TheContext);
+    auto* type = llvm::FunctionType::get(pointerType, {pointerType, pointerType}, false);
+    return getOrCreateRuntimeFunction("bp.str.concat", type, [&](llvm::Function* function, llvm::IRBuilder<>& b) {
+        llvm::Value* left = function->getArg(0);
+        llvm::Value* right = function->getArg(1);
+        llvm::Value* leftBytes = strByteLength(b, left);
+        llvm::Value* rightBytes = strByteLength(b, right);
+        llvm::Value* n = b.CreateAdd(leftBytes, rightBytes);
+        llvm::Value* result = b.CreateCall(getMallocFunction(), {b.CreateAdd(n, b.getInt64(18))}, "str");
+        b.CreateStore(n, b.CreateStructGEP(getStrHeaderType(), result, 0));
+        b.CreateStore(b.CreateAdd(strLength(b, left), strLength(b, right)), b.CreateStructGEP(getStrHeaderType(), result, 1));
+        llvm::Value* ascii = b.CreateAnd(strIsAscii(b, left), strIsAscii(b, right));
+        b.CreateStore(b.CreateZExt(ascii, b.getInt8Ty()), b.CreateStructGEP(getStrHeaderType(), result, 2));
+        llvm::Value* target = strBytes(b, result);
+        b.CreateMemCpy(target, llvm::MaybeAlign(1), strBytes(b, left), llvm::MaybeAlign(1), leftBytes);
+        b.CreateMemCpy(b.CreateGEP(b.getInt8Ty(), target, leftBytes), llvm::MaybeAlign(1), strBytes(b, right), llvm::MaybeAlign(1), rightBytes);
+        b.CreateStore(b.getInt8(0), b.CreateGEP(b.getInt8Ty(), target, n));
+        b.CreateRet(result);
+    });
+}
+
+// i32 bp.str.charAt(ptr s, i64 i): the character at index i, counted in
+// characters. O(1) for ASCII strings; other strings are scanned from the
+// start. An index past the end aborts.
+llvm::Function* CodeGenerator::getStrCharAtFunction() {
+    llvm::Type* pointerType = llvm::PointerType::getUnqual(TheContext);
+    auto* type = llvm::FunctionType::get(llvm::Type::getInt32Ty(TheContext), {pointerType, llvm::Type::getInt64Ty(TheContext)}, false);
+    return getOrCreateRuntimeFunction("bp.str.charAt", type, [&](llvm::Function* function, llvm::IRBuilder<>& b) {
+        llvm::Value* str = function->getArg(0);
+        llvm::Value* index = function->getArg(1);
+        llvm::BasicBlock* outOfBounds = llvm::BasicBlock::Create(TheContext, "out.of.bounds", function);
+        llvm::BasicBlock* inBounds = llvm::BasicBlock::Create(TheContext, "in.bounds", function);
+        llvm::BasicBlock* ascii = llvm::BasicBlock::Create(TheContext, "ascii", function);
+        llvm::BasicBlock* scanStart = llvm::BasicBlock::Create(TheContext, "scan.start", function);
+        llvm::BasicBlock* scan = llvm::BasicBlock::Create(TheContext, "scan", function);
+        llvm::BasicBlock* found = llvm::BasicBlock::Create(TheContext, "found", function);
+
+        b.CreateCondBr(b.CreateICmpUGE(index, strLength(b, str)), outOfBounds, inBounds);
+        b.SetInsertPoint(outOfBounds);
+        b.CreateCall(getOrCreatePanicFunction(), {b.CreateGlobalString("String index out of bounds", "check.message")});
+        b.CreateUnreachable();
+
+        b.SetInsertPoint(inBounds);
+        llvm::Value* bytes = strBytes(b, str);
+        b.CreateCondBr(strIsAscii(b, str), ascii, scanStart);
+        b.SetInsertPoint(ascii);
+        b.CreateRet(b.CreateZExt(b.CreateLoad(b.getInt8Ty(), b.CreateGEP(b.getInt8Ty(), bytes, index)), b.getInt32Ty()));
+
+        b.SetInsertPoint(scanStart);
+        b.CreateBr(scan);
+        b.SetInsertPoint(scan);
+        llvm::PHINode* offset = b.CreatePHI(b.getInt64Ty(), 2, "offset");
+        llvm::PHINode* count = b.CreatePHI(b.getInt64Ty(), 2, "count");
+        llvm::Value* position = b.CreateGEP(b.getInt8Ty(), bytes, offset);
+        llvm::Value* nextOffset = b.CreateAdd(offset, emitUtf8SequenceLength(b, b.CreateLoad(b.getInt8Ty(), position)));
+        llvm::Value* nextCount = b.CreateAdd(count, b.getInt64(1));
+        offset->addIncoming(b.getInt64(0), scanStart);
+        offset->addIncoming(nextOffset, scan);
+        count->addIncoming(b.getInt64(0), scanStart);
+        count->addIncoming(nextCount, scan);
+        b.CreateCondBr(b.CreateICmpEQ(count, index), found, scan);
+        b.SetInsertPoint(found);
+        b.CreateRet(b.CreateCall(getUtf8DecodeFunction(), {position}));
+    });
+}
+
+// Writes the UTF-8 encoding of a char to a buffer in the current function
+// and returns the buffer and the number of bytes.
+std::pair<llvm::Value*, llvm::Value*> CodeGenerator::encodeChar(llvm::Value* character) {
+    llvm::AllocaInst* buffer = createEntryBlockAlloca(CurrentFunction, llvm::ArrayType::get(llvm::Type::getInt8Ty(TheContext), 5), "char.utf8");
+    llvm::Value* length = Builder.CreateCall(getUtf8EncodeFunction(), {character, buffer}, "char.utf8.len");
+    return {buffer, length};
+}
+
+// `value` as a str, written the way Defaultlogger.logln shows it.
+llvm::Value* CodeGenerator::convertToStr(llvm::Value* value) {
+    const PrimitiveTypeAST::PrimitiveKind kind = inferPrimitiveKind(value);
+    if (kind == PrimitiveTypeAST::STR) {
+        return value;
+    }
+    if (!CurrentFunction) {
+        return logError("str conversion outside of function");
+    }
+
+    llvm::Value* result = nullptr;
+    if (kind == PrimitiveTypeAST::BOOL) {
+        result = Builder.CreateSelect(value, createStrLiteral("true"), createStrLiteral("false"), "boolstr");
+    } else if (kind == PrimitiveTypeAST::CHAR) {
+        auto [buffer, length] = encodeChar(value);
+        result = Builder.CreateCall(getStrMakeFunction(), {buffer, length}, "charstr");
+    } else {
+        std::string format;
+        std::vector<llvm::Value*> arguments;
+        if (value->getType()->isArrayTy() || !getPrintfArguments(value, format, arguments)) {
+            return logError("Only primitive values can be added to a str");
+        }
+        // Enough for every value: the longest is an f64 near its maximum in
+        // %f notation, 309 digits and 7 more characters.
+        const unsigned bufferSize = 512;
+        llvm::AllocaInst* buffer = createEntryBlockAlloca(CurrentFunction, llvm::ArrayType::get(llvm::Type::getInt8Ty(TheContext), bufferSize), "str.format");
+        llvm::Type* pointerType = llvm::PointerType::getUnqual(TheContext);
+        llvm::FunctionCallee snprintfFunction = TheModule->getOrInsertFunction("snprintf",
+            llvm::FunctionType::get(llvm::Type::getInt32Ty(TheContext), {pointerType, llvm::Type::getInt64Ty(TheContext), pointerType}, true));
+        arguments.insert(arguments.begin(), {buffer, Builder.getInt64(bufferSize), Builder.CreateGlobalString(format)});
+        llvm::Value* length = Builder.CreateZExt(Builder.CreateCall(snprintfFunction, arguments, "str.written"), Builder.getInt64Ty());
+        result = Builder.CreateCall(getStrMakeFunction(), {buffer, length}, "formatstr");
+    }
+    setValuePrimitiveKind(result, PrimitiveTypeAST::STR);
+    return result;
 }
 
 // A literal reached here has no expected type and no typed operand next to
@@ -847,15 +1161,13 @@ llvm::Value* CodeGenerator::visit(BoolExprAST& node) {
 }
 
 llvm::Value* CodeGenerator::visit(CharExprAST& node) {
-    llvm::Value* value = llvm::ConstantInt::get(TheContext, llvm::APInt(8, static_cast<uint8_t>(node.getValue()), false));
+    llvm::Value* value = llvm::ConstantInt::get(llvm::Type::getInt32Ty(TheContext), node.getValue());
     setValuePrimitiveKind(value, PrimitiveTypeAST::CHAR);
     return value;
 }
 
 llvm::Value* CodeGenerator::visit(StrExprAST& node) {
-    llvm::Value* strPtr = Builder.CreateGlobalString(node.getValue(), "str.literal");
-    setValuePrimitiveKind(strPtr, PrimitiveTypeAST::STR);
-    return strPtr;
+    return createStrLiteral(node.getValue());
 }
 
 llvm::Value* CodeGenerator::visit(IdentifierExprAST& node) {
@@ -1115,7 +1427,10 @@ PrimitiveTypeAST::PrimitiveKind CodeGenerator::inferPrimitiveKind(llvm::Value* v
     if (type->isStructTy()) {
         return getFractionalPrimitiveKindForType(type);
     }
-    return PrimitiveTypeAST::STR;
+    if (type->isPointerTy()) {
+        return PrimitiveTypeAST::STR;
+    }
+    return PrimitiveTypeAST::VOID; // an array: not a primitive value
 }
 
 llvm::Type* CodeGenerator::getLLVMType(PrimitiveTypeAST::PrimitiveKind kind) {
@@ -1148,6 +1463,9 @@ bool CodeGenerator::isLosslessWidening(PrimitiveTypeAST::PrimitiveKind from, Pri
             return fromUnsigned ? fromBits < componentBits : fromBits <= componentBits;
         }
         return false;
+    }
+    if (from == PrimitiveTypeAST::CHAR) {
+        return to == PrimitiveTypeAST::UINT32 || to == PrimitiveTypeAST::INT64 || to == PrimitiveTypeAST::UINT64;
     }
     return (from == PrimitiveTypeAST::FLOAT32 && to == PrimitiveTypeAST::FLOAT64)
         || (from == PrimitiveTypeAST::FRACTIONAL32 && to == PrimitiveTypeAST::FRACTIONAL64);
@@ -1205,21 +1523,21 @@ llvm::Value* CodeGenerator::convertImplicitly(llvm::Value* value, PrimitiveTypeA
 // Turns the result of a cast's range check into a compile error when it is
 // known to fail, and into a runtime abort otherwise. Returns false on the
 // compile error.
-bool CodeGenerator::checkCastInRange(llvm::Value* failed, const std::string& description) {
+bool CodeGenerator::checkCastInRange(llvm::Value* failed, const std::string& description, const std::string& problem) {
     if (auto* constant = llvm::dyn_cast<llvm::ConstantInt>(failed)) {
         if (constant->isOne()) {
-            logError(("Constant out of range in cast from " + description).c_str());
+            logError(("Constant " + problem + " in cast from " + description).c_str());
             return false;
         }
         return true;
     }
-    emitRuntimeCheck(failed, "Value out of range in cast from " + description);
+    emitRuntimeCheck(failed, "Value " + problem + " in cast from " + description);
     return true;
 }
 
-// Integer (or `char`, an unsigned code unit) to integer or `char`. A value
+// Integer (or `char`, an unsigned code point) to integer or `char`. A value
 // the target can't represent aborts: it must convert back to itself, with
-// the same sign.
+// the same sign, and be a Unicode scalar value for `char`.
 llvm::Value* CodeGenerator::createCheckedIntegerCast(llvm::Value* value, PrimitiveTypeAST::PrimitiveKind sourceKind,
                                                      PrimitiveTypeAST::PrimitiveKind targetKind, const std::string& description) {
     const bool sourceSigned = isIntegerPrimitiveKind(sourceKind) && !isUnsignedPrimitiveKind(sourceKind);
@@ -1243,7 +1561,13 @@ llvm::Value* CodeGenerator::createCheckedIntegerCast(llvm::Value* value, Primiti
                 : Builder.getFalse();
             failed = Builder.CreateOr(failed, Builder.CreateICmpNE(sourceNegative, targetNegative), "cast.sign");
         }
-        if (!checkCastInRange(failed, description)) {
+        if (targetKind == PrimitiveTypeAST::CHAR) {
+            // A char is a Unicode scalar value: at most U+10FFFF, no surrogates.
+            llvm::Value* tooLarge = Builder.CreateICmpUGT(result, Builder.getInt32(0x10FFFF), "cast.char.large");
+            llvm::Value* surrogate = Builder.CreateICmpULT(Builder.CreateSub(result, Builder.getInt32(0xD800)), Builder.getInt32(0x800), "cast.char.surrogate");
+            failed = Builder.CreateOr(failed, Builder.CreateOr(tooLarge, surrogate), "cast.char");
+        }
+        if (!checkCastInRange(failed, description, targetKind == PrimitiveTypeAST::CHAR ? "is not a Unicode scalar value" : "out of range")) {
             return nullptr;
         }
     }
@@ -1517,9 +1841,13 @@ llvm::Value* CodeGenerator::materializeConstantOperand(const ConstantValue& cons
 
 llvm::Value* CodeGenerator::reportNoOperation(int op, PrimitiveTypeAST::PrimitiveKind left, PrimitiveTypeAST::PrimitiveKind right) {
     const std::string symbol = getBinaryOperatorSymbol(op);
-    std::string message = "No operation '" + symbol + "' for " + getPrimitiveTypeName(left);
+    // Arrays have no primitive type (inferPrimitiveKind gives them VOID).
+    auto name = [](PrimitiveTypeAST::PrimitiveKind kind) {
+        return kind == PrimitiveTypeAST::VOID ? std::string("an array") : getPrimitiveTypeName(kind);
+    };
+    std::string message = "No operation '" + symbol + "' for " + name(left);
     if (left != right) {
-        message += " and " + getPrimitiveTypeName(right);
+        message += " and " + name(right);
         if (canCast(left, right) || canCast(right, left)) {
             message += " (neither widens to the other without loss); cast one operand to the type to compute in";
         }
@@ -1819,6 +2147,19 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
         return createCheckedShift(op, leftValue, rightValue);
     }
 
+    // str + any primitive value, in either order (str : Sum<Printable>).
+    if (op == BinaryExprAST::PLUS
+        && (inferPrimitiveKind(leftValue) == PrimitiveTypeAST::STR || inferPrimitiveKind(rightValue) == PrimitiveTypeAST::STR)) {
+        leftValue = convertToStr(leftValue);
+        rightValue = leftValue ? convertToStr(rightValue) : nullptr;
+        if (!leftValue || !rightValue) {
+            return nullptr;
+        }
+        llvm::Value* result = Builder.CreateCall(getStrConcatFunction(), {leftValue, rightValue}, "concat");
+        setValuePrimitiveKind(result, PrimitiveTypeAST::STR);
+        return result;
+    }
+
     switch (op) {
         case BinaryExprAST::PLUS:
         case BinaryExprAST::MINUS:
@@ -1987,7 +2328,9 @@ llvm::Value* CodeGenerator::visit(VarDeclStmtAST& node) {
             return nullptr;
         }
     } else {
-        initValue = llvm::Constant::getNullValue(variableType);
+        initValue = primitiveType && primitiveType->getKind() == PrimitiveTypeAST::STR
+            ? createStrLiteral("")
+            : llvm::Constant::getNullValue(variableType);
     }
 
     Builder.CreateStore(initValue, variableAlloca);
@@ -2064,7 +2407,15 @@ bool CodeGenerator::getPrintfArguments(llvm::Value* value, std::string& format, 
 
     if (hasPrimitiveKind && primitiveKind == PrimitiveTypeAST::STR) {
         format = "%s";
-        arguments = {value};
+        arguments = {strBytes(Builder, value)};
+        return true;
+    }
+
+    if (hasPrimitiveKind && primitiveKind == PrimitiveTypeAST::CHAR) {
+        auto [buffer, length] = encodeChar(value);
+        Builder.CreateStore(Builder.getInt8(0), Builder.CreateGEP(Builder.getInt8Ty(), buffer, length));
+        format = "%s";
+        arguments = {buffer};
         return true;
     }
 
@@ -2096,11 +2447,6 @@ bool CodeGenerator::getPrintfArguments(llvm::Value* value, std::string& format, 
     }
 
     if (type->isIntegerTy(8)) {
-        if (hasPrimitiveKind && primitiveKind == PrimitiveTypeAST::CHAR) {
-            format = "%c";
-            arguments = {Builder.CreateSExt(value, int32Type, "char_to_i32")};
-            return true;
-        }
         const bool isUnsigned = hasPrimitiveKind && primitiveKind == PrimitiveTypeAST::UINT8;
         format = isUnsigned ? "%u" : "%d";
         arguments = {isUnsigned ? Builder.CreateZExt(value, int32Type, "u8_to_i32") : Builder.CreateSExt(value, int32Type, "i8_to_i32")};
@@ -2432,7 +2778,7 @@ llvm::Value* CodeGenerator::visit(RangeForStmtAST& node) {
 }
 
 // Lowers `for (T x : xs)` to a counting loop over the indices of an array, or
-// of a `str` (one `char` per byte until `char` becomes a Unicode scalar value).
+// over the characters of a `str`.
 llvm::Value* CodeGenerator::visit(ForEachStmtAST& node) {
     if (!CurrentFunction) {
         return logError("For-each statement outside of function");
@@ -2483,11 +2829,17 @@ llvm::Value* CodeGenerator::visit(ForEachStmtAST& node) {
         return logError("For-each loop needs an array variable or a str");
     }
 
-    llvm::Type* charType = llvm::Type::getInt8Ty(TheContext);
-    llvm::Value* length = Builder.CreateCall(getStrlenFunction(), {iterable}, "foreach.len");
-    auto charAt = [&](llvm::Value* index) -> llvm::Value* {
-        llvm::Value* charPtr = Builder.CreateGEP(charType, iterable, index, "foreach.char.ptr");
-        llvm::Value* character = Builder.CreateLoad(charType, charPtr, "foreach.char");
+    // Counts characters, while a byte offset walks the UTF-8 once.
+    llvm::Value* length = strLength(Builder, iterable);
+    llvm::Value* bytes = strBytes(Builder, iterable);
+    llvm::AllocaInst* offsetAlloca = createEntryBlockAlloca(CurrentFunction, indexType, node.getName() + ".offset");
+    Builder.CreateStore(zero, offsetAlloca);
+    auto charAt = [&](llvm::Value*) -> llvm::Value* {
+        llvm::Value* offset = Builder.CreateLoad(indexType, offsetAlloca, "foreach.offset");
+        llvm::Value* position = Builder.CreateGEP(Builder.getInt8Ty(), bytes, offset, "foreach.char.ptr");
+        llvm::Value* character = Builder.CreateCall(getUtf8DecodeFunction(), {position}, "foreach.char");
+        llvm::Value* lead = Builder.CreateLoad(Builder.getInt8Ty(), position, "foreach.lead");
+        Builder.CreateStore(Builder.CreateAdd(offset, emitUtf8SequenceLength(Builder, lead)), offsetAlloca);
         return convertElement(character, PrimitiveTypeAST::CHAR);
     };
     return codegenCountingLoop(node.getName(), variableType, kind, zero, length, false, true,
@@ -2581,7 +2933,7 @@ llvm::Value* CodeGenerator::visit(SwitchStmtAST& node) {
                 if (!labelValue) {
                     return nullptr;
                 }
-                llvm::Value* comparison = Builder.CreateCall(strcmpFunction, {subject, labelValue}, "switch.strcmp");
+                llvm::Value* comparison = Builder.CreateCall(strcmpFunction, {strBytes(Builder, subject), strBytes(Builder, labelValue)}, "switch.strcmp");
                 llvm::Value* matches = Builder.CreateICmpEQ(comparison, zero, "switch.streq");
                 llvm::BasicBlock* nextTest = llvm::BasicBlock::Create(TheContext, "switch.next", CurrentFunction);
                 Builder.CreateCondBr(matches, sectionBlocks[i], nextTest);
@@ -2736,11 +3088,46 @@ llvm::Value* CodeGenerator::visit(ArrayNewExprAST& node) {
     return logError("new[] expression can only be used as a direct initializer in a variable declaration");
 }
 
+// `xs.length` is the array's element count, `s.length` the str's character
+// count, both as u32.
+llvm::Value* CodeGenerator::visit(LengthExprAST& node) {
+    if (const auto* identifier = dynamic_cast<const IdentifierExprAST*>(node.getOperand())) {
+        auto arrayType = NamedArrayTypes.find(identifier->getName());
+        if (arrayType != NamedArrayTypes.end()) {
+            llvm::Value* length = Builder.getInt32(static_cast<uint32_t>(arrayType->second->getNumElements()));
+            setValuePrimitiveKind(length, PrimitiveTypeAST::UINT32);
+            return length;
+        }
+    }
+    llvm::Value* value = node.getOperand()->codegen(*this);
+    if (!value) {
+        return nullptr;
+    }
+    if (inferPrimitiveKind(value) != PrimitiveTypeAST::STR) {
+        return logError("'length' needs a str or an array");
+    }
+    llvm::Value* length = Builder.CreateTrunc(strLength(Builder, value), Builder.getInt32Ty(), "str.length");
+    setValuePrimitiveKind(length, PrimitiveTypeAST::UINT32);
+    return length;
+}
+
 llvm::Value* CodeGenerator::visit(IndexExprAST& node) {
     llvm::AllocaInst* arrAlloca = getNamedValue(node.getName());
     if (!arrAlloca) return logError("Unknown array variable in index expression");
 
     auto it = NamedArrayTypes.find(node.getName());
+    PrimitiveTypeAST::PrimitiveKind namedKind;
+    if (it == NamedArrayTypes.end() && getNamedPrimitiveKind(node.getName(), namedKind) && namedKind == PrimitiveTypeAST::STR) {
+        // s[i] counts characters, not bytes; past the end aborts.
+        llvm::Value* str = Builder.CreateLoad(arrAlloca->getAllocatedType(), arrAlloca, node.getName() + ".val");
+        llvm::Value* index = node.getIndex()->codegen(*this);
+        if (!index) return nullptr;
+        if (!isIntegerPrimitiveKind(inferPrimitiveKind(index))) return logError("A str index must be an integer");
+        index = castValueToType(index, Builder.getInt64Ty()); // a negative index becomes too large
+        llvm::Value* character = Builder.CreateCall(getStrCharAtFunction(), {str, index}, "str.char");
+        setValuePrimitiveKind(character, PrimitiveTypeAST::CHAR);
+        return character;
+    }
     if (it == NamedArrayTypes.end()) return logError("Variable is not an array");
     llvm::ArrayType* arrType = it->second;
 
@@ -2777,6 +3164,10 @@ llvm::Value* CodeGenerator::visit(IndexExprAST& node) {
 llvm::Value* CodeGenerator::visit(IndexAssignStmtAST& node) {
     llvm::AllocaInst* arrAlloca = getNamedValue(node.getName());
     if (!arrAlloca) return logError("Unknown array variable in index assignment");
+    PrimitiveTypeAST::PrimitiveKind namedKind;
+    if (getNamedPrimitiveKind(node.getName(), namedKind) && namedKind == PrimitiveTypeAST::STR) {
+        return logError("A str is immutable: its characters can't be assigned");
+    }
 
     auto it = NamedArrayTypes.find(node.getName());
     if (it == NamedArrayTypes.end()) return logError("Variable is not an array");

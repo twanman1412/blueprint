@@ -102,7 +102,20 @@ std::unique_ptr<ExprAST> Parser::parseUnaryExpression() {
         return std::make_unique<UnaryExprAST>(unaryOperator, std::move(operand));
     }
 
-    return parsePrimaryExpression();
+    return parsePostfixExpression(parsePrimaryExpression());
+}
+
+// Member access after a primary expression. `length` is the only member so far.
+std::unique_ptr<ExprAST> Parser::parsePostfixExpression(std::unique_ptr<ExprAST> expr) {
+    while (expr && lexer.getCurrentToken() == '.') {
+        if (lexer.getNextToken() != tok_identifier || lexer.getIdentifierName() != "length") {
+            std::cerr << "Error: Unknown member after '.'; only 'length' exists so far." << std::endl;
+            return nullptr;
+        }
+        lexer.getNextToken();
+        expr = std::make_unique<LengthExprAST>(std::move(expr));
+    }
+    return expr;
 }
 
 std::unique_ptr<ExprAST> Parser::parseParenExpression() {

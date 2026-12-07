@@ -532,5 +532,33 @@ class PrimitiveSuite : Application {
         u8 nearlyFull = 200;
         Defaultlogger.logln(nearlyFull + 55);   // 255: 55 takes u8
         Defaultlogger.logln(nearlyFull * (1/2)); // 100/1: 1/2 is an fr64, and u8 widens to it
+
+        // char is a Unicode scalar value; str is UTF-8 and counts characters
+        char smile = '\u{1F600}';
+        Defaultlogger.logln(smile);             // 😀
+        u32 smileCode = smile;                  // char widens to u32
+        Defaultlogger.logln(smileCode);         // 128512
+        Defaultlogger.logln((char) (smileCode + 1)); // 😁
+        char eAcute = 'é';
+        Defaultlogger.logln((u32) eAcute);      // 233
+        str wave = "Héllo 👋";
+        Defaultlogger.logln(wave);              // Héllo 👋
+        Defaultlogger.logln(wave.length);       // 7: characters, not bytes
+        Defaultlogger.logln(wave[1]);           // é
+        Defaultlogger.logln(wave[6]);           // 👋
+        str abc = "abc";
+        Defaultlogger.logln(abc[0] == 'a');     // true
+        Defaultlogger.logln(primes.length);     // 4
+        for (char c : "añ😀") {
+            Defaultlogger.logln(c);             // a, ñ, 😀
+        }
+        str total = "Total: " + 42;
+        Defaultlogger.logln(total);             // Total: 42
+        Defaultlogger.logln("x" + 1 + 2);       // x12: left to right
+        Defaultlogger.logln(1 + 2 + "x");       // 3x
+        Defaultlogger.logln("half = " + twoThirds + ", ok = " + true + " " + smile); // half = 2/3, ok = true 😀
+        str both = wave + "!";
+        Defaultlogger.logln(both.length);       // 8
+        Defaultlogger.logln("tab\there, \"quoted\", \u{E9}"); // tab	here, "quoted", é
     }
 }

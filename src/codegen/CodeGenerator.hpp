@@ -54,6 +54,7 @@ public:
     llvm::Value* visit(ArrayLiteralExprAST& node);
     llvm::Value* visit(ArrayNewExprAST& node);
     llvm::Value* visit(IndexExprAST& node);
+    llvm::Value* visit(LengthExprAST& node);
     llvm::Value* visit(IndexAssignStmtAST& node);
 
     // Visitor methods for class/program AST nodes
@@ -120,7 +121,23 @@ private:
     llvm::FunctionCallee getPrintfFunction();
     bool getPrintfArguments(llvm::Value* value, std::string& format, std::vector<llvm::Value*>& arguments);
     llvm::FunctionCallee getStrcmpFunction();
-    llvm::FunctionCallee getStrlenFunction();
+    llvm::StructType* getStrHeaderType();
+    llvm::Value* strByteLength(llvm::IRBuilder<>& builder, llvm::Value* str);
+    llvm::Value* strLength(llvm::IRBuilder<>& builder, llvm::Value* str);
+    llvm::Value* strIsAscii(llvm::IRBuilder<>& builder, llvm::Value* str);
+    llvm::Value* strBytes(llvm::IRBuilder<>& builder, llvm::Value* str);
+    llvm::Value* createStrLiteral(const std::string& text);
+    llvm::Function* getOrCreateRuntimeFunction(const std::string& name, llvm::FunctionType* type,
+                                               const std::function<void(llvm::Function*, llvm::IRBuilder<>&)>& build);
+    llvm::Value* emitUtf8SequenceLength(llvm::IRBuilder<>& builder, llvm::Value* lead);
+    llvm::Function* getUtf8DecodeFunction();
+    llvm::Function* getUtf8EncodeFunction();
+    llvm::FunctionCallee getMallocFunction();
+    llvm::Function* getStrMakeFunction();
+    llvm::Function* getStrConcatFunction();
+    llvm::Function* getStrCharAtFunction();
+    std::pair<llvm::Value*, llvm::Value*> encodeChar(llvm::Value* character);
+    llvm::Value* convertToStr(llvm::Value* value);
     bool codegenLoopBody(StmtAST& body, llvm::BasicBlock* breakBlock, llvm::BasicBlock* continueBlock);
     llvm::Value* codegenCountingLoop(const std::string& name,
                                      llvm::Type* variableType,
@@ -136,7 +153,7 @@ private:
     bool isLosslessWidening(PrimitiveTypeAST::PrimitiveKind from, PrimitiveTypeAST::PrimitiveKind to) const;
     bool canCast(PrimitiveTypeAST::PrimitiveKind from, PrimitiveTypeAST::PrimitiveKind to) const;
     llvm::Value* convertImplicitly(llvm::Value* value, PrimitiveTypeAST::PrimitiveKind targetKind);
-    bool checkCastInRange(llvm::Value* failed, const std::string& description);
+    bool checkCastInRange(llvm::Value* failed, const std::string& description, const std::string& problem = "out of range");
     llvm::Value* createCheckedIntegerCast(llvm::Value* value, PrimitiveTypeAST::PrimitiveKind sourceKind,
                                           PrimitiveTypeAST::PrimitiveKind targetKind, const std::string& description);
     llvm::Value* createCheckedFloatToIntegerCast(llvm::Value* value, PrimitiveTypeAST::PrimitiveKind targetKind,

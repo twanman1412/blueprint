@@ -6,6 +6,7 @@
 
 #include "lexer.hpp"
 #include "tokens.hpp"
+#include "utf8.hpp"
 
 // Initialize the keyword lookup table
 std::unordered_map<std::string, Token> Lexer::keywords = {
@@ -137,13 +138,14 @@ int16_t Lexer::getNextToken() {
     }
 
     if (lastChar == '\'') {
-        char value = this->getchar();
-        char closing = this->getchar();
-        if (value == EOF || closing != '\'') {
-            std::cerr << "Error: Invalid char literal." << std::endl;
+        uint32_t value = 0;
+        if (!readCharacter('\'', value)) {
             return tok_eof;
         }
-
+        if (this->getchar() != '\'') {
+            std::cerr << "Error: A char literal holds exactly one character; use \" for a str." << std::endl;
+            return tok_eof;
+        }
         this->charValue = value;
         this->currentToken = tok_char_literal;
         return this->currentToken;
@@ -214,28 +216,23 @@ int16_t Lexer::getNextToken() {
     if (lastChar == '"') {
         std::string strContent;
         while (true) {
-            char c = this->getchar();
-            if (c == EOF || c == '\n') {
+            if (currentIndex >= source.size() || source[currentIndex] == '\n') {
                 std::cerr << "Error: Unterminated string literal." << std::endl;
                 return tok_eof;
             }
-            if (c == '"') break;
-            if (c == '\\') {
-                char escaped = this->getchar();
-                switch (escaped) {
-                    case '"':  strContent += '"';  break;
-                    case '\\': strContent += '\\'; break;
-                    case 'n':  strContent += '\n'; break;
-                    case 't':  strContent += '\t'; break;
-                    case 'r':  strContent += '\r'; break;
-                    default:
-                        strContent += '\\';
-                        strContent += escaped;
-                        break;
-                }
-            } else {
-                strContent += c;
+            if (source[currentIndex] == '"') {
+                this->getchar();
+                break;
             }
+            uint32_t value = 0;
+            if (!readCharacter('"', value)) {
+                return tok_eof;
+            }
+            if (value == 0) {
+                std::cerr << "Error: A str literal can't contain the character U+0000." << std::endl;
+                return tok_eof;
+            }
+            utf8::append(strContent, value);
         }
         this->stringValue = strContent;
         this->currentToken = tok_str_literal;
@@ -244,6 +241,96 @@ int16_t Lexer::getNextToken() {
 
 	this->currentToken = lastChar;
     return lastChar;
+}
+
+// Reads one character of a char or str literal (closed by `quote`): an escape
+// (\n, \t, \r, \0, \\, \', \", or \u{1F600} with 1 to 6 hex digits) or one
+// UTF-8 encoded character of the source. The result is a Unicode scalar value.
+bool Lexer::readCharacter(char quote, uint32_t& out) {
+    if (currentIndex >= source.size() || source[currentIndex] == quote) {
+        std::cerr << "Error: Empty char literal." << std::endl;
+        return false;
+    }
+    const unsigned char first = static_cast<unsigned char>(this->getchar());
+
+    if (first == '\\') {
+        if (currentIndex >= source.size()) {
+            std::cerr << "Error: Unterminated escape sequence." << std::endl;
+            return false;
+        }
+        const char escaped = this->getchar();
+        switch (escaped) {
+            case 'n': out = '\n'; return true;
+            case 't': out = '\t'; return true;
+            case 'r': out = '\r'; return true;
+            case '0': out = 0; return true;
+            case '\\': out = '\\'; return true;
+            case '\'': out = '\''; return true;
+            case '"': out = '"'; return true;
+            case 'u': {
+                std::string digits;
+                bool closed = false;
+                if (currentIndex < source.size() && source[currentIndex] == '{') {
+                    this->getchar();
+                    while (currentIndex < source.size() && isxdigit(static_cast<unsigned char>(source[currentIndex])) && digits.size() < 7) {
+                        digits += this->getchar();
+                    }
+                    if (currentIndex < source.size() && source[currentIndex] == '}') {
+                        this->getchar();
+                        closed = true;
+                    }
+                }
+                if (!closed || digits.empty() || digits.size() > 6) {
+                    std::cerr << "Error: Invalid escape; write \\u{...} with 1 to 6 hexadecimal digits." << std::endl;
+                    return false;
+                }
+                out = static_cast<uint32_t>(strtoul(digits.c_str(), nullptr, 16));
+                if (!utf8::isScalarValue(out)) {
+                    std::cerr << "Error: \\u{" << digits << "} is not a Unicode scalar value." << std::endl;
+                    return false;
+                }
+                return true;
+            }
+            default:
+                std::cerr << "Error: Unknown escape sequence '\\" << escaped << "'." << std::endl;
+                return false;
+        }
+    }
+
+    // One UTF-8 sequence: the lead byte gives its length.
+    int length = 0;
+    uint32_t codePoint = 0;
+    if (first < 0x80) {
+        out = first;
+        return true;
+    } else if ((first & 0xE0) == 0xC0) {
+        length = 2;
+        codePoint = first & 0x1F;
+    } else if ((first & 0xF0) == 0xE0) {
+        length = 3;
+        codePoint = first & 0x0F;
+    } else if ((first & 0xF8) == 0xF0) {
+        length = 4;
+        codePoint = first & 0x07;
+    } else {
+        std::cerr << "Error: Invalid UTF-8 in the source file." << std::endl;
+        return false;
+    }
+    for (int i = 1; i < length; i++) {
+        if (currentIndex >= source.size() || (static_cast<unsigned char>(source[currentIndex]) & 0xC0) != 0x80) {
+            std::cerr << "Error: Invalid UTF-8 in the source file." << std::endl;
+            return false;
+        }
+        codePoint = (codePoint << 6) | (static_cast<unsigned char>(this->getchar()) & 0x3F);
+    }
+    // Overlong encodings and surrogates aren't valid UTF-8.
+    static const uint32_t minimum[] = {0, 0, 0x80, 0x800, 0x10000};
+    if (codePoint < minimum[length] || !utf8::isScalarValue(codePoint)) {
+        std::cerr << "Error: Invalid UTF-8 in the source file." << std::endl;
+        return false;
+    }
+    out = codePoint;
+    return true;
 }
 
 // Reads an integer or decimal literal that starts with `firstChar`:
@@ -326,7 +413,7 @@ bool Lexer::getBoolValue() {
     return this->boolValue;
 }
 
-char Lexer::getCharValue() {
+uint32_t Lexer::getCharValue() {
     return this->charValue;
 }
 

@@ -1,0 +1,8 @@
+// expect: Error: String index out of bounds
+class AbortTest : Application {
+    public void main() {
+        str word = "abc";
+        i32 index = -1;
+        char c = word[index];
+    }
+}
