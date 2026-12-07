@@ -104,6 +104,8 @@ private:
     llvm::AllocaInst* createEntryBlockAlloca(llvm::Function* function, llvm::Type* type, const std::string& name);
     llvm::Value* castValueToType(llvm::Value* value, llvm::Type* targetType);
     llvm::Value* castToBoolean(llvm::Value* value);
+    void adaptUntypedIntegerConstant(llvm::Value*& constant, llvm::Value* other);
+    void chooseIntegerOperationType(llvm::Value* left, llvm::Value* right, unsigned& bits, bool& isUnsigned);
     llvm::FunctionCallee getPrintfFunction();
     llvm::FunctionCallee getStrcmpFunction();
     llvm::FunctionCallee getStrlenFunction();

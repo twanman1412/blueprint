@@ -813,6 +813,62 @@ llvm::Value* CodeGenerator::visit(IdentifierExprAST& node) {
     return loadedValue;
 }
 
+// Picks the width and signedness of integer arithmetic on `left` and `right`:
+// the wider operand (or the expected result, if wider). Mixed signed and
+// unsigned operands use a signed operation, one size above the unsigned operand
+// when it is the widest, so both values fit (`i8 + u16` runs as `i32`). `u64`
+// mixed with a signed type has no such size and stays 64-bit.
+void CodeGenerator::chooseIntegerOperationType(llvm::Value* left, llvm::Value* right, unsigned& bits, bool& isUnsigned) {
+    const unsigned leftBits = left->getType()->getIntegerBitWidth();
+    const unsigned rightBits = right->getType()->getIntegerBitWidth();
+    bits = std::max(leftBits, rightBits);
+    if (ExpectedIntegerResultBits.has_value()) {
+        bits = std::max(bits, *ExpectedIntegerResultBits);
+    }
+
+    const bool leftUnsigned = isUnsignedValue(left);
+    const bool rightUnsigned = isUnsignedValue(right);
+    isUnsigned = leftUnsigned && rightUnsigned;
+    if (leftUnsigned != rightUnsigned) {
+        const unsigned unsignedBits = leftUnsigned ? leftBits : rightBits;
+        if (unsignedBits >= bits && bits < 64) {
+            bits *= 2;
+        }
+    }
+}
+
+// An integer literal (an `i64` constant) next to a typed, non-constant integer
+// takes that integer's type when its value fits, so `x + 1` on an `i32` is an
+// `i32` operation rather than an `i64` one. A value that doesn't fit is left
+// alone.
+void CodeGenerator::adaptUntypedIntegerConstant(llvm::Value*& constant, llvm::Value* other) {
+    auto* constantInt = llvm::dyn_cast<llvm::ConstantInt>(constant);
+    if (!constantInt || llvm::isa<llvm::Constant>(other)) {
+        return;
+    }
+
+    PrimitiveTypeAST::PrimitiveKind constantKind;
+    PrimitiveTypeAST::PrimitiveKind otherKind;
+    if (!getValuePrimitiveKind(constant, constantKind) || constantKind != PrimitiveTypeAST::INT64
+        || !getValuePrimitiveKind(other, otherKind) || !isIntegerPrimitiveKind(otherKind)) {
+        return;
+    }
+
+    const unsigned bits = other->getType()->getIntegerBitWidth();
+    const int64_t value = constantInt->getSExtValue();
+    const llvm::APInt asSigned(64, static_cast<uint64_t>(value), true);
+    const bool fits = isUnsignedPrimitiveKind(otherKind)
+        ? value >= 0 && asSigned.isIntN(bits)
+        : asSigned.isSignedIntN(bits);
+    if (!fits) {
+        return;
+    }
+
+    llvm::Value* adapted = llvm::ConstantInt::get(other->getType(), value, true);
+    setValuePrimitiveKind(adapted, otherKind);
+    constant = adapted;
+}
+
 // `a && b` and `a || b` evaluate `b` only when `a` doesn't decide the result.
 llvm::Value* CodeGenerator::codegenShortCircuit(BinaryExprAST& node) {
     const bool isAnd = node.getOp() == BinaryExprAST::LOGICAL_AND;
@@ -880,6 +936,9 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
         return nullptr;
     }
 
+    adaptUntypedIntegerConstant(leftValue, rightValue);
+    adaptUntypedIntegerConstant(rightValue, leftValue);
+
     const bool hasFloatOperand = leftValue->getType()->isFloatingPointTy() || rightValue->getType()->isFloatingPointTy();
     const bool hasFractionalOperand = isFractionalValue(leftValue) || isFractionalValue(rightValue);
 
@@ -925,12 +984,10 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
                 return logError("Arithmetic operators require numeric operands");
             }
 
-            unsigned maxBits = std::max(leftValue->getType()->getIntegerBitWidth(), rightValue->getType()->getIntegerBitWidth());
-            if (ExpectedIntegerResultBits.has_value()) {
-                maxBits = std::max(maxBits, *ExpectedIntegerResultBits);
-            }
+            unsigned maxBits = 0;
+            bool useUnsignedIntegerOps = false;
+            chooseIntegerOperationType(leftValue, rightValue, maxBits, useUnsignedIntegerOps);
             llvm::Type* targetType = llvm::Type::getIntNTy(TheContext, maxBits);
-            const bool useUnsignedIntegerOps = isUnsignedValue(leftValue) || isUnsignedValue(rightValue);
             leftValue = castValueToType(leftValue, targetType);
             rightValue = castValueToType(rightValue, targetType);
 
@@ -972,12 +1029,10 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
                 return logError("Modulo requires integer operands");
             }
 
-            unsigned maxBits = std::max(leftValue->getType()->getIntegerBitWidth(), rightValue->getType()->getIntegerBitWidth());
-            if (ExpectedIntegerResultBits.has_value()) {
-                maxBits = std::max(maxBits, *ExpectedIntegerResultBits);
-            }
+            unsigned maxBits = 0;
+            bool useUnsignedIntegerOps = false;
+            chooseIntegerOperationType(leftValue, rightValue, maxBits, useUnsignedIntegerOps);
             llvm::Type* targetType = llvm::Type::getIntNTy(TheContext, maxBits);
-            const bool useUnsignedIntegerOps = isUnsignedValue(leftValue) || isUnsignedValue(rightValue);
             leftValue = castValueToType(leftValue, targetType);
             rightValue = castValueToType(rightValue, targetType);
             llvm::Value* result = useUnsignedIntegerOps
@@ -1087,7 +1142,12 @@ llvm::Value* CodeGenerator::visit(UnaryExprAST& node) {
                 return Builder.CreateFNeg(operandValue, "fnegtmp");
             }
             if (operandValue->getType()->isIntegerTy()) {
-                return Builder.CreateNeg(operandValue, "negtmp");
+                llvm::Value* result = Builder.CreateNeg(operandValue, "negtmp");
+                PrimitiveTypeAST::PrimitiveKind operandKind;
+                if (getValuePrimitiveKind(operandValue, operandKind)) {
+                    setValuePrimitiveKind(result, operandKind);
+                }
+                return result;
             }
             return logError("Unary negation requires numeric operand");
 
