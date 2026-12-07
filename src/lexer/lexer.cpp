@@ -92,6 +92,10 @@ int16_t Lexer::getNextToken() {
         std::string numStr;
         bool isFloat = false;
         do {
+            // `0..n` is a range: the dots belong to the `..` token.
+            if (lastChar == '.' && currentIndex < source.size() && source[currentIndex] == '.') {
+                break;
+            }
             if (lastChar == '.' && !isFloat) {
                 isFloat = true;
             } else if (lastChar == '.' && isFloat) {
@@ -115,6 +119,17 @@ int16_t Lexer::getNextToken() {
             this->currentToken = tok_integer_literal;
             return this->currentToken;
         }
+    }
+
+    if (lastChar == '.' && currentIndex < source.size() && source[currentIndex] == '.') {
+        this->getchar(); // second '.'
+        if (currentIndex < source.size() && source[currentIndex] == '=') {
+            this->getchar();
+            this->currentToken = tok_range_inclusive;
+        } else {
+            this->currentToken = tok_range;
+        }
+        return this->currentToken;
     }
 
     if (lastChar == '/') {

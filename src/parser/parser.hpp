@@ -22,6 +22,7 @@ class Parser {
 		std::unique_ptr<ExprAST> parseBinaryExpression();
 		std::unique_ptr<ExprAST> parseUnaryExpression();
 		std::unique_ptr<ExprAST> parseBinaryOpRHS(int exprPrecedence, std::unique_ptr<ExprAST> lhs);
+		std::unique_ptr<ExprAST> parseRangeBound();
 
 		std::unique_ptr<ExprAST> parsePrimaryExpression();
         std::unique_ptr<IntegerExprAST> parseIntegerValue();
@@ -40,6 +41,7 @@ class Parser {
 		std::unique_ptr<StmtAST> parseAssignment();
 		std::unique_ptr<TypeAST> parseVariableType();
 		std::unique_ptr<StmtAST> parseVariableDeclarationRest(std::unique_ptr<TypeAST> type, const std::string &name);
+		std::unique_ptr<StmtAST> parseRangeForRest(std::unique_ptr<TypeAST> type, const std::string &name);
 		std::unique_ptr<StmtAST> parseDoWhileStatement();
 		std::unique_ptr<StmtAST> parseForStatement();
 		std::unique_ptr<StmtAST> parseSwitchStatement();

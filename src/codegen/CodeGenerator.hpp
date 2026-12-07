@@ -40,6 +40,7 @@ public:
     llvm::Value* visit(PrintStmtAST& node);
     llvm::Value* visit(DoWhileStmtAST& node);
     llvm::Value* visit(ForStmtAST& node);
+    llvm::Value* visit(RangeForStmtAST& node);
     llvm::Value* visit(SwitchStmtAST& node);
     llvm::Value* visit(BreakStmtAST& node);
     llvm::Value* visit(ContinueStmtAST& node);

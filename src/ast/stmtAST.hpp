@@ -161,6 +161,37 @@ class ForStmtAST : public StmtAST {
         std::unique_ptr<StmtAST> body;
 };
 
+// `for (T name : start..end) body`, or `start..=end` to include `end`.
+// The range is loop syntax, not a value: it compiles to a counting loop over an
+// integer type. Both bounds are evaluated once; `end < start` runs zero times.
+class RangeForStmtAST : public StmtAST {
+    public:
+        RangeForStmtAST(std::unique_ptr<TypeAST> type,
+                        const std::string &name,
+                        std::unique_ptr<ExprAST> start,
+                        std::unique_ptr<ExprAST> end,
+                        bool inclusive,
+                        std::unique_ptr<StmtAST> body)
+            : type(std::move(type)), name(name), start(std::move(start)), end(std::move(end)),
+              inclusive(inclusive), body(std::move(body)) {}
+
+        const TypeAST *getType() const { return type.get(); }
+        const std::string &getName() const { return name; }
+        ExprAST *getStart() const { return start.get(); }
+        ExprAST *getEnd() const { return end.get(); }
+        bool isInclusive() const { return inclusive; }
+        StmtAST *getBody() const { return body.get(); }
+        llvm::Value *codegen(CodeGenerator& generator) override;
+
+    private:
+        std::unique_ptr<TypeAST> type;
+        std::string name;
+        std::unique_ptr<ExprAST> start;
+        std::unique_ptr<ExprAST> end;
+        bool inclusive;
+        std::unique_ptr<StmtAST> body;
+};
+
 // One group of `case X:` / `default:` labels followed by the statements they
 // run. Execution falls through into the next section unless it hits `break`.
 struct SwitchSectionAST {

@@ -39,6 +39,10 @@ llvm::Value *ForStmtAST::codegen(CodeGenerator& generator) {
     return generator.visit(*this);
 }
 
+llvm::Value *RangeForStmtAST::codegen(CodeGenerator& generator) {
+    return generator.visit(*this);
+}
+
 llvm::Value *SwitchStmtAST::codegen(CodeGenerator& generator) {
     return generator.visit(*this);
 }

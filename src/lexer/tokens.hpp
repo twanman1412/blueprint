@@ -60,6 +60,8 @@ enum Token : int16_t {
 	tok_not_equal = -301,
 	tok_less_equal = -302,
 	tok_greater_equal = -303,
+	tok_range = -304,           // ..
+	tok_range_inclusive = -305, // ..=
 };
 
 namespace TokenUtils {

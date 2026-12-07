@@ -73,6 +73,16 @@ std::unique_ptr<ExprAST> Parser::parseExpression() {
     return parseBinaryOpRHS(0, std::move(lhs));
 }
 
+// One bound of `a..b` / `a..=b`. Ranges bind looser than arithmetic and tighter
+// than comparisons, so a bound takes only operators from `+`/`-` upward.
+std::unique_ptr<ExprAST> Parser::parseRangeBound() {
+    auto lhs = parseUnaryExpression();
+    if (!lhs) {
+        return nullptr;
+    }
+    return parseBinaryOpRHS(getTokenPrecedence('+'), std::move(lhs));
+}
+
 std::unique_ptr<ExprAST> Parser::parseBinaryExpression() {
     return parseExpression();
 }

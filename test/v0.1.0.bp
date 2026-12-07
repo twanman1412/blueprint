@@ -253,5 +253,66 @@ class PrimitiveSuite : Application {
                     Defaultlogger.logln(j);
             }
         }
+
+        // range loops: 0..n excludes n, 0..=n includes it
+        for (u32 r : 0..3) {
+            Defaultlogger.logln(r);
+        }
+        for (i32 r : -2..=2) {
+            Defaultlogger.logln(r);
+        }
+
+        // bounds are expressions, evaluated once
+        i32 limit = 2;
+        for (i32 r : limit - 1..limit * 2) {
+            limit = 100;
+            Defaultlogger.logln(r);
+        }
+
+        // empty ranges run zero times
+        for (i32 r : 5..5) {
+            Defaultlogger.logln("never");
+        }
+        for (i32 r : 5..=4) {
+            Defaultlogger.logln("never");
+        }
+
+        // assigning to the loop variable does not change the iteration
+        for (i32 r : 0..3) {
+            Defaultlogger.logln(r);
+            r = 10;
+        }
+
+        // a range ending at the type's maximum does not overflow
+        i32 count = 0;
+        for (u8 b : 250..=255) {
+            count = count + 1;
+        }
+        Defaultlogger.logln(count);
+
+        // break and continue
+        for (i32 r : 0..10) {
+            if (r == 1) {
+                continue;
+            }
+            if (r == 4) {
+                break;
+            }
+            Defaultlogger.logln(r);
+        }
+
+        // nested range loops
+        for (i32 row : 1..=2) {
+            for (i32 col : 1..=2) {
+                Defaultlogger.logln(row * 10 + col);
+            }
+        }
+
+        // the loop variable can shadow an outer variable; the outer one is untouched
+        i32 r = 42;
+        for (i32 r : 0..1) {
+            Defaultlogger.logln(r);
+        }
+        Defaultlogger.logln(r);
     }
 }

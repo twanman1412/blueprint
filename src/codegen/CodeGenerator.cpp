@@ -38,6 +38,22 @@ private:
     std::vector<T>& stack;
 };
 
+bool isIntegerPrimitiveKind(PrimitiveTypeAST::PrimitiveKind kind) {
+    switch (kind) {
+        case PrimitiveTypeAST::INT8:
+        case PrimitiveTypeAST::INT16:
+        case PrimitiveTypeAST::INT32:
+        case PrimitiveTypeAST::INT64:
+        case PrimitiveTypeAST::UINT8:
+        case PrimitiveTypeAST::UINT16:
+        case PrimitiveTypeAST::UINT32:
+        case PrimitiveTypeAST::UINT64:
+            return true;
+        default:
+            return false;
+    }
+}
+
 }
 
 class CodeGenerator::VariableScopeGuard {
@@ -1460,6 +1476,100 @@ llvm::Value* CodeGenerator::visit(ForStmtAST& node) {
         return nullptr;
     }
     Builder.CreateBr(conditionBlock);
+
+    Builder.SetInsertPoint(exitBlock);
+
+    return llvm::ConstantInt::getTrue(TheContext);
+}
+
+// Lowers `for (T i : a..b)` to a counting loop. A hidden counter drives the
+// iteration and is copied into `i` at the start of each pass, so assigning to
+// `i` in the body does not change which values come next. The exit test runs
+// before the increment (`c + 1 == b`, or `c == b` for `..=`), so a range that
+// ends at the type's maximum value never overflows.
+llvm::Value* CodeGenerator::visit(RangeForStmtAST& node) {
+    if (!CurrentFunction) {
+        return logError("Range for statement outside of function");
+    }
+
+    const PrimitiveTypeAST* primitiveType = getPrimitiveType(node.getType());
+    if (!primitiveType || !isIntegerPrimitiveKind(primitiveType->getKind())) {
+        return logError("Range loop variable must have an integer type");
+    }
+    const PrimitiveTypeAST::PrimitiveKind kind = primitiveType->getKind();
+    const bool isUnsigned = isUnsignedPrimitiveKind(kind);
+    llvm::Type* counterType = getLLVMType(node.getType());
+
+    // Both bounds are evaluated once, before the loop variable is in scope.
+    auto codegenBound = [&](ExprAST& bound) -> llvm::Value* {
+        const std::optional<unsigned> previousExpectedBits = ExpectedIntegerResultBits;
+        const std::optional<PrimitiveTypeAST::PrimitiveKind> previousExpectedFractionKind = ExpectedFractionResultKind;
+        ExpectedIntegerResultBits = counterType->getIntegerBitWidth();
+        ExpectedFractionResultKind = std::nullopt;
+        llvm::Value* value = bound.codegen(*this);
+        ExpectedIntegerResultBits = previousExpectedBits;
+        ExpectedFractionResultKind = previousExpectedFractionKind;
+        if (!value) {
+            return nullptr;
+        }
+
+        PrimitiveTypeAST::PrimitiveKind boundKind;
+        const bool hasBoundKind = getValuePrimitiveKind(value, boundKind);
+        if ((hasBoundKind && !isIntegerPrimitiveKind(boundKind))
+            || !value->getType()->isIntegerTy() || value->getType()->isIntegerTy(1)) {
+            return logError("Range bounds must be integers");
+        }
+        return castValueToType(value, counterType);
+    };
+
+    llvm::Value* startValue = codegenBound(*node.getStart());
+    if (!startValue) {
+        return nullptr;
+    }
+    llvm::Value* endValue = codegenBound(*node.getEnd());
+    if (!endValue) {
+        return nullptr;
+    }
+
+    VariableScopeGuard scope(*this);
+
+    llvm::AllocaInst* counterAlloca = createEntryBlockAlloca(CurrentFunction, counterType, node.getName() + ".counter");
+    llvm::AllocaInst* variableAlloca = createEntryBlockAlloca(CurrentFunction, counterType, node.getName());
+    Builder.CreateStore(startValue, counterAlloca);
+
+    llvm::BasicBlock* bodyBlock = llvm::BasicBlock::Create(TheContext, "range.body", CurrentFunction);
+    llvm::BasicBlock* stepBlock = llvm::BasicBlock::Create(TheContext, "range.step", CurrentFunction);
+    llvm::BasicBlock* exitBlock = llvm::BasicBlock::Create(TheContext, "range.end", CurrentFunction);
+
+    llvm::CmpInst::Predicate emptyPredicate;
+    if (node.isInclusive()) {
+        emptyPredicate = isUnsigned ? llvm::CmpInst::ICMP_UGT : llvm::CmpInst::ICMP_SGT;
+    } else {
+        emptyPredicate = isUnsigned ? llvm::CmpInst::ICMP_UGE : llvm::CmpInst::ICMP_SGE;
+    }
+    llvm::Value* isEmpty = Builder.CreateICmp(emptyPredicate, startValue, endValue, "range.empty");
+    Builder.CreateCondBr(isEmpty, exitBlock, bodyBlock);
+
+    Builder.SetInsertPoint(bodyBlock);
+    llvm::Value* currentValue = Builder.CreateLoad(counterType, counterAlloca, node.getName() + ".cur");
+    Builder.CreateStore(currentValue, variableAlloca);
+    setNamedValue(node.getName(), variableAlloca);
+    setNamedPrimitiveKind(node.getName(), kind);
+    if (!codegenLoopBody(*node.getBody(), exitBlock, stepBlock)) {
+        return nullptr;
+    }
+    if (!isCurrentBlockTerminated()) {
+        Builder.CreateBr(stepBlock);
+    }
+
+    Builder.SetInsertPoint(stepBlock);
+    llvm::Value* counterValue = Builder.CreateLoad(counterType, counterAlloca, node.getName() + ".counter.val");
+    llvm::Value* nextValue = Builder.CreateAdd(counterValue, llvm::ConstantInt::get(counterType, 1), node.getName() + ".next");
+    Builder.CreateStore(nextValue, counterAlloca);
+    llvm::Value* isLast = node.isInclusive()
+        ? Builder.CreateICmpEQ(counterValue, endValue, "range.last")
+        : Builder.CreateICmpEQ(nextValue, endValue, "range.last");
+    Builder.CreateCondBr(isLast, exitBlock, bodyBlock);
 
     Builder.SetInsertPoint(exitBlock);
 

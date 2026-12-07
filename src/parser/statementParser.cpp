@@ -225,6 +225,40 @@ std::unique_ptr<StmtAST> Parser::parseVariableDeclarationRest(std::unique_ptr<Ty
     return std::make_unique<VarDeclStmtAST>(std::move(type), name, std::move(initializer));
 }
 
+// Parses `start..end) body` or `start..=end) body` after `for (T name :`.
+std::unique_ptr<StmtAST> Parser::parseRangeForRest(std::unique_ptr<TypeAST> type, const std::string &name) {
+    auto start = parseRangeBound();
+    if (!start) {
+        return nullptr;
+    }
+
+    const int16_t rangeToken = lexer.getCurrentToken();
+    if (rangeToken != tok_range && rangeToken != tok_range_inclusive) {
+        std::cerr << "Error: Expected '..' or '..=' in range loop over '" << name << "'." << std::endl;
+        return nullptr;
+    }
+
+    lexer.getNextToken();
+    auto end = parseRangeBound();
+    if (!end) {
+        return nullptr;
+    }
+
+    if (lexer.getCurrentToken() != ')') {
+        std::cerr << "Error: Expected ')' after range in for loop." << std::endl;
+        return nullptr;
+    }
+    lexer.getNextToken();
+
+    auto body = parseStatement();
+    if (!body) {
+        return nullptr;
+    }
+
+    return std::make_unique<RangeForStmtAST>(std::move(type), name, std::move(start), std::move(end),
+                                             rangeToken == tok_range_inclusive, std::move(body));
+}
+
 // Parses `name = value` or `name[index] = value`, starting at the identifier.
 // Stops at the token after the value: the caller checks for `;` (or `)` in a
 // for-loop update clause).
@@ -308,6 +342,7 @@ std::unique_ptr<StmtAST> Parser::parseDoWhileStatement() {
 
 // for (<init>; <condition>; <update>) <statement>
 // init is a variable declaration or an assignment; every part may be empty.
+// for (<type> <name> : <start>..<end>) <statement> is a range loop.
 std::unique_ptr<StmtAST> Parser::parseForStatement() {
     if (lexer.getNextToken() != '(') {
         std::cerr << "Error: Expected '(' after for." << std::endl;
@@ -320,7 +355,22 @@ std::unique_ptr<StmtAST> Parser::parseForStatement() {
     if (currentToken == ';') {
         lexer.getNextToken();
     } else if (TokenUtils::isPrimitiveTypeToken(currentToken)) {
-        init = parseStatement(); // a variable declaration, consumes its ';'
+        auto variableType = parseVariableType();
+        if (!variableType) {
+            return nullptr;
+        }
+        if (lexer.getCurrentToken() != tok_identifier) {
+            std::cerr << "Error: Expected variable name identifier in for loop." << std::endl;
+            return nullptr;
+        }
+        const std::string variableName = lexer.getIdentifierName();
+
+        if (lexer.getNextToken() == ':') {
+            lexer.getNextToken();
+            return parseRangeForRest(std::move(variableType), variableName);
+        }
+
+        init = parseVariableDeclarationRest(std::move(variableType), variableName); // consumes its ';'
         if (!init) {
             return nullptr;
         }
