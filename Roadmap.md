@@ -18,8 +18,10 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 - [x] **Fractional Types:** Native support for `fr32` and `fr64` (numerator/denominator logic) and their arithmetic promotion rules.
 - [x] **Strings:** Implementation of the `str` type and string literals.
 - [x] **Arrays:** Fixed-size array syntax (`T[]`), initialization literals, and index access.
-- [ ] **Control Flow II:** `do-while`, C-style `for`, range `for (u32 i : 0..n)` / `0..=n` over integers, for-each over arrays, and `switch` (integer/`char`/`str` constants, C fall-through). Ranges are generalized to `Range<T>` / `Iterable` in v1.6.
-- [ ] **Precedence Table:** Parse with the precedence and associativity table in `syntax.md` (bitwise above comparisons, non-associative comparisons, `??` above comparisons). Assignment is a statement, not an expression.
+- [ ] **Control Flow II:** `do-while`, C-style `for`, and `switch` (integer/`char`/`str` constants, C fall-through).
+- [ ] **Range Loops:** `for (u32 i : 0..n)` and `0..=n` over integers, where the range is part of the loop syntax and compiles to a counting loop; it is not a value yet (it becomes a `Range<T>` in v1.6).
+- [ ] **Array Loops:** `for (i32 x : arr)` over arrays (and `str`, by character), built into the syntax as a counting loop over the indices (it becomes an ordinary `Iterable<T>` loop in v1.6).
+- [ ] **Precedence Table:** Parse with the precedence and associativity table in `syntax.md` (bitwise above comparisons, non-associative comparisons). Assignment is a statement, not an expression. Operators added later (`??` in v0.3, `==>` / `<==>` in v1.2) take the place the table gives them.
 - [ ] **Integer Semantics:** Overflow, division by zero and `MIN / -1` are checked and abort with a message (they become contract violations in v1.5). `/` truncates toward zero; `%` takes the sign of the dividend.
 - [ ] **Bitwise Operators:** `&`, `|`, `^`, `~`, `<<`, `>>` on integers (shift amount checked against the bit width), and non-short-circuit `&`, `|`, `^` on `bool`.
 - [ ] **Conversion Rules:** Only lossless widening is implicit (`i32` to `i64`, `u8` to `i16`, ...). Narrowing needs an explicit, range-checked cast `(i8) x`. This replaces the current implicit narrowing (`i8 x = someI16;`).
@@ -31,14 +33,14 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 
 ### v0.2.0: Object-Oriented Core
 - [ ] **Classes:** Syntax for `class`, fields (with initializers and multi-declarators), and methods.
-- [ ] **Static Members:** `static` methods and fields; entry point `public static void main(str[] args)`.
+- [ ] **Static Members:** `static` methods and fields; entry point `public static void main(str[] args)` in a class that lists `Application` (built in until it becomes a real blueprint in v1.0).
 - [ ] **Constructors:** Object initialization logic and memory allocation; non-null fields must be assigned by the end of every constructor.
 - [ ] **Visibility:** Access modifiers (`public`, `private`, `protected`); members without a modifier are `private`.
 - [ ] **References:** `this` keyword and reference handling.
-- [ ] **Inheritance:** Single class inheritance with the superclass first in the `:` list, implicit `Object` root class (P2), `super(...)` calls, and `abstract` classes (no abstract methods, P3).
+- [ ] **Inheritance:** Single class inheritance with the superclass first in the `:` list, implicit `Object` root class (built in until it moves to `std.core` in v1.1), `super(...)` calls, and `abstract` classes (no abstract methods).
 - [ ] **Virtual Dispatch:** All instance methods are virtual; `final` methods and classes.
-- [ ] **Overloading:** Several methods with one name; exact match, then one lossless widening per argument, otherwise an ambiguity error. No default parameters, named arguments or varargs (P5).
-- [ ] **Reference Equality:** `==` on objects compares identity (`Object`'s `Eq<self>`); `typeName()`.
+- [ ] **Overloading:** Several methods with one name; exact match, then one lossless widening per argument, otherwise an ambiguity error. No default parameters, named arguments or varargs.
+- [ ] **Reference Equality:** `==` on objects compares identity (it becomes `Object`'s `Eq<self>` in v1.5); `typeName()`.
 
 ### v0.3.0: Memory & Safety
 - [ ] **Reference Counting:** Atomic retain/release, with immediate destruction at count zero; fields are released in reverse declaration order.
@@ -51,7 +53,7 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 ### v0.4.0: Generics & Inference
 - [ ] **Generics:** Type parameter syntax (`<T>`) for classes, compiled by monomorphization.
 - [ ] **Generic Methods:** Type parameters at the method level, with type-argument inference from the arguments.
-- [ ] **Generic Arrays:** `T[]`, `new T?[n]` and the fill form for type parameters; arrays and generics are invariant; nullable type arguments (`List<str?>`).
+- [ ] **Generic Arrays:** `T[]`, `new T?[n]` and the fill form for type parameters; arrays and generics are invariant; nullable type arguments (`Box<str?>`).
 - [ ] **Inference:** `var` for local variable type deduction, and the diamond form `new Box<>()`.
 - [ ] **Weak References:** `WeakReference<T>` for breaking cycles by hand (moved from v0.3: it needs generics).
 
@@ -62,10 +64,12 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 
 ### v1.0.0: Blueprint Architecture
 - [ ] **Blueprint Definition:** Syntax for defining `blueprint` (methods only, no fields; blueprints never list `Object`).
+- [ ] **Method Signatures:** `input:` parameter types and `output:` return type (an omitted `output` means `void`), moved from the contract releases: a blueprint method can't be declared without them.
+- [ ] **`Application`:** The built-in entry point becomes an ordinary blueprint.
 - [ ] **Implementation:** Logic for classes to implement blueprints; a class that leaves a blueprint method unimplemented must be `abstract`.
 - [ ] **Multiple Inheritance:** Implementing several blueprints, and blueprint inheritance (`blueprint B : A`); a shared ancestor reached along two paths is one blueprint.
-- [ ] **`self` Type:** `self` keyword in blueprints and classes (moved from the operation blueprints: bounds like `Ord<self>` and blueprints like `Clonable` need it); `implement` blocks follow in v1.5.
-- [ ] **Bounded Generics:** Bounds on type parameters, several bounds joined with `&` (`<T : Ord<self> & Serializable>`).
+- [ ] **`self` Type:** `self` keyword in blueprints and classes (moved from the operation blueprints: blueprints that refer to their implementing type, like `Clonable`, need it); `implement` blocks follow in v1.5.
+- [ ] **Bounded Generics:** Bounds on type parameters, several bounds joined with `&` (`<T : Drawable & Resizable>`); operation bounds like `Ord<self>` follow in v1.5.
 - [ ] **Static Requirements:** `static` blueprint methods, callable through a class or a bounded type parameter (`T.parse(s)`), never through a blueprint name.
 
 ### v1.1.0: Module System
@@ -74,6 +78,7 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 - [ ] **Whole-Program Compilation:** All sources, dependencies and the standard library are compiled together; import cycles are allowed.
 - [ ] **Exports:** `export` declarations and `export { ... }` blocks decide what a file exposes; unexported names are file-private (except for a `.bp` file and its matching `.bpf`).
 - [ ] **File Separation:** Handling of definition files (`.bpf`) vs implementation files (`.bp`).
+- [ ] **`std.core` Bundle:** The built-ins so far (`Object`, `Application`, `Logger` / `DefaultLogger`) move into a real `std.core` bundle.
 - [ ] **Bundles:** Manifest parsing (name, version, dependencies; no export list). A file belongs to the bundle of the nearest `bundle.manifest` in its directory or a parent directory.
 - [ ] **Explicit Dependencies:** Nothing is linked in implicitly, not even `std.core`: every bundle lists it in its manifest like any other dependency, and `std.core` itself is built from its own listed sub-bundles. Listing `std.core` makes its names available in every file of the bundle without an import. A standalone file (no manifest above it) must import `std.core` itself, or a bundle that depends on it. Names from any other bundle are always imported per file.
 
@@ -81,23 +86,22 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 - [ ] **Pure Methods:** `pure` modifier (explicit, part of the API) with static purity checking; inferred purity for constructors; no objects with destructors in pure code; overrides of pure methods stay pure. Comes first: contracts call methods from the start.
 - [ ] **What Contracts Reference:** Parameters, `this`, and pure methods of the blueprint, its ancestors and the parameter types.
 - [ ] **Requires Clause:** Parser and runtime injector for `requires` checks, on every call including recursive ones. Until v2.2 a violation prints a message and aborts.
-- [ ] **Input Spec:** Syntax for `input:` parameter definitions within blueprints.
 - [ ] **Implication Operators:** `==>` and `<==>` as ordinary `bool` operators.
 - [ ] **Default Values:** `default` guards (e.g. `default: n == 0 ==> 0`), evaluated after `requires`, to bypass the implementation; the first top-level `==>` separates condition and value.
 - [ ] **Combined Contracts:** A method specified by several blueprints (or refined by a sub-blueprint) gets `req_A && req_B`; the violation message names the blueprint the failing clause came from.
 - [ ] **Constructor Specs:** `public new(params) { input: ...; requires: ...; }` in blueprints; implementing classes must have the matching constructor, with the `requires` injected.
+- [ ] **Contract Listing:** `--debug-contracts` shows the contracts injected at each call (moved from v3.1: later releases refer to it).
 - [ ] **Proven Violations:** Compile errors only for violations proven by constant folding and simple interval reasoning: unreachable defaults, constant arguments that break `requires`.
 
 ### v1.3.0: Contracts - Postconditions
 - [ ] **Ensures Clause:** Parser and runtime injector for `ensures` checks, applied to default values as well as implementation results; combined as `ens_A && ens_B`.
-- [ ] **Output Spec:** Syntax for `output:` return definitions; an omitted `output` means `void`.
 - [ ] **Return Values:** Access to the return value within the contract (using the method name).
 - [ ] **Old Values:** `old(e)`, evaluated on entry and kept for the postcondition; references are kept, not copied; only in `ensures`.
 - [ ] **Constructor Postconditions:** `ensures` of constructor specs, checked at constructor exit.
 
 ### v1.4.0: Advanced Specifications
 - [ ] **Invariants:** Blueprint `invariant` clauses, checked at the end of every constructor and before/after calls from outside the object, not on calls through `this`.
-- [ ] **Quantifiers:** `forall` / `exists` over ranges (`forall i in 0..n ==> P`) and arrays (`forall x in xs ==> P`), with loop generation for runtime checks (generalized to any `Iterable` in v1.6). Unbounded `forall x: T ==> P` as a law: never checked at runtime, listed by `--debug-contracts`.
+- [ ] **Quantifiers:** `forall` / `exists` over integer bounds (`forall i in 0..n ==> P`, where `0..n` is syntax, as in v0.1 range loops, not yet a `Range` value) and arrays (`forall x in xs ==> P`), with counting loops generated for runtime checks (generalized to any `Iterable` in v1.6). Unbounded `forall x: T ==> P` as a law: never checked at runtime, listed by `--debug-contracts`.
 - [ ] **Overloading:** Explicit `overload` set definition in blueprints and mapping to implementation methods.
 
 ### v1.5.0: Operation Blueprints
@@ -114,13 +118,15 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 - [ ] **Operation Bounds:** Generic bounds such as `T : Sum<self>`, satisfied when the operation resolves (including widening of the other operand), with the instance chosen at the call site. Scoped instances only satisfy bounds of generic methods, never type parameters of generic classes or blueprints.
 
 ### v1.6.0: Core Library
-*Moved forward from v3.0 (and the iteration blueprints from v2.0): the primitive types get their full `std.core` API as soon as operations, overload sets and laws exist.*
+*Moved forward from v3.0 (the iteration blueprints from v2.0): the primitive types get their full `std.core` API as soon as operations, overload sets and laws exist.*
 - [ ] **Object Blueprints:** `Printable`, `Hashable` (with its law) and `Clonable` in `std.core`; `Object.typeName()`. Every primitive and `str` implements `Hashable` and `Printable`.
 - [ ] **Printable Everywhere:** `str : Sum<Printable>` (`"Count: " + n` for any `Printable`), and `Logger` / `DefaultLogger` taking `Printable`, replacing the v0.1 primitive-only versions.
 - [ ] **Numeric Members:** `MIN_VALUE` / `MAX_VALUE`, `NaN` / `INFINITY`, `isNaN()` / `isFinite()`, and the read-only `numerator` / `denominator` fields of fractions.
 - [ ] **`char` Helpers:** `isDigit()`, `isLetter()`, `isWhitespace()`, `toUpperCase()`, `toLowerCase()`.
 - [ ] **`str` API:** `byteLength`, `substring`, `indexOf` (overload set), `contains`, `startsWith`, `endsWith`, `split`, `trim`, `isEmpty`, `toUpperCase` / `toLowerCase`, `toChars`, `toBytes`, `fromChars`, all with their contracts.
-- [ ] **Iteration:** `Iterable<T>` / `Iterator<T>` drive for-each loops and quantifiers; `T[]` and `str` are `Iterable`; `Range<T>` for `T : Step & Ord<self>` replaces the integer-only ranges of v0.1.
+- [ ] **Iteration:** `Iterable<T>` / `Iterator<T>`; `T[]` and `str` are `Iterable`; `Range<T>` (`a..b`, `a..=b`) as a value for `T : Step & Ord<self>`.
+- [ ] **For-Each Loops:** The built-in array loops of v0.1 become ordinary `Iterable<T>` loops, so `for (x : xs)` works over any `Iterable`, including user classes; the counting-loop lowering stays as an optimization for arrays and `str`.
+- [ ] **Ranges as Values:** The range syntax of v0.1 loops and v1.4 quantifiers becomes a `Range<T>` expression (`Range<i32> r = -5..5;`), so range loops and quantifiers work over any `Iterable`, including ranges of `char` and user types; the counting-loop lowering stays as an optimization for integer ranges.
 - [ ] **Migration:** Bring `stdlib/core` in line with the current design (remove `String`, `Equatable` and `Comparable` in favour of `str`, `Eq` and `Ord`).
 
 ---
@@ -169,7 +175,7 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 - [ ] **Migration:** Bring the remaining `stdlib/` bundles (`io`, `math`, `text`, `time`, `network`, `concurrent`) in line with the current design.
 
 ### v3.1.0: Compilation Polish
-- [ ] **Contract Modes:** `--contracts=on|off` and `--debug-contracts`. `off` removes all runtime checks, built-in ones included (undefined behaviour on violation); `default` clauses always run.
+- [ ] **Contract Modes:** `--contracts=on|off`. `off` removes all runtime checks, built-in ones included (undefined behaviour on violation); `default` clauses always run.
 - [ ] **Static Analysis:** An SMT solver finds counterexamples (proven violations become compile errors) and proves checks redundant (removing them). It never rejects a program that isn't proven wrong.
 - [ ] **Diagnostics:** Final format of compile-time and runtime contract violation messages.
 
