@@ -76,8 +76,8 @@ private:
     std::map<const llvm::Value*, PrimitiveTypeAST::PrimitiveKind> ValuePrimitiveKinds;
     std::map<std::string, PrimitiveTypeAST::PrimitiveKind> NamedArrayElementKinds;
     std::map<std::string, llvm::ArrayType*> NamedArrayTypes;
-    std::optional<unsigned> ExpectedIntegerResultBits;
-    std::optional<PrimitiveTypeAST::PrimitiveKind> ExpectedFractionResultKind;
+    // Type of the place the expression being generated is stored in, if any.
+    std::optional<PrimitiveTypeAST::PrimitiveKind> ExpectedResultKind;
     llvm::Function* CurrentFunction;
 
     // Innermost-last stack of the blocks `break` and `continue` jump to.
@@ -123,6 +123,7 @@ private:
                                      bool isUnsigned,
                                      const std::function<llvm::Value*(llvm::Value*)>& valueAt,
                                      StmtAST& body);
+    llvm::Value* codegenWithExpectedType(ExprAST& expr, PrimitiveTypeAST::PrimitiveKind kind);
     llvm::Value* codegenCondition(ExprAST& condition, const char* context);
     llvm::Value* codegenShortCircuit(BinaryExprAST& node);
     const PrimitiveTypeAST* getPrimitiveType(const TypeAST* typeAST) const;

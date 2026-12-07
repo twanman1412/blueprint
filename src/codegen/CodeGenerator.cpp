@@ -55,6 +55,18 @@ bool isIntegerPrimitiveKind(PrimitiveTypeAST::PrimitiveKind kind) {
     }
 }
 
+unsigned getIntegerBitWidth(PrimitiveTypeAST::PrimitiveKind kind) {
+    switch (kind) {
+        case PrimitiveTypeAST::INT8:
+        case PrimitiveTypeAST::UINT8: return 8;
+        case PrimitiveTypeAST::INT16:
+        case PrimitiveTypeAST::UINT16: return 16;
+        case PrimitiveTypeAST::INT32:
+        case PrimitiveTypeAST::UINT32: return 32;
+        default: return 64;
+    }
+}
+
 const char* getIntegerTypeName(PrimitiveTypeAST::PrimitiveKind kind) {
     switch (kind) {
         case PrimitiveTypeAST::INT8: return "i8";
@@ -99,7 +111,7 @@ private:
 };
 
 CodeGenerator::CodeGenerator()
-    : TheContext(), Builder(TheContext), TheModule(nullptr), NamedValues(), NamedPrimitiveKinds(), ValuePrimitiveKinds(), ExpectedIntegerResultBits(std::nullopt), ExpectedFractionResultKind(std::nullopt), CurrentFunction(nullptr), CurrentClassName(), CurrentClassIsApplication(false) {
+    : TheContext(), Builder(TheContext), TheModule(nullptr), NamedValues(), NamedPrimitiveKinds(), ValuePrimitiveKinds(), ExpectedResultKind(std::nullopt), CurrentFunction(nullptr), CurrentClassName(), CurrentClassIsApplication(false) {
     TheModule = std::make_unique<llvm::Module>("BluePrint", TheContext);
 }
 
@@ -390,7 +402,7 @@ llvm::Value* CodeGenerator::createFractionArithmetic(int op, llvm::Value* leftVa
     if (rightHasKind && rightKind == PrimitiveTypeAST::FRACTIONAL64) {
         targetKind = PrimitiveTypeAST::FRACTIONAL64;
     }
-    if (ExpectedFractionResultKind.has_value() && ExpectedFractionResultKind.value() == PrimitiveTypeAST::FRACTIONAL64) {
+    if (ExpectedResultKind == PrimitiveTypeAST::FRACTIONAL64) {
         targetKind = PrimitiveTypeAST::FRACTIONAL64;
     }
 
@@ -999,8 +1011,8 @@ void CodeGenerator::chooseIntegerOperationType(llvm::Value* left, llvm::Value* r
     const unsigned leftBits = left->getType()->getIntegerBitWidth();
     const unsigned rightBits = right->getType()->getIntegerBitWidth();
     bits = std::max(leftBits, rightBits);
-    if (ExpectedIntegerResultBits.has_value()) {
-        bits = std::max(bits, *ExpectedIntegerResultBits);
+    if (ExpectedResultKind.has_value() && isIntegerPrimitiveKind(*ExpectedResultKind)) {
+        bits = std::max(bits, getIntegerBitWidth(*ExpectedResultKind));
     }
 
     const bool leftUnsigned = isUnsignedValue(left);
@@ -1012,6 +1024,17 @@ void CodeGenerator::chooseIntegerOperationType(llvm::Value* left, llvm::Value* r
             bits *= 2;
         }
     }
+}
+
+// Generates `expr` for a place of type `kind` (a variable, array element or
+// loop bound). Integer arithmetic then runs at least at that width, and `/` of
+// integers gives a fraction when `kind` is one. The result is not converted.
+llvm::Value* CodeGenerator::codegenWithExpectedType(ExprAST& expr, PrimitiveTypeAST::PrimitiveKind kind) {
+    const std::optional<PrimitiveTypeAST::PrimitiveKind> previousKind = ExpectedResultKind;
+    ExpectedResultKind = kind;
+    llvm::Value* value = expr.codegen(*this);
+    ExpectedResultKind = previousKind;
+    return value;
 }
 
 // Casts integer operands `left` and `right` to the type
@@ -1129,7 +1152,7 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
         case BinaryExprAST::MINUS:
         case BinaryExprAST::MULTIPLY:
         case BinaryExprAST::DIVIDE: {
-            const bool expectsFractionResult = ExpectedFractionResultKind.has_value() && node.getOp() == BinaryExprAST::DIVIDE && !hasFloatOperand;
+            const bool expectsFractionResult = ExpectedResultKind.has_value() && isFractionalPrimitiveKind(*ExpectedResultKind) && node.getOp() == BinaryExprAST::DIVIDE && !hasFloatOperand;
             if ((hasFractionalOperand || expectsFractionResult) && !hasFloatOperand) {
                 llvm::Value* result = createFractionArithmetic(node.getOp(), leftValue, rightValue);
                 if (!result) {
@@ -1368,19 +1391,15 @@ llvm::Value* CodeGenerator::visit(VarDeclStmtAST& node) {
 
         if (const auto* literal = dynamic_cast<const ArrayLiteralExprAST*>(node.getInitializer())) {
             arraySize = literal->getElements().size();
-            const std::optional<unsigned> prevBits = ExpectedIntegerResultBits;
-            if (elemLLVMType->isIntegerTy() && !elemLLVMType->isIntegerTy(1))
-                ExpectedIntegerResultBits = elemLLVMType->getIntegerBitWidth();
-            else
-                ExpectedIntegerResultBits = std::nullopt;
+            const PrimitiveTypeAST* elementType = getPrimitiveType(arrTypeAST->getElementType());
+            if (!elementType) return logError("Invalid array element type");
             for (const auto& elem : literal->getElements()) {
-                llvm::Value* val = elem->codegen(*this);
-                if (!val) { ExpectedIntegerResultBits = prevBits; return nullptr; }
+                llvm::Value* val = codegenWithExpectedType(*elem, elementType->getKind());
+                if (!val) return nullptr;
                 val = castValueToType(val, elemLLVMType);
-                if (!val) { ExpectedIntegerResultBits = prevBits; return logError("Array literal element type mismatch"); }
+                if (!val) return logError("Array literal element type mismatch");
                 initValues.push_back(val);
             }
-            ExpectedIntegerResultBits = prevBits;
         } else if (const auto* newExpr = dynamic_cast<const ArrayNewExprAST*>(node.getInitializer())) {
             const auto* sizeInt = dynamic_cast<const IntegerExprAST*>(newExpr->getSize());
             if (!sizeInt) return logError("Array size must be an integer literal");
@@ -1421,24 +1440,10 @@ llvm::Value* CodeGenerator::visit(VarDeclStmtAST& node) {
 
     llvm::Value* initValue = nullptr;
     if (node.getInitializer()) {
-        const std::optional<unsigned> previousExpectedBits = ExpectedIntegerResultBits;
-        const std::optional<PrimitiveTypeAST::PrimitiveKind> previousExpectedFractionKind = ExpectedFractionResultKind;
-        if (variableType->isIntegerTy() && !variableType->isIntegerTy(1)) {
-            ExpectedIntegerResultBits = variableType->getIntegerBitWidth();
-        } else {
-            ExpectedIntegerResultBits = std::nullopt;
+        if (!primitiveType) {
+            return logError("Invalid variable type");
         }
-
-        if (primitiveType && isFractionalPrimitiveKind(primitiveType->getKind())) {
-            ExpectedFractionResultKind = primitiveType->getKind();
-        } else {
-            ExpectedFractionResultKind = std::nullopt;
-        }
-
-        initValue = node.getInitializer()->codegen(*this);
-
-        ExpectedIntegerResultBits = previousExpectedBits;
-        ExpectedFractionResultKind = previousExpectedFractionKind;
+        initValue = codegenWithExpectedType(*node.getInitializer(), primitiveType->getKind());
         if (!initValue) {
             return nullptr;
         }
@@ -1464,26 +1469,12 @@ llvm::Value* CodeGenerator::visit(AssignmentStmtAST& node) {
         return logError("Assignment to unknown variable");
     }
 
-    const std::optional<unsigned> previousExpectedBits = ExpectedIntegerResultBits;
-    const std::optional<PrimitiveTypeAST::PrimitiveKind> previousExpectedFractionKind = ExpectedFractionResultKind;
     PrimitiveTypeAST::PrimitiveKind variableKind;
-    const bool hasVariableKind = getNamedPrimitiveKind(node.getName(), variableKind);
-    if (variableAlloca->getAllocatedType()->isIntegerTy() && !variableAlloca->getAllocatedType()->isIntegerTy(1)) {
-        ExpectedIntegerResultBits = variableAlloca->getAllocatedType()->getIntegerBitWidth();
-    } else {
-        ExpectedIntegerResultBits = std::nullopt;
+    if (!getNamedPrimitiveKind(node.getName(), variableKind)) {
+        return logError("Assignment to a variable that is not a primitive value");
     }
 
-    if (hasVariableKind && isFractionalPrimitiveKind(variableKind)) {
-        ExpectedFractionResultKind = variableKind;
-    } else {
-        ExpectedFractionResultKind = std::nullopt;
-    }
-
-    llvm::Value* assignedValue = node.getValue()->codegen(*this);
-
-    ExpectedIntegerResultBits = previousExpectedBits;
-    ExpectedFractionResultKind = previousExpectedFractionKind;
+    llvm::Value* assignedValue = codegenWithExpectedType(*node.getValue(), variableKind);
     if (!assignedValue) {
         return nullptr;
     }
@@ -1869,13 +1860,7 @@ llvm::Value* CodeGenerator::visit(RangeForStmtAST& node) {
 
     // Both bounds are evaluated once, before the loop variable is in scope.
     auto codegenBound = [&](ExprAST& bound) -> llvm::Value* {
-        const std::optional<unsigned> previousExpectedBits = ExpectedIntegerResultBits;
-        const std::optional<PrimitiveTypeAST::PrimitiveKind> previousExpectedFractionKind = ExpectedFractionResultKind;
-        ExpectedIntegerResultBits = counterType->getIntegerBitWidth();
-        ExpectedFractionResultKind = std::nullopt;
-        llvm::Value* value = bound.codegen(*this);
-        ExpectedIntegerResultBits = previousExpectedBits;
-        ExpectedFractionResultKind = previousExpectedFractionKind;
+        llvm::Value* value = codegenWithExpectedType(bound, kind);
         if (!value) {
             return nullptr;
         }
@@ -2268,14 +2253,10 @@ llvm::Value* CodeGenerator::visit(IndexAssignStmtAST& node) {
     if (!idxVal) return nullptr;
     idxVal = castValueToType(idxVal, llvm::Type::getInt64Ty(TheContext));
 
-    const std::optional<unsigned> prevBits = ExpectedIntegerResultBits;
-    if (arrType->getElementType()->isIntegerTy() && !arrType->getElementType()->isIntegerTy(1))
-        ExpectedIntegerResultBits = arrType->getElementType()->getIntegerBitWidth();
-    else
-        ExpectedIntegerResultBits = std::nullopt;
+    auto elementKindIt = NamedArrayElementKinds.find(node.getName());
+    if (elementKindIt == NamedArrayElementKinds.end()) return logError("Array element type is unknown");
 
-    llvm::Value* val = node.getValue()->codegen(*this);
-    ExpectedIntegerResultBits = prevBits;
+    llvm::Value* val = codegenWithExpectedType(*node.getValue(), elementKindIt->second);
     if (!val) return nullptr;
     val = castValueToType(val, arrType->getElementType());
     if (!val) return logError("Cannot cast value to array element type");
