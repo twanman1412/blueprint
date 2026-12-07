@@ -1,0 +1,7 @@
+// expect: Error: Value out of range in cast from u32 to i32
+class AbortTest : Application {
+    public void main() {
+        u32 big = 4000000000;
+        i32 x = (i32) big;
+    }
+}

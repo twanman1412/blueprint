@@ -16,8 +16,8 @@ class PrimitiveSuite : Application {
         i16 upfromi8 = a;
         i32 upfromi16 = b;
         i64 upfromi32 = c;
-        i8 downfromi16 = b;
-        i16 downfromi32 = c;
+        i8 downfromi16 = (i8) (b / 1000);  // narrowing needs a cast, range-checked at runtime
+        i16 downfromi32 = (i16) (c / 10);
 
         i32 mixsi = a + f;
         i64 mixsiwide = d + g;
@@ -31,11 +31,11 @@ class PrimitiveSuite : Application {
         i16 mixmods = b % a;
 
         i32 assignfromu8 = e;
-        u8 assignfromi8 = a;
-        u32 assignfromi16 = b;
-        i16 assignfromu32 = g;
-        i64 assignfromu64 = h;
-        u64 assignfromi64 = d;
+        u8 assignfromi8 = (u8) (a + 10);
+        u32 assignfromi16 = (u32) (b + 32767);
+        i16 assignfromu32 = (i16) (g / 1000000);
+        i64 assignfromu64 = (i64) h;
+        u64 assignfromi64 = (u64) d;
 
         Defaultlogger.logln(a);
         Defaultlogger.logln(b);
@@ -93,7 +93,7 @@ class PrimitiveSuite : Application {
         bool frCmpInt = frA == 1;
 
         fr64 frAssignedWide = frA;
-        fr32 frAssignedNarrow = frWideA;
+        fr32 frAssignedNarrow = (fr32) frWideA;
 
         Defaultlogger.logln(frA);
         Defaultlogger.logln(frB);
@@ -467,5 +467,36 @@ class PrimitiveSuite : Application {
         Defaultlogger.logln(yes | no);          // true
         Defaultlogger.logln(yes ^ yes);         // false
         Defaultlogger.logln((zero == 0) | (10 / (zero + 1) > 1)); // true: both sides run (| binds tighter than ==)
+
+        // conversions: only lossless widening is implicit, anything else is a checked cast
+        i32 three = 3;
+        i64 wideThree = three;
+        f64 floatThree = three;
+        fr64 fractionThree = three;
+        Defaultlogger.logln(wideThree);         // 3
+        Defaultlogger.logln(floatThree);        // 3.000000
+        Defaultlogger.logln(fractionThree);     // 3/1
+        u8 twoFifty = 250;
+        i32 bothWiden = twoFifty + twoFifty;
+        Defaultlogger.logln(bothWiden);         // 500: computed as i32, the type it is stored in
+        i32 hundredTwenty = 120;
+        Defaultlogger.logln((i8) hundredTwenty); // 120
+        Defaultlogger.logln((u8) (minusOne + 2)); // 1
+        Defaultlogger.logln((i8) hundredTwenty + 7); // 127: the cast binds tighter than +, so this is i8 addition
+        f64 almostFour = 3.99;
+        f64 minusAlmostFour = -3.99;
+        Defaultlogger.logln((i32) almostFour);  // 3: truncates toward zero
+        Defaultlogger.logln((i32) minusAlmostFour); // -3
+        Defaultlogger.logln((f32) almostFour);  // 3.990000
+        fr64 sevenHalves = 7/2;
+        Defaultlogger.logln((i32) sevenHalves); // 3
+        Defaultlogger.logln((f64) sevenHalves); // 3.500000
+        Defaultlogger.logln((fr32) sevenHalves); // 7/2
+        char letter = 'A';
+        u32 nextCode = (u32) letter + 1;
+        Defaultlogger.logln(nextCode);          // 66
+        Defaultlogger.logln((char) nextCode);   // B
+        u8 maxByte = 255;                       // a literal converts when the type holds it
+        Defaultlogger.logln(maxByte);           // 255
     }
 }

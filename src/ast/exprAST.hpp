@@ -102,6 +102,19 @@ class IdentifierExprAST : public ExprAST {
         std::string name;
 };
 
+// `(T) operand`: an explicit, checked conversion.
+class CastExprAST : public ExprAST {
+    public:
+        CastExprAST(std::unique_ptr<TypeAST> type, std::unique_ptr<ExprAST> operand)
+            : type(std::move(type)), operand(std::move(operand)) {}
+        const TypeAST* getType() const { return type.get(); }
+        ExprAST* getOperand() const { return operand.get(); }
+        llvm::Value *codegen(CodeGenerator& generator) override;
+    private:
+        std::unique_ptr<TypeAST> type;
+        std::unique_ptr<ExprAST> operand;
+};
+
 class BinaryExprAST : public ExprAST {
     public:
 

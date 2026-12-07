@@ -1,0 +1,7 @@
+// expect: Error: Value out of range in cast from u32 to char
+class AbortTest : Application {
+    public void main() {
+        u32 code = 300;
+        char c = (char) code;
+    }
+}

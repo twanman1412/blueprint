@@ -31,6 +31,7 @@ public:
     llvm::Value* visit(IdentifierExprAST& node);
     llvm::Value* visit(BinaryExprAST& node);
     llvm::Value* visit(UnaryExprAST& node);
+    llvm::Value* visit(CastExprAST& node);
 
     // Visitor methods for statement AST nodes
     llvm::Value* visit(VarDeclStmtAST& node);
@@ -99,6 +100,7 @@ private:
     llvm::Value* logError(const char* str);
     bool isCurrentBlockTerminated() const;
     llvm::Type* getLLVMType(const TypeAST* typeAST);
+    llvm::Type* getLLVMType(PrimitiveTypeAST::PrimitiveKind kind);
     llvm::AllocaInst* createEntryBlockAlloca(llvm::Function* function, llvm::Type* type, const std::string& name);
     llvm::Value* castValueToType(llvm::Value* value, llvm::Type* targetType);
     llvm::Value* castToBoolean(llvm::Value* value);
@@ -107,6 +109,7 @@ private:
     void castToCommonIntegerType(llvm::Value*& left, llvm::Value*& right, unsigned& bits, bool& isUnsigned);
     llvm::Function* getOrCreatePanicFunction();
     void emitRuntimeCheck(llvm::Value* failed, const std::string& message);
+    llvm::Value* foldIntegerArithmetic(int op, const llvm::APInt& left, const llvm::APInt& right, PrimitiveTypeAST::PrimitiveKind kind);
     llvm::Value* createCheckedIntegerArithmetic(int op, llvm::Value* left, llvm::Value* right, bool isUnsigned, unsigned bits);
     bool isBitwiseIntegerOperand(llvm::Value* value) const;
     llvm::Value* createCheckedShift(int op, llvm::Value* value, llvm::Value* amount);
@@ -124,6 +127,17 @@ private:
                                      const std::function<llvm::Value*(llvm::Value*)>& valueAt,
                                      StmtAST& body);
     llvm::Value* codegenWithExpectedType(ExprAST& expr, PrimitiveTypeAST::PrimitiveKind kind);
+    PrimitiveTypeAST::PrimitiveKind inferPrimitiveKind(llvm::Value* value) const;
+    bool isLosslessWidening(PrimitiveTypeAST::PrimitiveKind from, PrimitiveTypeAST::PrimitiveKind to) const;
+    bool canCast(PrimitiveTypeAST::PrimitiveKind from, PrimitiveTypeAST::PrimitiveKind to) const;
+    llvm::Value* convertImplicitly(llvm::Value* value, PrimitiveTypeAST::PrimitiveKind targetKind);
+    bool checkCastInRange(llvm::Value* failed, const std::string& description);
+    llvm::Value* createCheckedIntegerCast(llvm::Value* value, PrimitiveTypeAST::PrimitiveKind sourceKind,
+                                          PrimitiveTypeAST::PrimitiveKind targetKind, const std::string& description);
+    llvm::Value* createCheckedFloatToIntegerCast(llvm::Value* value, PrimitiveTypeAST::PrimitiveKind targetKind,
+                                                 const std::string& description);
+    llvm::Value* createCheckedCast(llvm::Value* value, PrimitiveTypeAST::PrimitiveKind sourceKind,
+                                   PrimitiveTypeAST::PrimitiveKind targetKind);
     llvm::Value* codegenCondition(ExprAST& condition, const char* context);
     llvm::Value* codegenShortCircuit(BinaryExprAST& node);
     const PrimitiveTypeAST* getPrimitiveType(const TypeAST* typeAST) const;

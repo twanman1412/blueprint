@@ -114,6 +114,23 @@ std::unique_ptr<ExprAST> Parser::parseParenExpression() {
     }
 
     lexer.getNextToken();
+
+    // `(T) x`: no expression starts with a type name, so the type decides it.
+    // The operand is a prefix expression, so `(i8) a + b` is `((i8) a) + b`.
+    if (TokenUtils::isPrimitiveTypeToken(lexer.getCurrentToken()) && lexer.getCurrentToken() != tok_void) {
+        auto type = ParserUtils::getPrimitiveTypeFromToken(lexer.getCurrentToken());
+        if (lexer.getNextToken() != ')') {
+            std::cerr << "Error: Expected ')' after the type of a cast." << std::endl;
+            return nullptr;
+        }
+        lexer.getNextToken();
+        auto operand = parseUnaryExpression();
+        if (!operand) {
+            return nullptr;
+        }
+        return std::make_unique<CastExprAST>(std::move(type), std::move(operand));
+    }
+
     std::unique_ptr<ExprAST> expr = parseExpression();
     if (!expr) {
         return nullptr;

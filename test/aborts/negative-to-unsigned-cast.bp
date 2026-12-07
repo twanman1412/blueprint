@@ -1,0 +1,7 @@
+// expect: Error: Value out of range in cast from i8 to u64
+class AbortTest : Application {
+    public void main() {
+        i8 minusOne = -1;
+        u64 x = (u64) minusOne;
+    }
+}

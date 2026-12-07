@@ -31,6 +31,11 @@ llvm::Value *IdentifierExprAST::codegen(CodeGenerator& generator) {
     return generator.visit(*this);
 }
 
+// CastExprAST codegen - delegates to visitor
+llvm::Value *CastExprAST::codegen(CodeGenerator& generator) {
+    return generator.visit(*this);
+}
+
 // BinaryExprAST codegen - delegates to visitor
 llvm::Value *BinaryExprAST::codegen(CodeGenerator& generator) {
     return generator.visit(*this);

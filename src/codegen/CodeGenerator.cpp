@@ -67,7 +67,7 @@ unsigned getIntegerBitWidth(PrimitiveTypeAST::PrimitiveKind kind) {
     }
 }
 
-const char* getIntegerTypeName(PrimitiveTypeAST::PrimitiveKind kind) {
+std::string getPrimitiveTypeName(PrimitiveTypeAST::PrimitiveKind kind) {
     switch (kind) {
         case PrimitiveTypeAST::INT8: return "i8";
         case PrimitiveTypeAST::INT16: return "i16";
@@ -77,8 +77,29 @@ const char* getIntegerTypeName(PrimitiveTypeAST::PrimitiveKind kind) {
         case PrimitiveTypeAST::UINT16: return "u16";
         case PrimitiveTypeAST::UINT32: return "u32";
         case PrimitiveTypeAST::UINT64: return "u64";
-        default: return "integer";
+        case PrimitiveTypeAST::FLOAT32: return "f32";
+        case PrimitiveTypeAST::FLOAT64: return "f64";
+        case PrimitiveTypeAST::FRACTIONAL32: return "fr32";
+        case PrimitiveTypeAST::FRACTIONAL64: return "fr64";
+        case PrimitiveTypeAST::BOOL: return "bool";
+        case PrimitiveTypeAST::CHAR: return "char";
+        case PrimitiveTypeAST::STR: return "str";
+        case PrimitiveTypeAST::VOID: return "void";
     }
+    return "unknown";
+}
+
+bool isFloatPrimitiveKind(PrimitiveTypeAST::PrimitiveKind kind) {
+    return kind == PrimitiveTypeAST::FLOAT32 || kind == PrimitiveTypeAST::FLOAT64;
+}
+
+// Whether `value` is in the range of the integer type `kind`.
+bool fitsIntegerKind(int64_t value, PrimitiveTypeAST::PrimitiveKind kind) {
+    const unsigned bits = getIntegerBitWidth(kind);
+    const llvm::APInt asSigned(64, static_cast<uint64_t>(value), true);
+    const bool isUnsigned = kind == PrimitiveTypeAST::UINT8 || kind == PrimitiveTypeAST::UINT16
+        || kind == PrimitiveTypeAST::UINT32 || kind == PrimitiveTypeAST::UINT64;
+    return isUnsigned ? value >= 0 && asSigned.isIntN(bits) : asSigned.isSignedIntN(bits);
 }
 
 }
@@ -893,14 +914,71 @@ void CodeGenerator::emitRuntimeCheck(llvm::Value* failed, const std::string& mes
     Builder.SetInsertPoint(okBlock);
 }
 
+// Integer `+ - * / %` on two constants, evaluated now: the checks that abort
+// at runtime are compile errors here. Literals stay untyped (i64 constants),
+// so `i32 x = 2 + 3 * 4;` converts like the literal 14 would.
+llvm::Value* CodeGenerator::foldIntegerArithmetic(int op, const llvm::APInt& left, const llvm::APInt& right,
+                                                  PrimitiveTypeAST::PrimitiveKind kind) {
+    const bool isUnsigned = isUnsignedPrimitiveKind(kind);
+    const std::string typeName = getPrimitiveTypeName(kind);
+    bool overflow = false;
+    llvm::APInt result;
+    const char* operationName = "";
+    switch (op) {
+        case BinaryExprAST::PLUS:
+            result = isUnsigned ? left.uadd_ov(right, overflow) : left.sadd_ov(right, overflow);
+            operationName = "addition";
+            break;
+        case BinaryExprAST::MINUS:
+            result = isUnsigned ? left.usub_ov(right, overflow) : left.ssub_ov(right, overflow);
+            operationName = "subtraction";
+            break;
+        case BinaryExprAST::MULTIPLY:
+            result = isUnsigned ? left.umul_ov(right, overflow) : left.smul_ov(right, overflow);
+            operationName = "multiplication";
+            break;
+        case BinaryExprAST::DIVIDE:
+        case BinaryExprAST::MODULO: {
+            const bool isDivide = op == BinaryExprAST::DIVIDE;
+            if (right.isZero()) {
+                return logError(isDivide ? "Division by zero in a constant expression" : "Modulo by zero in a constant expression");
+            }
+            if (isUnsigned) {
+                result = isDivide ? left.udiv(right) : left.urem(right);
+            } else if (isDivide) {
+                result = left.sdiv_ov(right, overflow);
+                operationName = "division (MIN / -1)";
+            } else {
+                result = right.isAllOnes() ? llvm::APInt(left.getBitWidth(), 0) : left.srem(right);
+            }
+            break;
+        }
+        default:
+            return logError("Invalid integer arithmetic operator");
+    }
+    if (overflow) {
+        return logError(("Integer overflow in " + typeName + " " + operationName + " in a constant expression").c_str());
+    }
+
+    llvm::Value* value = llvm::ConstantInt::get(TheContext, result);
+    setValuePrimitiveKind(value, kind);
+    return value;
+}
+
 // Integer `+ - * / %` on operands of one type. Overflow, division by zero and
 // `MIN / -1` abort. `/` truncates toward zero and `%` takes the sign of the
 // dividend (LLVM's sdiv/srem); `MIN % -1` is 0.
 llvm::Value* CodeGenerator::createCheckedIntegerArithmetic(int op, llvm::Value* left, llvm::Value* right, bool isUnsigned, unsigned bits) {
     const PrimitiveTypeAST::PrimitiveKind kind = getIntegerPrimitiveKind(bits, isUnsigned);
-    const std::string typeName = getIntegerTypeName(kind);
+    const std::string typeName = getPrimitiveTypeName(kind);
     llvm::Type* type = left->getType();
     llvm::Value* result = nullptr;
+
+    auto* leftConstant = llvm::dyn_cast<llvm::ConstantInt>(left);
+    auto* rightConstant = llvm::dyn_cast<llvm::ConstantInt>(right);
+    if (leftConstant && rightConstant) {
+        return foldIntegerArithmetic(op, leftConstant->getValue(), rightConstant->getValue(), kind);
+    }
 
     switch (op) {
         case BinaryExprAST::PLUS:
@@ -985,7 +1063,7 @@ llvm::Value* CodeGenerator::createCheckedShift(int op, llvm::Value* value, llvm:
     // width up to 64 fits in the amount's type, even an i8.
     llvm::Type* amountType = amount->getType();
     llvm::Value* outOfRange = Builder.CreateICmpUGE(amount, llvm::ConstantInt::get(amountType, bits), "shift.range");
-    emitRuntimeCheck(outOfRange, std::string("Shift amount out of range for ") + getIntegerTypeName(kind)
+    emitRuntimeCheck(outOfRange, "Shift amount out of range for " + getPrimitiveTypeName(kind)
                                      + " (must be 0 to " + std::to_string(bits - 1) + ")");
 
     // In range, the amount fits any width, so truncating it loses nothing.
@@ -1003,7 +1081,8 @@ llvm::Value* CodeGenerator::createCheckedShift(int op, llvm::Value* value, llvm:
 }
 
 // Picks the width and signedness of integer arithmetic on `left` and `right`:
-// the wider operand (or the expected result, if wider). Mixed signed and
+// the expected result type when both operands widen into it, otherwise the
+// wider operand (or the expected result, if wider). Mixed signed and
 // unsigned operands use a signed operation, one size above the unsigned operand
 // when it is the widest, so both values fit (`i8 + u16` runs as `i32`). `u64`
 // mixed with a signed type has no such size and stays 64-bit.
@@ -1012,7 +1091,15 @@ void CodeGenerator::chooseIntegerOperationType(llvm::Value* left, llvm::Value* r
     const unsigned rightBits = right->getType()->getIntegerBitWidth();
     bits = std::max(leftBits, rightBits);
     if (ExpectedResultKind.has_value() && isIntegerPrimitiveKind(*ExpectedResultKind)) {
-        bits = std::max(bits, getIntegerBitWidth(*ExpectedResultKind));
+        // Both operands widen into the expected type: compute in it, so
+        // `i32 sum = aU8 + bU8;` is an i32 addition rather than a u32 one.
+        const PrimitiveTypeAST::PrimitiveKind expected = *ExpectedResultKind;
+        if (isLosslessWidening(inferPrimitiveKind(left), expected) && isLosslessWidening(inferPrimitiveKind(right), expected)) {
+            bits = getIntegerBitWidth(expected);
+            isUnsigned = isUnsignedPrimitiveKind(expected);
+            return;
+        }
+        bits = std::max(bits, getIntegerBitWidth(expected));
     }
 
     const bool leftUnsigned = isUnsignedValue(left);
@@ -1024,6 +1111,312 @@ void CodeGenerator::chooseIntegerOperationType(llvm::Value* left, llvm::Value* r
             bits *= 2;
         }
     }
+}
+
+// The primitive type of `value`: the one recorded for it, or else the one its
+// LLVM type implies (comparisons and float arithmetic don't record one).
+PrimitiveTypeAST::PrimitiveKind CodeGenerator::inferPrimitiveKind(llvm::Value* value) const {
+    PrimitiveTypeAST::PrimitiveKind kind;
+    if (getValuePrimitiveKind(value, kind)) {
+        return kind;
+    }
+    llvm::Type* type = value->getType();
+    if (type->isIntegerTy(1)) {
+        return PrimitiveTypeAST::BOOL;
+    }
+    if (type->isFloatTy()) {
+        return PrimitiveTypeAST::FLOAT32;
+    }
+    if (type->isDoubleTy()) {
+        return PrimitiveTypeAST::FLOAT64;
+    }
+    if (type->isIntegerTy()) {
+        return getIntegerPrimitiveKind(type->getIntegerBitWidth(), false);
+    }
+    if (type->isStructTy()) {
+        return getFractionalPrimitiveKindForType(type);
+    }
+    return PrimitiveTypeAST::STR;
+}
+
+llvm::Type* CodeGenerator::getLLVMType(PrimitiveTypeAST::PrimitiveKind kind) {
+    const PrimitiveTypeAST type(kind);
+    return getLLVMType(&type);
+}
+
+// The conversions that happen implicitly: those that never lose information
+// (the "widens implicitly" column of operators.md). An integer widens to a
+// fraction when it fits the fraction's numerator.
+bool CodeGenerator::isLosslessWidening(PrimitiveTypeAST::PrimitiveKind from, PrimitiveTypeAST::PrimitiveKind to) const {
+    if (from == to) {
+        return true;
+    }
+    if (isIntegerPrimitiveKind(from)) {
+        const unsigned fromBits = getIntegerBitWidth(from);
+        const bool fromUnsigned = isUnsignedPrimitiveKind(from);
+        if (isIntegerPrimitiveKind(to)) {
+            const bool toUnsigned = isUnsignedPrimitiveKind(to);
+            return getIntegerBitWidth(to) > fromBits && (fromUnsigned || !toUnsigned);
+        }
+        if (to == PrimitiveTypeAST::FLOAT32) {
+            return fromBits <= 16;
+        }
+        if (to == PrimitiveTypeAST::FLOAT64) {
+            return fromBits <= 32;
+        }
+        if (isFractionalPrimitiveKind(to)) {
+            const unsigned componentBits = getFractionalComponentBitWidth(to);
+            return fromUnsigned ? fromBits < componentBits : fromBits <= componentBits;
+        }
+        return false;
+    }
+    return (from == PrimitiveTypeAST::FLOAT32 && to == PrimitiveTypeAST::FLOAT64)
+        || (from == PrimitiveTypeAST::FRACTIONAL32 && to == PrimitiveTypeAST::FRACTIONAL64);
+}
+
+// The conversions `(T) x` can write: between numeric types, and between
+// `char` and integers. Float to fraction isn't supported yet.
+bool CodeGenerator::canCast(PrimitiveTypeAST::PrimitiveKind from, PrimitiveTypeAST::PrimitiveKind to) const {
+    if (from == to) {
+        return true;
+    }
+    auto isNumeric = [&](PrimitiveTypeAST::PrimitiveKind kind) {
+        return isIntegerPrimitiveKind(kind) || isFloatPrimitiveKind(kind) || isFractionalPrimitiveKind(kind);
+    };
+    if (from == PrimitiveTypeAST::CHAR || to == PrimitiveTypeAST::CHAR) {
+        return isIntegerPrimitiveKind(from) || isIntegerPrimitiveKind(to);
+    }
+    if (isFloatPrimitiveKind(from) && isFractionalPrimitiveKind(to)) {
+        return false;
+    }
+    return isNumeric(from) && isNumeric(to);
+}
+
+// Converts `value` for a place of type `targetKind` (a declaration, assignment,
+// array element, loop bound or variable, or case label). Only lossless widening
+// is implicit; an untyped literal converts when the target represents it.
+llvm::Value* CodeGenerator::convertImplicitly(llvm::Value* value, PrimitiveTypeAST::PrimitiveKind targetKind) {
+    const PrimitiveTypeAST::PrimitiveKind sourceKind = inferPrimitiveKind(value);
+    if (sourceKind == targetKind) {
+        return value;
+    }
+    llvm::Type* targetType = getLLVMType(targetKind);
+    const std::string sourceName = getPrimitiveTypeName(sourceKind);
+    const std::string targetName = getPrimitiveTypeName(targetKind);
+
+    // Integer literals are untyped: i64 constants until constant expressions
+    // get their own type.
+    auto* integerConstant = llvm::dyn_cast<llvm::ConstantInt>(value);
+    if (integerConstant && sourceKind == PrimitiveTypeAST::INT64) {
+        const int64_t constant = integerConstant->getSExtValue();
+        const bool fits = isIntegerPrimitiveKind(targetKind) ? fitsIntegerKind(constant, targetKind)
+            : isFractionalPrimitiveKind(targetKind)
+                ? fitsIntegerKind(constant, getIntegerPrimitiveKind(getFractionalComponentBitWidth(targetKind), false))
+                : isFloatPrimitiveKind(targetKind);
+        if (!fits) {
+            const std::string message = isIntegerPrimitiveKind(targetKind) || isFractionalPrimitiveKind(targetKind)
+                ? "Integer constant " + std::to_string(constant) + " does not fit in " + targetName
+                : "Cannot convert an integer constant to " + targetName;
+            logError(message.c_str());
+            return nullptr;
+        }
+    } else if (llvm::isa<llvm::ConstantFP>(value) && sourceKind == PrimitiveTypeAST::FLOAT64 && targetKind == PrimitiveTypeAST::FLOAT32) {
+        // A decimal literal rounds to the nearest f32: `f32 x = 1.5;`.
+    } else if (!isLosslessWidening(sourceKind, targetKind)) {
+        const std::string message = canCast(sourceKind, targetKind)
+            ? "Cannot implicitly convert " + sourceName + " to " + targetName
+                + " (the conversion can lose information); write an explicit cast: (" + targetName + ") value"
+            : "Cannot convert " + sourceName + " to " + targetName;
+        logError(message.c_str());
+        return nullptr;
+    }
+
+    llvm::Value* converted = castValueToType(value, targetType);
+    if (!converted) {
+        logError(("Cannot convert " + sourceName + " to " + targetName).c_str());
+        return nullptr;
+    }
+    setValuePrimitiveKind(converted, targetKind);
+    return converted;
+}
+
+// Turns the result of a cast's range check into a compile error when it is
+// known to fail, and into a runtime abort otherwise. Returns false on the
+// compile error.
+bool CodeGenerator::checkCastInRange(llvm::Value* failed, const std::string& description) {
+    if (auto* constant = llvm::dyn_cast<llvm::ConstantInt>(failed)) {
+        if (constant->isOne()) {
+            logError(("Constant out of range in cast from " + description).c_str());
+            return false;
+        }
+        return true;
+    }
+    emitRuntimeCheck(failed, "Value out of range in cast from " + description);
+    return true;
+}
+
+// Integer (or `char`, an unsigned code unit) to integer or `char`. A value
+// the target can't represent aborts: it must convert back to itself, with
+// the same sign.
+llvm::Value* CodeGenerator::createCheckedIntegerCast(llvm::Value* value, PrimitiveTypeAST::PrimitiveKind sourceKind,
+                                                     PrimitiveTypeAST::PrimitiveKind targetKind, const std::string& description) {
+    const bool sourceSigned = isIntegerPrimitiveKind(sourceKind) && !isUnsignedPrimitiveKind(sourceKind);
+    const bool targetSigned = isIntegerPrimitiveKind(targetKind) && !isUnsignedPrimitiveKind(targetKind);
+    llvm::Type* sourceType = value->getType();
+    llvm::Type* targetType = getLLVMType(targetKind);
+    auto resize = [&](llvm::Value* v, llvm::Type* type, bool isSigned) {
+        return isSigned ? Builder.CreateSExtOrTrunc(v, type, "cast.int") : Builder.CreateZExtOrTrunc(v, type, "cast.int");
+    };
+
+    llvm::Value* result = resize(value, targetType, sourceSigned);
+    if (!isLosslessWidening(sourceKind, targetKind)) {
+        llvm::Value* roundTrip = resize(result, sourceType, targetSigned);
+        llvm::Value* failed = Builder.CreateICmpNE(roundTrip, value, "cast.lost");
+        if (sourceSigned != targetSigned) {
+            llvm::Value* sourceNegative = sourceSigned
+                ? Builder.CreateICmpSLT(value, llvm::ConstantInt::get(sourceType, 0), "cast.src.neg")
+                : Builder.getFalse();
+            llvm::Value* targetNegative = targetSigned
+                ? Builder.CreateICmpSLT(result, llvm::ConstantInt::get(targetType, 0), "cast.dst.neg")
+                : Builder.getFalse();
+            failed = Builder.CreateOr(failed, Builder.CreateICmpNE(sourceNegative, targetNegative), "cast.sign");
+        }
+        if (!checkCastInRange(failed, description)) {
+            return nullptr;
+        }
+    }
+    setValuePrimitiveKind(result, targetKind);
+    return result;
+}
+
+// Float to integer: truncates toward zero. NaN, infinities and values out of
+// the target's range abort.
+llvm::Value* CodeGenerator::createCheckedFloatToIntegerCast(llvm::Value* value, PrimitiveTypeAST::PrimitiveKind targetKind,
+                                                            const std::string& description) {
+    const unsigned bits = getIntegerBitWidth(targetKind);
+    const bool targetUnsigned = isUnsignedPrimitiveKind(targetKind);
+    llvm::Type* floatType = value->getType();
+    llvm::Type* targetType = getLLVMType(targetKind);
+    const llvm::fltSemantics& semantics = floatType->getFltSemantics();
+
+    // The truncated value must be in [lower, upper). Truncation keeps every
+    // v < upper below it, and lifts exactly the v > lower - 1 to lower or more;
+    // when lower - 1 has no exact float, no float lies between it and lower,
+    // so v >= lower says the same. upper is a power of two, exact in every type.
+    const llvm::APInt lower = targetUnsigned ? llvm::APInt(bits + 1, 0) : llvm::APInt::getSignedMinValue(bits).sext(bits + 1);
+    llvm::APFloat upper(semantics);
+    upper.convertFromAPInt(llvm::APInt::getOneBitSet(bits + 1, targetUnsigned ? bits : bits - 1), false, llvm::APFloat::rmTowardZero);
+    llvm::APFloat lowerBound(semantics);
+    bool lowerIsExclusive = lowerBound.convertFromAPInt(lower - 1, true, llvm::APFloat::rmTowardZero) == llvm::APFloat::opOK;
+    if (!lowerIsExclusive) {
+        lowerBound.convertFromAPInt(lower, true, llvm::APFloat::rmTowardZero);
+    }
+
+    llvm::Value* failed = nullptr;
+    if (auto* constant = llvm::dyn_cast<llvm::ConstantFP>(value)) {
+        const llvm::APFloat& number = constant->getValueAPF();
+        const bool aboveLower = lowerIsExclusive ? number.compare(lowerBound) == llvm::APFloat::cmpGreaterThan
+                                                 : number.compare(lowerBound) != llvm::APFloat::cmpLessThan
+                                                       && number.compare(lowerBound) != llvm::APFloat::cmpUnordered;
+        const bool belowUpper = number.compare(upper) == llvm::APFloat::cmpLessThan;
+        failed = Builder.getInt1(!(aboveLower && belowUpper));
+    } else {
+        llvm::Value* lowerValue = llvm::ConstantFP::get(floatType, lowerBound);
+        llvm::Value* aboveLower = lowerIsExclusive ? Builder.CreateFCmpOGT(value, lowerValue, "cast.lower")
+                                                   : Builder.CreateFCmpOGE(value, lowerValue, "cast.lower");
+        llvm::Value* belowUpper = Builder.CreateFCmpOLT(value, llvm::ConstantFP::get(floatType, upper), "cast.upper");
+        // Ordered comparisons are false for NaN, so NaN fails too.
+        failed = Builder.CreateNot(Builder.CreateAnd(aboveLower, belowUpper), "cast.range");
+    }
+    if (!checkCastInRange(failed, description)) {
+        return nullptr;
+    }
+
+    llvm::Value* result = targetUnsigned ? Builder.CreateFPToUI(value, targetType, "cast.fptoui")
+                                         : Builder.CreateFPToSI(value, targetType, "cast.fptosi");
+    setValuePrimitiveKind(result, targetKind);
+    return result;
+}
+
+// `(T) value`. Integer and fraction targets check that the value fits (see
+// operators.md, "Conversions between primitives"); float targets round.
+llvm::Value* CodeGenerator::createCheckedCast(llvm::Value* value, PrimitiveTypeAST::PrimitiveKind sourceKind,
+                                              PrimitiveTypeAST::PrimitiveKind targetKind) {
+    if (sourceKind == targetKind) {
+        return value;
+    }
+    const std::string description = getPrimitiveTypeName(sourceKind) + " to " + getPrimitiveTypeName(targetKind);
+    if (!canCast(sourceKind, targetKind)) {
+        logError(("Cannot cast " + description).c_str());
+        return nullptr;
+    }
+
+    auto isIntegerLike = [&](PrimitiveTypeAST::PrimitiveKind kind) {
+        return isIntegerPrimitiveKind(kind) || kind == PrimitiveTypeAST::CHAR;
+    };
+    auto componentKind = [&](PrimitiveTypeAST::PrimitiveKind fractionKind) {
+        return getIntegerPrimitiveKind(getFractionalComponentBitWidth(fractionKind), false);
+    };
+
+    llvm::Value* result = nullptr;
+    if (isIntegerLike(sourceKind) && isIntegerLike(targetKind)) {
+        return createCheckedIntegerCast(value, sourceKind, targetKind, description);
+    }
+    if (isFloatPrimitiveKind(sourceKind) && isIntegerPrimitiveKind(targetKind)) {
+        return createCheckedFloatToIntegerCast(value, targetKind, description);
+    }
+
+    if (isFractionalPrimitiveKind(sourceKind) && !isFloatPrimitiveKind(targetKind)) {
+        llvm::Value* numerator = nullptr;
+        llvm::Value* denominator = nullptr;
+        if (!decomposeFractionValue(value, sourceKind, numerator, denominator)) {
+            return logError("Invalid fraction value in cast");
+        }
+        if (isIntegerPrimitiveKind(targetKind)) {
+            // The denominator is positive, so sdiv truncates toward zero.
+            llvm::Value* quotient = Builder.CreateSDiv(numerator, denominator, "cast.fr.quot");
+            return createCheckedIntegerCast(quotient, componentKind(sourceKind), targetKind, description);
+        }
+        // Fraction to fraction: both components must fit.
+        if (isLosslessWidening(sourceKind, targetKind)) {
+            result = castValueToType(value, getLLVMType(targetKind));
+        } else {
+            numerator = createCheckedIntegerCast(numerator, componentKind(sourceKind), componentKind(targetKind), description);
+            denominator = numerator ? createCheckedIntegerCast(denominator, componentKind(sourceKind), componentKind(targetKind), description) : nullptr;
+            result = denominator ? buildFractionValue(numerator, denominator, targetKind) : nullptr;
+        }
+    } else if (isIntegerPrimitiveKind(sourceKind) && isFractionalPrimitiveKind(targetKind)) {
+        llvm::Value* numerator = createCheckedIntegerCast(value, sourceKind, componentKind(targetKind), description);
+        if (numerator) {
+            result = buildFractionValue(numerator, llvm::ConstantInt::get(numerator->getType(), 1), targetKind);
+        }
+    } else {
+        // To a float: rounds to the nearest value.
+        result = castValueToType(value, getLLVMType(targetKind));
+    }
+
+    if (!result) {
+        return nullptr;
+    }
+    setValuePrimitiveKind(result, targetKind);
+    return result;
+}
+
+llvm::Value* CodeGenerator::visit(CastExprAST& node) {
+    const PrimitiveTypeAST* targetType = getPrimitiveType(node.getType());
+    if (!targetType) {
+        return logError("Invalid cast target type");
+    }
+
+    // The operand is computed on its own terms, whatever the cast's result is stored in.
+    const std::optional<PrimitiveTypeAST::PrimitiveKind> previousKind = ExpectedResultKind;
+    ExpectedResultKind = std::nullopt;
+    llvm::Value* value = node.getOperand()->codegen(*this);
+    ExpectedResultKind = previousKind;
+    if (!value) {
+        return nullptr;
+    }
+    return createCheckedCast(value, inferPrimitiveKind(value), targetType->getKind());
 }
 
 // Generates `expr` for a place of type `kind` (a variable, array element or
@@ -1063,13 +1456,8 @@ void CodeGenerator::adaptUntypedIntegerConstant(llvm::Value*& constant, llvm::Va
         return;
     }
 
-    const unsigned bits = other->getType()->getIntegerBitWidth();
     const int64_t value = constantInt->getSExtValue();
-    const llvm::APInt asSigned(64, static_cast<uint64_t>(value), true);
-    const bool fits = isUnsignedPrimitiveKind(otherKind)
-        ? value >= 0 && asSigned.isIntN(bits)
-        : asSigned.isSignedIntN(bits);
-    if (!fits) {
+    if (!fitsIntegerKind(value, otherKind)) {
         return;
     }
 
@@ -1353,7 +1741,7 @@ llvm::Value* CodeGenerator::visit(UnaryExprAST& node) {
                     llvm::Value* overflows = isUnsignedPrimitiveKind(operandKind)
                         ? Builder.CreateICmpNE(operandValue, llvm::ConstantInt::get(operandValue->getType(), 0), "neg.ovf")
                         : Builder.CreateICmpEQ(operandValue, llvm::ConstantInt::get(TheContext, llvm::APInt::getSignedMinValue(bits)), "neg.ovf");
-                    emitRuntimeCheck(overflows, std::string("Integer overflow in ") + getIntegerTypeName(operandKind) + " negation");
+                    emitRuntimeCheck(overflows, std::string("Integer overflow in ") + getPrimitiveTypeName(operandKind) + " negation");
                 }
                 llvm::Value* result = Builder.CreateNeg(operandValue, "negtmp");
                 if (hasOperandKind) {
@@ -1396,8 +1784,8 @@ llvm::Value* CodeGenerator::visit(VarDeclStmtAST& node) {
             for (const auto& elem : literal->getElements()) {
                 llvm::Value* val = codegenWithExpectedType(*elem, elementType->getKind());
                 if (!val) return nullptr;
-                val = castValueToType(val, elemLLVMType);
-                if (!val) return logError("Array literal element type mismatch");
+                val = convertImplicitly(val, elementType->getKind());
+                if (!val) return nullptr;
                 initValues.push_back(val);
             }
         } else if (const auto* newExpr = dynamic_cast<const ArrayNewExprAST*>(node.getInitializer())) {
@@ -1447,9 +1835,9 @@ llvm::Value* CodeGenerator::visit(VarDeclStmtAST& node) {
         if (!initValue) {
             return nullptr;
         }
-        initValue = castValueToType(initValue, variableType);
+        initValue = convertImplicitly(initValue, primitiveType->getKind());
         if (!initValue) {
-            return logError("Cannot cast initializer to variable type");
+            return nullptr;
         }
     } else {
         initValue = llvm::Constant::getNullValue(variableType);
@@ -1479,9 +1867,9 @@ llvm::Value* CodeGenerator::visit(AssignmentStmtAST& node) {
         return nullptr;
     }
 
-    assignedValue = castValueToType(assignedValue, variableAlloca->getAllocatedType());
+    assignedValue = convertImplicitly(assignedValue, variableKind);
     if (!assignedValue) {
-        return logError("Cannot cast assigned value to variable type");
+        return nullptr;
     }
 
     Builder.CreateStore(assignedValue, variableAlloca);
@@ -1871,7 +2259,7 @@ llvm::Value* CodeGenerator::visit(RangeForStmtAST& node) {
             || !value->getType()->isIntegerTy() || value->getType()->isIntegerTy(1)) {
             return logError("Range bounds must be integers");
         }
-        return castValueToType(value, counterType);
+        return convertImplicitly(value, kind);
     };
 
     llvm::Value* startValue = codegenBound(*node.getStart());
@@ -1906,11 +2294,7 @@ llvm::Value* CodeGenerator::visit(ForEachStmtAST& node) {
     // Converts one element to the loop variable's type, like a declaration does.
     auto convertElement = [&](llvm::Value* element, PrimitiveTypeAST::PrimitiveKind elementKind) -> llvm::Value* {
         setValuePrimitiveKind(element, elementKind);
-        llvm::Value* converted = castValueToType(element, variableType);
-        if (!converted) {
-            return logError("For-each element does not convert to the loop variable type");
-        }
-        return converted;
+        return convertImplicitly(element, kind);
     };
 
     // An array variable: its length is known at compile time.
@@ -1999,7 +2383,11 @@ llvm::Value* CodeGenerator::visit(SwitchStmtAST& node) {
                 if (!labelValue->getType()->isIntegerTy() || labelValue->getType()->isIntegerTy(1)) {
                     return logError("Case label of an integer or char switch must be an integer or char constant");
                 }
-                auto* constant = llvm::dyn_cast_or_null<llvm::ConstantInt>(castValueToType(labelValue, subjectType));
+                llvm::Value* converted = convertImplicitly(labelValue, inferPrimitiveKind(subject));
+                if (!converted) {
+                    return nullptr;
+                }
+                auto* constant = llvm::dyn_cast<llvm::ConstantInt>(converted);
                 if (!constant) {
                     return logError("Case label must be a constant");
                 }
@@ -2258,8 +2646,8 @@ llvm::Value* CodeGenerator::visit(IndexAssignStmtAST& node) {
 
     llvm::Value* val = codegenWithExpectedType(*node.getValue(), elementKindIt->second);
     if (!val) return nullptr;
-    val = castValueToType(val, arrType->getElementType());
-    if (!val) return logError("Cannot cast value to array element type");
+    val = convertImplicitly(val, elementKindIt->second);
+    if (!val) return nullptr;
 
     llvm::Value* zero64 = llvm::ConstantInt::get(llvm::Type::getInt64Ty(TheContext), 0);
     llvm::Value* gep = Builder.CreateGEP(arrType, arrAlloca, {zero64, idxVal}, "arr.idx.ptr");

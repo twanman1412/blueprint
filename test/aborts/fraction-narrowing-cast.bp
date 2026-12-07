@@ -1,0 +1,7 @@
+// expect: Error: Value out of range in cast from fr64 to fr32
+class AbortTest : Application {
+    public void main() {
+        fr64 tiny = 1/100000;
+        fr32 x = (fr32) tiny;
+    }
+}

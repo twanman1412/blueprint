@@ -1,0 +1,7 @@
+// expect: Error: Value out of range in cast from f64 to i64
+class AbortTest : Application {
+    public void main() {
+        f64 zero = 0.0;
+        i64 x = (i64) (zero / zero);
+    }
+}
