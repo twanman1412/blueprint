@@ -380,5 +380,20 @@ class PrimitiveSuite : Application {
                 Defaultlogger.logln(round * 100 + p);
             }
         }
+
+        // && and || evaluate their right side only when it decides the result
+        i32 zero = 0;
+        if (zero != 0 && 10 / zero > 1) {
+            Defaultlogger.logln("never");
+        } else {
+            Defaultlogger.logln("short-circuit and");
+        }
+        if (zero == 0 || 10 / zero > 1) {
+            Defaultlogger.logln("short-circuit or");
+        }
+        bool both = zero == 0 && zero < 1;
+        bool either = zero > 0 || zero < 0;
+        Defaultlogger.logln(both);
+        Defaultlogger.logln(either);
     }
 }

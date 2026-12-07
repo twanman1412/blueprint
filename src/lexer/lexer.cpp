@@ -214,7 +214,7 @@ int16_t Lexer::getNextToken() {
     if (lastChar == '&') {
         char nextChar = this->getchar();
         if (nextChar == '&') {
-            this->currentToken = '&';
+            this->currentToken = tok_and_and;
             return this->currentToken;
         }
         ungetCurrentToken();
@@ -223,7 +223,7 @@ int16_t Lexer::getNextToken() {
     if (lastChar == '|') {
         char nextChar = this->getchar();
         if (nextChar == '|') {
-            this->currentToken = '|';
+            this->currentToken = tok_or_or;
             return this->currentToken;
         }
         ungetCurrentToken();

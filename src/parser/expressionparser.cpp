@@ -6,8 +6,8 @@
 
 static std::map<int16_t, int> getOperatorPrecedenceMap() {
     return {
-        {'|', 5},
-        {'&', 6},
+        {tok_or_or, 5},
+        {tok_and_and, 6},
         {tok_equal_equal, 10},
         {tok_not_equal, 10},
         {'<', 15},
@@ -55,9 +55,9 @@ static int getBinaryOperatorToken(int16_t token) {
             return BinaryExprAST::GREATER_THAN;
         case tok_greater_equal:
             return BinaryExprAST::GREATER_EQUAL;
-        case '&':
+        case tok_and_and:
             return BinaryExprAST::LOGICAL_AND;
-        case '|':
+        case tok_or_or:
             return BinaryExprAST::LOGICAL_OR;
         default:
             return -1;

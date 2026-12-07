@@ -813,7 +813,57 @@ llvm::Value* CodeGenerator::visit(IdentifierExprAST& node) {
     return loadedValue;
 }
 
+// `a && b` and `a || b` evaluate `b` only when `a` doesn't decide the result.
+llvm::Value* CodeGenerator::codegenShortCircuit(BinaryExprAST& node) {
+    const bool isAnd = node.getOp() == BinaryExprAST::LOGICAL_AND;
+    const char* operatorName = isAnd ? "Logical AND" : "Logical OR";
+    if (!CurrentFunction) {
+        return logError("Logical operator outside of function");
+    }
+
+    llvm::Value* leftValue = node.getLHS()->codegen(*this);
+    if (!leftValue) {
+        return nullptr;
+    }
+    llvm::Value* leftBool = castToBoolean(leftValue);
+    if (!leftBool) {
+        return logError((std::string(operatorName) + " requires boolean-compatible operands").c_str());
+    }
+
+    llvm::BasicBlock* leftEndBlock = Builder.GetInsertBlock();
+    llvm::BasicBlock* rightBlock = llvm::BasicBlock::Create(TheContext, isAnd ? "and.rhs" : "or.rhs", CurrentFunction);
+    llvm::BasicBlock* mergeBlock = llvm::BasicBlock::Create(TheContext, isAnd ? "and.end" : "or.end", CurrentFunction);
+    if (isAnd) {
+        Builder.CreateCondBr(leftBool, rightBlock, mergeBlock);
+    } else {
+        Builder.CreateCondBr(leftBool, mergeBlock, rightBlock);
+    }
+
+    Builder.SetInsertPoint(rightBlock);
+    llvm::Value* rightValue = node.getRHS()->codegen(*this);
+    if (!rightValue) {
+        return nullptr;
+    }
+    llvm::Value* rightBool = castToBoolean(rightValue);
+    if (!rightBool) {
+        return logError((std::string(operatorName) + " requires boolean-compatible operands").c_str());
+    }
+    llvm::BasicBlock* rightEndBlock = Builder.GetInsertBlock(); // the right side may have added blocks
+    Builder.CreateBr(mergeBlock);
+
+    Builder.SetInsertPoint(mergeBlock);
+    llvm::PHINode* result = Builder.CreatePHI(llvm::Type::getInt1Ty(TheContext), 2, isAnd ? "andtmp" : "ortmp");
+    result->addIncoming(isAnd ? Builder.getFalse() : Builder.getTrue(), leftEndBlock);
+    result->addIncoming(rightBool, rightEndBlock);
+    setValuePrimitiveKind(result, PrimitiveTypeAST::BOOL);
+    return result;
+}
+
 llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
+    if (node.getOp() == BinaryExprAST::LOGICAL_AND || node.getOp() == BinaryExprAST::LOGICAL_OR) {
+        return codegenShortCircuit(node);
+    }
+
     llvm::Value* leftValue = node.getLHS()->codegen(*this);
     llvm::Value* rightValue = node.getRHS()->codegen(*this);
     if (!leftValue || !rightValue) {
@@ -1004,24 +1054,6 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
                     break;
             }
             return logError("Invalid comparison operator");
-        }
-
-        case BinaryExprAST::LOGICAL_AND: {
-            llvm::Value* leftBool = castToBoolean(leftValue);
-            llvm::Value* rightBool = castToBoolean(rightValue);
-            if (!leftBool || !rightBool) {
-                return logError("Logical AND requires boolean-compatible operands");
-            }
-            return Builder.CreateAnd(leftBool, rightBool, "andtmp");
-        }
-
-        case BinaryExprAST::LOGICAL_OR: {
-            llvm::Value* leftBool = castToBoolean(leftValue);
-            llvm::Value* rightBool = castToBoolean(rightValue);
-            if (!leftBool || !rightBool) {
-                return logError("Logical OR requires boolean-compatible operands");
-            }
-            return Builder.CreateOr(leftBool, rightBool, "ortmp");
         }
 
         default:

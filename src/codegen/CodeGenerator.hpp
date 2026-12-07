@@ -118,6 +118,7 @@ private:
                                      const std::function<llvm::Value*(llvm::Value*)>& valueAt,
                                      StmtAST& body);
     llvm::Value* codegenCondition(ExprAST& condition, const char* context);
+    llvm::Value* codegenShortCircuit(BinaryExprAST& node);
     const PrimitiveTypeAST* getPrimitiveType(const TypeAST* typeAST) const;
     bool isUnsignedPrimitiveKind(PrimitiveTypeAST::PrimitiveKind kind) const;
     void setNamedPrimitiveKind(const std::string& name, PrimitiveTypeAST::PrimitiveKind kind);
