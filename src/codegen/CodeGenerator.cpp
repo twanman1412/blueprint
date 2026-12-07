@@ -1512,8 +1512,175 @@ llvm::Value* CodeGenerator::codegenShortCircuit(BinaryExprAST& node) {
     return result;
 }
 
+// `+ - * /` on two floats of one type.
+llvm::Value* CodeGenerator::createFloatArithmetic(int op, llvm::Value* left, llvm::Value* right) {
+    switch (op) {
+        case BinaryExprAST::PLUS:
+            return Builder.CreateFAdd(left, right, "faddtmp");
+        case BinaryExprAST::MINUS:
+            return Builder.CreateFSub(left, right, "fsubtmp");
+        case BinaryExprAST::MULTIPLY:
+            return Builder.CreateFMul(left, right, "fmultmp");
+        case BinaryExprAST::DIVIDE:
+            return Builder.CreateFDiv(left, right, "fdivtmp");
+        default:
+            return logError("Invalid floating-point arithmetic operator");
+    }
+}
+
+// Comparison of two floats of one type.
+llvm::Value* CodeGenerator::createFloatComparison(int op, llvm::Value* left, llvm::Value* right) {
+    switch (op) {
+        case BinaryExprAST::LESS_THAN:
+            return Builder.CreateFCmpOLT(left, right, "fcmp");
+        case BinaryExprAST::LESS_EQUAL:
+            return Builder.CreateFCmpOLE(left, right, "fcmp");
+        case BinaryExprAST::GREATER_THAN:
+            return Builder.CreateFCmpOGT(left, right, "fcmp");
+        case BinaryExprAST::GREATER_EQUAL:
+            return Builder.CreateFCmpOGE(left, right, "fcmp");
+        case BinaryExprAST::EQUAL:
+            return Builder.CreateFCmpOEQ(left, right, "fcmp");
+        case BinaryExprAST::NOT_EQUAL:
+            return Builder.CreateFCmpONE(left, right, "fcmp");
+        default:
+            return logError("Invalid comparison operator");
+    }
+}
+
+// Comparison of two integers of one LLVM type, signed or unsigned.
+llvm::Value* CodeGenerator::createIntegerComparison(int op, llvm::Value* left, llvm::Value* right, bool isUnsigned) {
+    switch (op) {
+        case BinaryExprAST::LESS_THAN:
+            return isUnsigned ? Builder.CreateICmpULT(left, right, "icmp") : Builder.CreateICmpSLT(left, right, "icmp");
+        case BinaryExprAST::LESS_EQUAL:
+            return isUnsigned ? Builder.CreateICmpULE(left, right, "icmp") : Builder.CreateICmpSLE(left, right, "icmp");
+        case BinaryExprAST::GREATER_THAN:
+            return isUnsigned ? Builder.CreateICmpUGT(left, right, "icmp") : Builder.CreateICmpSGT(left, right, "icmp");
+        case BinaryExprAST::GREATER_EQUAL:
+            return isUnsigned ? Builder.CreateICmpUGE(left, right, "icmp") : Builder.CreateICmpSGE(left, right, "icmp");
+        case BinaryExprAST::EQUAL:
+            return Builder.CreateICmpEQ(left, right, "icmp");
+        case BinaryExprAST::NOT_EQUAL:
+            return Builder.CreateICmpNE(left, right, "icmp");
+        default:
+            return logError("Invalid comparison operator");
+    }
+}
+
+// `&`, `|` and `^` on two values of one LLVM type.
+llvm::Value* CodeGenerator::createBitwiseOperation(int op, llvm::Value* left, llvm::Value* right) {
+    switch (op) {
+        case BinaryExprAST::BIT_AND:
+            return Builder.CreateAnd(left, right, "andtmp");
+        case BinaryExprAST::BIT_OR:
+            return Builder.CreateOr(left, right, "ortmp");
+        case BinaryExprAST::BIT_XOR:
+            return Builder.CreateXor(left, right, "xortmp");
+        default:
+            return logError("Invalid bitwise operator");
+    }
+}
+
+// Converts two operands with at least one float to the wider float type.
+bool CodeGenerator::castToCommonFloatType(llvm::Value*& left, llvm::Value*& right) {
+    llvm::Type* floatType = (left->getType()->isDoubleTy() || right->getType()->isDoubleTy())
+        ? llvm::Type::getDoubleTy(TheContext)
+        : llvm::Type::getFloatTy(TheContext);
+    left = castValueToType(left, floatType);
+    right = castValueToType(right, floatType);
+    return left && right;
+}
+
+llvm::Value* CodeGenerator::codegenArithmetic(int op, llvm::Value* leftValue, llvm::Value* rightValue) {
+    const bool hasFloatOperand = leftValue->getType()->isFloatingPointTy() || rightValue->getType()->isFloatingPointTy();
+    const bool hasFractionalOperand = isFractionalValue(leftValue) || isFractionalValue(rightValue);
+
+    if (op == BinaryExprAST::MODULO) {
+        if (!leftValue->getType()->isIntegerTy() || !rightValue->getType()->isIntegerTy()) {
+            return logError("Modulo requires integer operands");
+        }
+    } else {
+        const bool expectsFractionResult = ExpectedResultKind.has_value() && isFractionalPrimitiveKind(*ExpectedResultKind) && op == BinaryExprAST::DIVIDE && !hasFloatOperand;
+        if ((hasFractionalOperand || expectsFractionResult) && !hasFloatOperand) {
+            llvm::Value* result = createFractionArithmetic(op, leftValue, rightValue);
+            if (!result) {
+                return logError("Type conversion failed for fractional arithmetic");
+            }
+            return result;
+        }
+
+        if (hasFloatOperand) {
+            if (!castToCommonFloatType(leftValue, rightValue)) {
+                return logError("Type conversion failed for floating-point arithmetic");
+            }
+            return createFloatArithmetic(op, leftValue, rightValue);
+        }
+
+        if (!leftValue->getType()->isIntegerTy() || !rightValue->getType()->isIntegerTy()) {
+            return logError("Arithmetic operators require numeric operands");
+        }
+    }
+
+    unsigned bits = 0;
+    bool isUnsigned = false;
+    castToCommonIntegerType(leftValue, rightValue, bits, isUnsigned);
+    return createCheckedIntegerArithmetic(op, leftValue, rightValue, isUnsigned, bits);
+}
+
+llvm::Value* CodeGenerator::codegenBitwise(int op, llvm::Value* leftValue, llvm::Value* rightValue) {
+    // On bool these are the non-short-circuit logical operators: both sides always run.
+    const bool isBool = leftValue->getType()->isIntegerTy(1) && rightValue->getType()->isIntegerTy(1);
+    PrimitiveTypeAST::PrimitiveKind kind = PrimitiveTypeAST::BOOL;
+    if (!isBool) {
+        if (!isBitwiseIntegerOperand(leftValue) || !isBitwiseIntegerOperand(rightValue)) {
+            return logError("Bitwise operators &, | and ^ require two integer or two bool operands");
+        }
+        unsigned bits = 0;
+        bool isUnsigned = false;
+        castToCommonIntegerType(leftValue, rightValue, bits, isUnsigned);
+        kind = getIntegerPrimitiveKind(bits, isUnsigned);
+    }
+
+    llvm::Value* result = createBitwiseOperation(op, leftValue, rightValue);
+    setValuePrimitiveKind(result, kind);
+    return result;
+}
+
+llvm::Value* CodeGenerator::codegenComparison(int op, llvm::Value* leftValue, llvm::Value* rightValue) {
+    const bool hasFloatOperand = leftValue->getType()->isFloatingPointTy() || rightValue->getType()->isFloatingPointTy();
+    const bool hasFractionalOperand = isFractionalValue(leftValue) || isFractionalValue(rightValue);
+
+    if (hasFractionalOperand && !hasFloatOperand) {
+        llvm::Value* result = createFractionComparison(op, leftValue, rightValue);
+        if (!result) {
+            return logError("Type conversion failed for fractional comparison");
+        }
+        return result;
+    }
+
+    if (hasFloatOperand) {
+        if (!castToCommonFloatType(leftValue, rightValue)) {
+            return logError("Type conversion failed for floating-point comparison");
+        }
+        return createFloatComparison(op, leftValue, rightValue);
+    }
+
+    if (!leftValue->getType()->isIntegerTy() || !rightValue->getType()->isIntegerTy()) {
+        return logError("Comparison requires numeric operands");
+    }
+
+    const unsigned maxBits = std::max(leftValue->getType()->getIntegerBitWidth(), rightValue->getType()->getIntegerBitWidth());
+    llvm::Type* targetType = llvm::Type::getIntNTy(TheContext, maxBits);
+    const bool useUnsignedIntegerOps = isUnsignedValue(leftValue) || isUnsignedValue(rightValue);
+    leftValue = castValueToType(leftValue, targetType);
+    rightValue = castValueToType(rightValue, targetType);
+    return createIntegerComparison(op, leftValue, rightValue, useUnsignedIntegerOps);
+}
+
 llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
-    if (node.getOp() == BinaryExprAST::LOGICAL_AND || node.getOp() == BinaryExprAST::LOGICAL_OR) {
+    const int op = node.getOp();
+    if (op == BinaryExprAST::LOGICAL_AND || op == BinaryExprAST::LOGICAL_OR) {
         return codegenShortCircuit(node);
     }
 
@@ -1525,181 +1692,33 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
 
     // The shift amount never changes the type of the shifted value, so shifts
     // skip the untyped-constant adaptation below.
-    if (node.getOp() == BinaryExprAST::SHIFT_LEFT || node.getOp() == BinaryExprAST::SHIFT_RIGHT) {
-        return createCheckedShift(node.getOp(), leftValue, rightValue);
+    if (op == BinaryExprAST::SHIFT_LEFT || op == BinaryExprAST::SHIFT_RIGHT) {
+        return createCheckedShift(op, leftValue, rightValue);
     }
 
     adaptUntypedIntegerConstant(leftValue, rightValue);
     adaptUntypedIntegerConstant(rightValue, leftValue);
 
-    const bool hasFloatOperand = leftValue->getType()->isFloatingPointTy() || rightValue->getType()->isFloatingPointTy();
-    const bool hasFractionalOperand = isFractionalValue(leftValue) || isFractionalValue(rightValue);
-
-    switch (node.getOp()) {
+    switch (op) {
         case BinaryExprAST::PLUS:
         case BinaryExprAST::MINUS:
         case BinaryExprAST::MULTIPLY:
-        case BinaryExprAST::DIVIDE: {
-            const bool expectsFractionResult = ExpectedResultKind.has_value() && isFractionalPrimitiveKind(*ExpectedResultKind) && node.getOp() == BinaryExprAST::DIVIDE && !hasFloatOperand;
-            if ((hasFractionalOperand || expectsFractionResult) && !hasFloatOperand) {
-                llvm::Value* result = createFractionArithmetic(node.getOp(), leftValue, rightValue);
-                if (!result) {
-                    return logError("Type conversion failed for fractional arithmetic");
-                }
-                return result;
-            }
-
-            if (hasFloatOperand) {
-                llvm::Type* floatType = (leftValue->getType()->isDoubleTy() || rightValue->getType()->isDoubleTy())
-                    ? llvm::Type::getDoubleTy(TheContext)
-                    : llvm::Type::getFloatTy(TheContext);
-                leftValue = castValueToType(leftValue, floatType);
-                rightValue = castValueToType(rightValue, floatType);
-                if (!leftValue || !rightValue) {
-                    return logError("Type conversion failed for floating-point arithmetic");
-                }
-
-                switch (node.getOp()) {
-                    case BinaryExprAST::PLUS:
-                        return Builder.CreateFAdd(leftValue, rightValue, "faddtmp");
-                    case BinaryExprAST::MINUS:
-                        return Builder.CreateFSub(leftValue, rightValue, "fsubtmp");
-                    case BinaryExprAST::MULTIPLY:
-                        return Builder.CreateFMul(leftValue, rightValue, "fmultmp");
-                    case BinaryExprAST::DIVIDE:
-                        return Builder.CreateFDiv(leftValue, rightValue, "fdivtmp");
-                    default:
-                        break;
-                }
-            }
-
-            if (!leftValue->getType()->isIntegerTy() || !rightValue->getType()->isIntegerTy()) {
-                return logError("Arithmetic operators require numeric operands");
-            }
-
-            unsigned bits = 0;
-            bool isUnsigned = false;
-            castToCommonIntegerType(leftValue, rightValue, bits, isUnsigned);
-            return createCheckedIntegerArithmetic(node.getOp(), leftValue, rightValue, isUnsigned, bits);
-        }
-
-        case BinaryExprAST::MODULO: {
-            if (!leftValue->getType()->isIntegerTy() || !rightValue->getType()->isIntegerTy()) {
-                return logError("Modulo requires integer operands");
-            }
-
-            unsigned bits = 0;
-            bool isUnsigned = false;
-            castToCommonIntegerType(leftValue, rightValue, bits, isUnsigned);
-            return createCheckedIntegerArithmetic(node.getOp(), leftValue, rightValue, isUnsigned, bits);
-        }
+        case BinaryExprAST::DIVIDE:
+        case BinaryExprAST::MODULO:
+            return codegenArithmetic(op, leftValue, rightValue);
 
         case BinaryExprAST::BIT_AND:
         case BinaryExprAST::BIT_OR:
-        case BinaryExprAST::BIT_XOR: {
-            // On bool these are the non-short-circuit logical operators: both sides always run.
-            const bool isBool = leftValue->getType()->isIntegerTy(1) && rightValue->getType()->isIntegerTy(1);
-            PrimitiveTypeAST::PrimitiveKind kind = PrimitiveTypeAST::BOOL;
-            if (!isBool) {
-                if (!isBitwiseIntegerOperand(leftValue) || !isBitwiseIntegerOperand(rightValue)) {
-                    return logError("Bitwise operators &, | and ^ require two integer or two bool operands");
-                }
-                unsigned bits = 0;
-                bool isUnsigned = false;
-                castToCommonIntegerType(leftValue, rightValue, bits, isUnsigned);
-                kind = getIntegerPrimitiveKind(bits, isUnsigned);
-            }
-
-            llvm::Value* result = nullptr;
-            if (node.getOp() == BinaryExprAST::BIT_AND) {
-                result = Builder.CreateAnd(leftValue, rightValue, "andtmp");
-            } else if (node.getOp() == BinaryExprAST::BIT_OR) {
-                result = Builder.CreateOr(leftValue, rightValue, "ortmp");
-            } else {
-                result = Builder.CreateXor(leftValue, rightValue, "xortmp");
-            }
-            setValuePrimitiveKind(result, kind);
-            return result;
-        }
+        case BinaryExprAST::BIT_XOR:
+            return codegenBitwise(op, leftValue, rightValue);
 
         case BinaryExprAST::LESS_THAN:
         case BinaryExprAST::LESS_EQUAL:
         case BinaryExprAST::GREATER_THAN:
         case BinaryExprAST::GREATER_EQUAL:
         case BinaryExprAST::EQUAL:
-        case BinaryExprAST::NOT_EQUAL: {
-            if (hasFractionalOperand && !hasFloatOperand) {
-                llvm::Value* result = createFractionComparison(node.getOp(), leftValue, rightValue);
-                if (!result) {
-                    return logError("Type conversion failed for fractional comparison");
-                }
-                return result;
-            }
-
-            if (hasFloatOperand) {
-                llvm::Type* floatType = (leftValue->getType()->isDoubleTy() || rightValue->getType()->isDoubleTy())
-                    ? llvm::Type::getDoubleTy(TheContext)
-                    : llvm::Type::getFloatTy(TheContext);
-                leftValue = castValueToType(leftValue, floatType);
-                rightValue = castValueToType(rightValue, floatType);
-                if (!leftValue || !rightValue) {
-                    return logError("Type conversion failed for floating-point comparison");
-                }
-
-                switch (node.getOp()) {
-                    case BinaryExprAST::LESS_THAN:
-                        return Builder.CreateFCmpOLT(leftValue, rightValue, "fcmp");
-                    case BinaryExprAST::LESS_EQUAL:
-                        return Builder.CreateFCmpOLE(leftValue, rightValue, "fcmp");
-                    case BinaryExprAST::GREATER_THAN:
-                        return Builder.CreateFCmpOGT(leftValue, rightValue, "fcmp");
-                    case BinaryExprAST::GREATER_EQUAL:
-                        return Builder.CreateFCmpOGE(leftValue, rightValue, "fcmp");
-                    case BinaryExprAST::EQUAL:
-                        return Builder.CreateFCmpOEQ(leftValue, rightValue, "fcmp");
-                    case BinaryExprAST::NOT_EQUAL:
-                        return Builder.CreateFCmpONE(leftValue, rightValue, "fcmp");
-                    default:
-                        break;
-                }
-            }
-
-            if (!leftValue->getType()->isIntegerTy() || !rightValue->getType()->isIntegerTy()) {
-                return logError("Comparison requires numeric operands");
-            }
-
-            const unsigned maxBits = std::max(leftValue->getType()->getIntegerBitWidth(), rightValue->getType()->getIntegerBitWidth());
-            llvm::Type* targetType = llvm::Type::getIntNTy(TheContext, maxBits);
-            const bool useUnsignedIntegerOps = isUnsignedValue(leftValue) || isUnsignedValue(rightValue);
-            leftValue = castValueToType(leftValue, targetType);
-            rightValue = castValueToType(rightValue, targetType);
-
-            switch (node.getOp()) {
-                case BinaryExprAST::LESS_THAN:
-                    return useUnsignedIntegerOps
-                        ? Builder.CreateICmpULT(leftValue, rightValue, "icmp")
-                        : Builder.CreateICmpSLT(leftValue, rightValue, "icmp");
-                case BinaryExprAST::LESS_EQUAL:
-                    return useUnsignedIntegerOps
-                        ? Builder.CreateICmpULE(leftValue, rightValue, "icmp")
-                        : Builder.CreateICmpSLE(leftValue, rightValue, "icmp");
-                case BinaryExprAST::GREATER_THAN:
-                    return useUnsignedIntegerOps
-                        ? Builder.CreateICmpUGT(leftValue, rightValue, "icmp")
-                        : Builder.CreateICmpSGT(leftValue, rightValue, "icmp");
-                case BinaryExprAST::GREATER_EQUAL:
-                    return useUnsignedIntegerOps
-                        ? Builder.CreateICmpUGE(leftValue, rightValue, "icmp")
-                        : Builder.CreateICmpSGE(leftValue, rightValue, "icmp");
-                case BinaryExprAST::EQUAL:
-                    return Builder.CreateICmpEQ(leftValue, rightValue, "icmp");
-                case BinaryExprAST::NOT_EQUAL:
-                    return Builder.CreateICmpNE(leftValue, rightValue, "icmp");
-                default:
-                    break;
-            }
-            return logError("Invalid comparison operator");
-        }
+        case BinaryExprAST::NOT_EQUAL:
+            return codegenComparison(op, leftValue, rightValue);
 
         default:
             return logError("Invalid binary operator");

@@ -140,6 +140,14 @@ private:
                                    PrimitiveTypeAST::PrimitiveKind targetKind);
     llvm::Value* codegenCondition(ExprAST& condition, const char* context);
     llvm::Value* codegenShortCircuit(BinaryExprAST& node);
+    llvm::Value* codegenArithmetic(int op, llvm::Value* leftValue, llvm::Value* rightValue);
+    llvm::Value* codegenBitwise(int op, llvm::Value* leftValue, llvm::Value* rightValue);
+    llvm::Value* codegenComparison(int op, llvm::Value* leftValue, llvm::Value* rightValue);
+    bool castToCommonFloatType(llvm::Value*& left, llvm::Value*& right);
+    llvm::Value* createFloatArithmetic(int op, llvm::Value* left, llvm::Value* right);
+    llvm::Value* createFloatComparison(int op, llvm::Value* left, llvm::Value* right);
+    llvm::Value* createIntegerComparison(int op, llvm::Value* left, llvm::Value* right, bool isUnsigned);
+    llvm::Value* createBitwiseOperation(int op, llvm::Value* left, llvm::Value* right);
     const PrimitiveTypeAST* getPrimitiveType(const TypeAST* typeAST) const;
     bool isUnsignedPrimitiveKind(PrimitiveTypeAST::PrimitiveKind kind) const;
     void setNamedPrimitiveKind(const std::string& name, PrimitiveTypeAST::PrimitiveKind kind);
