@@ -148,6 +148,7 @@ private:
                                      bool isUnsigned,
                                      const std::function<llvm::Value*(llvm::Value*)>& valueAt,
                                      StmtAST& body);
+    llvm::Value* codegenArrayDeclaration(VarDeclStmtAST& node, const ArrayTypeAST& arrayType);
     llvm::Value* codegenWithExpectedType(ExprAST& expr, PrimitiveTypeAST::PrimitiveKind kind);
     PrimitiveTypeAST::PrimitiveKind inferPrimitiveKind(llvm::Value* value) const;
     bool isLosslessWidening(PrimitiveTypeAST::PrimitiveKind from, PrimitiveTypeAST::PrimitiveKind to) const;

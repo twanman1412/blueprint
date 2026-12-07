@@ -2252,58 +2252,62 @@ llvm::Value* CodeGenerator::visit(UnaryExprAST& node) {
     }
 }
 
+// `T[] name = {...};` or `T[] name = new T[n];`: a fixed-size array on the stack.
+llvm::Value* CodeGenerator::codegenArrayDeclaration(VarDeclStmtAST& node, const ArrayTypeAST& arrayType) {
+    llvm::Type* elemLLVMType = getLLVMType(arrayType.getElementType());
+    if (!elemLLVMType) return logError("Invalid array element type");
+
+    uint64_t arraySize = 0;
+    std::vector<llvm::Value*> initValues;
+
+    if (const auto* literal = dynamic_cast<const ArrayLiteralExprAST*>(node.getInitializer())) {
+        arraySize = literal->getElements().size();
+        const PrimitiveTypeAST* elementType = getPrimitiveType(arrayType.getElementType());
+        if (!elementType) return logError("Invalid array element type");
+        for (const auto& elem : literal->getElements()) {
+            llvm::Value* val = codegenWithExpectedType(*elem, elementType->getKind());
+            if (!val) return nullptr;
+            val = convertImplicitly(val, elementType->getKind());
+            if (!val) return nullptr;
+            initValues.push_back(val);
+        }
+    } else if (const auto* newExpr = dynamic_cast<const ArrayNewExprAST*>(node.getInitializer())) {
+        const auto* sizeInt = dynamic_cast<const IntegerExprAST*>(newExpr->getSize());
+        if (!sizeInt) return logError("Array size must be an integer literal");
+        arraySize = static_cast<uint64_t>(sizeInt->getValue());
+    } else {
+        return logError("Array variable requires a literal {} or new[] initializer");
+    }
+
+    llvm::ArrayType* arrType = llvm::ArrayType::get(elemLLVMType, arraySize);
+    llvm::AllocaInst* arrAlloca = createEntryBlockAlloca(CurrentFunction, arrType, node.getName());
+
+    if (!initValues.empty()) {
+        llvm::Value* zero64 = llvm::ConstantInt::get(llvm::Type::getInt64Ty(TheContext), 0);
+        for (uint64_t i = 0; i < arraySize; i++) {
+            llvm::Value* idx64 = llvm::ConstantInt::get(llvm::Type::getInt64Ty(TheContext), i);
+            llvm::Value* gep = Builder.CreateGEP(arrType, arrAlloca, {zero64, idx64}, "arr.init.ptr");
+            Builder.CreateStore(initValues[i], gep);
+        }
+    } else {
+        Builder.CreateStore(llvm::ConstantAggregateZero::get(arrType), arrAlloca);
+    }
+
+    setNamedValue(node.getName(), arrAlloca);
+    NamedArrayTypes[node.getName()] = arrType;
+    if (const auto* primitiveElementType = getPrimitiveType(arrayType.getElementType())) {
+        NamedArrayElementKinds[node.getName()] = primitiveElementType->getKind();
+    }
+    return arrAlloca;
+}
+
 llvm::Value* CodeGenerator::visit(VarDeclStmtAST& node) {
     if (!CurrentFunction) {
         return logError("Variable declaration outside of function");
     }
 
-    // Array declaration
     if (const auto* arrTypeAST = dynamic_cast<const ArrayTypeAST*>(node.getType())) {
-        llvm::Type* elemLLVMType = getLLVMType(arrTypeAST->getElementType());
-        if (!elemLLVMType) return logError("Invalid array element type");
-
-        uint64_t arraySize = 0;
-        std::vector<llvm::Value*> initValues;
-
-        if (const auto* literal = dynamic_cast<const ArrayLiteralExprAST*>(node.getInitializer())) {
-            arraySize = literal->getElements().size();
-            const PrimitiveTypeAST* elementType = getPrimitiveType(arrTypeAST->getElementType());
-            if (!elementType) return logError("Invalid array element type");
-            for (const auto& elem : literal->getElements()) {
-                llvm::Value* val = codegenWithExpectedType(*elem, elementType->getKind());
-                if (!val) return nullptr;
-                val = convertImplicitly(val, elementType->getKind());
-                if (!val) return nullptr;
-                initValues.push_back(val);
-            }
-        } else if (const auto* newExpr = dynamic_cast<const ArrayNewExprAST*>(node.getInitializer())) {
-            const auto* sizeInt = dynamic_cast<const IntegerExprAST*>(newExpr->getSize());
-            if (!sizeInt) return logError("Array size must be an integer literal");
-            arraySize = static_cast<uint64_t>(sizeInt->getValue());
-        } else {
-            return logError("Array variable requires a literal {} or new[] initializer");
-        }
-
-        llvm::ArrayType* arrType = llvm::ArrayType::get(elemLLVMType, arraySize);
-        llvm::AllocaInst* arrAlloca = createEntryBlockAlloca(CurrentFunction, arrType, node.getName());
-
-        if (!initValues.empty()) {
-            llvm::Value* zero64 = llvm::ConstantInt::get(llvm::Type::getInt64Ty(TheContext), 0);
-            for (uint64_t i = 0; i < arraySize; i++) {
-                llvm::Value* idx64 = llvm::ConstantInt::get(llvm::Type::getInt64Ty(TheContext), i);
-                llvm::Value* gep = Builder.CreateGEP(arrType, arrAlloca, {zero64, idx64}, "arr.init.ptr");
-                Builder.CreateStore(initValues[i], gep);
-            }
-        } else {
-            Builder.CreateStore(llvm::ConstantAggregateZero::get(arrType), arrAlloca);
-        }
-
-        setNamedValue(node.getName(), arrAlloca);
-        NamedArrayTypes[node.getName()] = arrType;
-        if (const auto* primitiveElementType = getPrimitiveType(arrTypeAST->getElementType())) {
-            NamedArrayElementKinds[node.getName()] = primitiveElementType->getKind();
-        }
-        return arrAlloca;
+        return codegenArrayDeclaration(node, *arrTypeAST);
     }
 
     llvm::Type* variableType = getLLVMType(node.getType());
