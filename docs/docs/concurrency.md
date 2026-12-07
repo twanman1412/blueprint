@@ -476,4 +476,4 @@ class DatabaseConnection : AsyncDatabase {
 - Await producer tasks after draining a channel, so their exceptions aren't lost
 - Use `trySend`/`tryReceive` only where waiting is not an option
 
-> **Note**: Performance characteristics of the concurrency runtime are conceptual, as the language implementation does not exist yet.
+> **Note**: Performance characteristics of the concurrency runtime are conceptual, as the language implementation is not complete yet.

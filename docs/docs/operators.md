@@ -144,7 +144,7 @@ Error: No operation '*' for (Money, Money)
   Suggestion: Implement Mul<self> on Money, or MulL<Money> to allow only this order
 ```
 
-> **Note**: Error messages shown in this documentation are not finalized, as the language implementation does not exist yet.
+> **Note**: Error messages shown in this documentation are not finalized, as the language implementation is not complete yet.
 
 ### Widening during lookup
 
@@ -525,7 +525,7 @@ Error: Conflicting instances of SubL<i32> for str
   Suggestion: Import only one of the conflicting instances
 ```
 
-> **Note**: Error messages shown in this documentation are not finalized, as the language implementation does not exist yet.
+> **Note**: Error messages shown in this documentation are not finalized, as the language implementation is not complete yet.
 
 ## Contracts on Operations
 
@@ -687,7 +687,7 @@ Error: Cannot implicitly convert i64 to i32
   Suggestion: Write (i32) total. Its contract requires total to be within the i32 range
 ```
 
-> **Note**: Error messages shown in this documentation are not finalized, as the language implementation does not exist yet.
+> **Note**: Error messages shown in this documentation are not finalized, as the language implementation is not complete yet.
 
 Subtyping is not a conversion. A `Dog` is already an `Animal`, so no `Cast` is involved. Downcasting `(Dog) animal` is a runtime type check whose failure is a contract violation (see [Type Casting](types.md#type-casting-and-checking)).
 
@@ -858,4 +858,4 @@ The operator form is preferred in normal code. The named form is useful for high
 3. **Contract injection**: If the chosen implementation comes from a blueprint with contracts, its checks are injected as for any other method.
 4. **Lowering**: Operations of primitive types become single LLVM instructions. Other instances become direct calls with no virtual dispatch, which LLVM can inline.
 
-> **Note**: Performance characteristics are conceptual, as the language implementation does not exist yet.
+> **Note**: Performance characteristics are conceptual, as the language implementation is not complete yet.

@@ -748,7 +748,7 @@ This comprehensive example demonstrates:
 - **Validation patterns** using blueprint contracts to ensure data integrity
 - **Practical application structure** with separation of concerns and comprehensive error handling
 
-> **Note on Error Messages**: The error messages shown in this example are not finalized, as the language implementation does not exist yet.
+> **Note on Error Messages**: The error messages shown in this example are not finalized, as the language implementation is not complete yet.
 
 The blueprint system ensures that:
 1. User ID 0 (never assigned) is handled by blueprint defaults, after the preconditions have been checked

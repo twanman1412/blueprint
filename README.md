@@ -11,7 +11,7 @@
 
 <p>
   <img alt="Status: early development" src="https://img.shields.io/badge/status-early_development-9B4500?style=flat-square">
-  <a href="Roadmap.md"><img alt="Roadmap: v0.2 next" src="https://img.shields.io/badge/roadmap-v0.2_next-005C55?style=flat-square"></a>
+  <a href="Roadmap.md"><img alt="Roadmap: v0.1.0 complete" src="https://img.shields.io/badge/roadmap-v0.1.0_complete-005C55?style=flat-square"></a>
   <img alt="Compiler: C++17" src="https://img.shields.io/badge/compiler-C%2B%2B17-005C55?style=flat-square&logo=cplusplus&logoColor=white">
   <img alt="Backend: LLVM" src="https://img.shields.io/badge/backend-LLVM-005C55?style=flat-square&logo=llvm&logoColor=white">
   <a href="https://blueprint.twankuipers.nl"><img alt="Docs: 13 chapters" src="https://img.shields.io/badge/docs-13_chapters-0F766E?style=flat-square"></a>
@@ -139,11 +139,11 @@ You can also open `docs/build/index.html` directly in a browser. Every push to `
 
 ## Status
 
-BluePrint is in early development. The compiler is built version by version, and each version builds only on features from earlier ones. See the [roadmap](Roadmap.md) for every item.
+BluePrint is in early development. The compiler is built version by version, and each version builds only on features from earlier ones. The latest complete version is **v0.1.0**, the extended type system; v0.2.0, the object-oriented core, is next. See the [roadmap](Roadmap.md) for every item.
 
 | Phase | Versions | Focus | Status |
 |-------|----------|-------|--------|
-| 1. Foundation & type system | v0.0 – v0.4 | Primitives, control flow, classes, memory, generics | v0.0 and v0.1 done |
+| 1. Foundation & type system | v0.0 – v0.4 | Primitives, control flow, classes, memory, generics | v0.0 and v0.1 complete, v0.2 next |
 | 2. The BluePrint layer | v1.0 – v1.6 | Blueprints, modules, contracts, operation blueprints, core library | Planned |
 | 3. Functional, collections & async | v2.0 – v2.3 | Functional constructs, collections, error handling, concurrency | Planned |
 | 4. Ecosystem | v3.0 – v3.1 | Remaining standard library (I/O, text, math, time), compilation polish | Planned |

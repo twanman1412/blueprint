@@ -360,7 +360,7 @@ Error: Unreachable default in BadDefaults.describe()
   Suggestion: Remove the default, or weaken the precondition to count >= 0
 ```
 
-> **Note**: Error messages shown in this documentation are not finalized, as the language implementation does not exist yet.
+> **Note**: Error messages shown in this documentation are not finalized, as the language implementation is not complete yet.
 
 To give an input a default value, the precondition must allow that input. In the example above, `requires: count >= 0` together with `default: count == 0 ==> "none"` is valid.
 
@@ -413,7 +413,7 @@ Error: Contract calls a method with side effects
   Suggestion: Use a pure method such as queue.peek()
 ```
 
-> **Note**: Error messages shown in this documentation are not finalized, as the language implementation does not exist yet.
+> **Note**: Error messages shown in this documentation are not finalized, as the language implementation is not complete yet.
 
 ### Pure helpers in contracts
 
@@ -547,7 +547,7 @@ class RuntimeChecked : MathUtils {
 }
 ```
 
-> **Note**: Error messages shown in this documentation are not finalized, as the language implementation does not exist yet.
+> **Note**: Error messages shown in this documentation are not finalized, as the language implementation is not complete yet.
 
 ### Error Reporting
 
@@ -1036,7 +1036,7 @@ class ProperMath : CorrectMath {
 }
 ```
 
-> **Note**: Error messages shown in this documentation are not finalized, as the language implementation does not exist yet.
+> **Note**: Error messages shown in this documentation are not finalized, as the language implementation is not complete yet.
 
 ### Runtime Verification
 When compile-time verification isn't possible, contracts are checked at runtime with exact values:
@@ -1096,6 +1096,6 @@ class Example {
 
 `default` clauses are not checks: they are part of what a method computes, so they run in both modes.
 
-> **Note**: Performance characteristics of contract checking are conceptual, as the language implementation does not exist yet. Actual performance impact will be determined during implementation.
+> **Note**: Performance characteristics of contract checking are conceptual, as the language implementation is not complete yet. Actual performance impact will be determined during implementation.
 
 > **See Also**: For a comprehensive example demonstrating blueprints in a real application, see [Comprehensive Web Service Example](examples.md#comprehensive-web-service-example) which shows blueprint contracts, exception handling, memory management, and concurrency working together.

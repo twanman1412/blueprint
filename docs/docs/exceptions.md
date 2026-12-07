@@ -120,7 +120,7 @@ class Calculator : SafeMath {
 
 `divide(10.0, 0.0)` with a literal `0.0` would be a compile error instead, because the compiler can prove the violation.
 
-> **Note**: Contract checking performance characteristics are conceptual, as the language implementation does not exist yet. Actual runtime performance will be determined during implementation.
+> **Note**: Contract checking performance characteristics are conceptual, as the language implementation is not complete yet. Actual runtime performance will be determined during implementation.
 
 ## Defining Exceptions
 

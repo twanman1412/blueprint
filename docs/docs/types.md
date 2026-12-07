@@ -204,7 +204,7 @@ str[] blanks = new str[4]("");           // {"", "", "", ""}
 
 Arrays are **invariant**, like generic types: a `Dog[]` is not an `Animal[]`, because writing an `Animal` into it would break it.
 
-> **Note**: Error messages shown in this documentation are not finalized, as the language implementation does not exist yet.
+> **Note**: Error messages shown in this documentation are not finalized, as the language implementation is not complete yet.
 
 ### Dynamic Collections
 
@@ -394,7 +394,7 @@ class InvalidList : SortedContainer<Object> {
 
 The type parameters of generic classes and blueprints can only be satisfied by **intrinsic** instances, declared in the type's own header. A [scoped instance](operators.md#scoped-instances-implement--for) imported in one file can satisfy the bound of a generic *method* call, but never a class's type parameter (see [Where instances are chosen](operators.md#where-instances-are-chosen)).
 
-> **Note**: Error messages shown in this documentation are not finalized, as the language implementation does not exist yet.
+> **Note**: Error messages shown in this documentation are not finalized, as the language implementation is not complete yet.
 
 ```blueprint
 // Generics are invariant
@@ -606,7 +606,7 @@ Error: Conflicting blueprint contracts in ConflictingCalculator.calculate()
   Suggestion: Use composition instead of multiple inheritance for conflicting behaviors.
 ```
 
-> **Note**: Error messages shown in this documentation are not finalized, as the language implementation does not exist yet.
+> **Note**: Error messages shown in this documentation are not finalized, as the language implementation is not complete yet.
 
 The compiler only reports contradictions it can prove (here, `> 0.0` and `< 0.0` on the same value). A contradiction it can't prove shows up as a runtime contract violation instead.
 
@@ -633,7 +633,7 @@ class Example {
 }
 ```
 
-> **Note**: Error messages shown in this documentation are not finalized, as the language implementation does not exist yet.
+> **Note**: Error messages shown in this documentation are not finalized, as the language implementation is not complete yet.
 
 ### Generic Type Inference
 

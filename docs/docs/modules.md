@@ -468,7 +468,7 @@ import [NonExistent] from bundle std.collections;  // COMPILE ERROR: Blueprint n
 // Circular imports are allowed: if A imports B and B imports A, both see each other's exports
 ```
 
-> **Note**: Error messages shown in this documentation are not finalized, as the language implementation does not exist yet.
+> **Note**: Error messages shown in this documentation are not finalized, as the language implementation is not complete yet.
 
 ### Version Compatibility
 

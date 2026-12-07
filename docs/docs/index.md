@@ -37,7 +37,7 @@ BluePrint brings together three traditions:
 
 ### Installation
 
-BluePrint is in early development and has no installer yet. To build the compiler from source, see the `README.md` in the repository.
+BluePrint is in early development (the latest complete version is v0.1.0, the extended type system) and has no installer yet. To build the compiler from source, see the `README.md` in the repository.
 
 ### Hello, World!
 
