@@ -4,6 +4,26 @@ BluePrint's module system allows you to organize code into reusable components u
 
 **Compilation model.** A program is compiled as a whole: all of its source files, its dependencies and the standard library are compiled together. Imports control which names are **visible** in a file, not the order in which files are compiled, so files may import each other in a cycle.
 
+**Dependencies are explicit.** Nothing is linked in implicitly, not even `std.core`. Code that doesn't depend on `std.core` cannot use anything declared there, which includes the primitive types, `str`, `Object` and `Application`. How a file gets `std.core` depends on whether it belongs to a bundle:
+
+- **Files in a bundle.** The compiler looks for a `bundle.manifest` in the file's directory and its parent directories. The first one it finds decides which bundle the file belongs to. That [manifest](#bundle-manifest) lists every bundle the code uses, `std.core` included. Once `std.core` is listed, its names are available in every file of the bundle without an import: almost every bundle depends on it, so repeating the import in every file would add nothing.
+- **Standalone files.** A file with no manifest above it belongs to no bundle, so nothing declares its dependencies. It must import `std.core` itself, or import a bundle that depends on `std.core`, which makes `std.core` available in that file too:
+
+```blueprint
+// hello.bp: no bundle.manifest in this directory or above it
+import bundle std.core;
+
+class HelloWorld : Application {
+    public static void main(str[] args) {
+        DefaultLogger.log("Hello, World!");
+    }
+}
+```
+
+Without the import, `str`, `Application` and `DefaultLogger` are unknown names, and so is the type of every literal.
+
+Names from every bundle other than `std.core` are always imported in each file that uses them, with the syntax below, whether the file is in a bundle or not.
+
 ## Import System
 
 ### Direct Blueprint Import
@@ -232,7 +252,7 @@ std/
 
 ### Bundle Manifest
 
-Each bundle contains a `bundle.manifest` file with its name, version and dependencies. What a bundle exports is decided by the `export` declarations in its source files, not by the manifest:
+Each bundle contains a `bundle.manifest` file with its name, version and dependencies. Every bundle the source files use must be listed, `std.core` included. What a bundle exports is decided by the `export` declarations in its source files, not by the manifest:
 
 ```manifest
 # bundle.manifest for std/collections
@@ -240,8 +260,39 @@ bundle: std.collections
 version: 1.0.0
 
 dependencies:
-  - std.core >= 1.0.0
+  - std.core >= 1.0.0   # required to use str, i32, Object, ... in this bundle
 ```
+
+A program that is a bundle has a manifest too:
+
+```manifest
+# bundle.manifest for a program
+bundle: wordcount
+version: 0.1.0
+
+dependencies:
+  - std.core >= 1.0.0
+  - std.collections >= 1.0.0
+  - std.io >= 1.0.0
+```
+
+### Native Dependencies
+
+Some bundles wrap a system library, for example bindings for LLVM. The compiler cannot assume such a library is installed, so these bundles are never part of the standard library. They declare the library in a `native:` section:
+
+```manifest
+# bundle.manifest for the LLVM bindings
+bundle: llvm
+version: 1.0.0
+
+dependencies:
+  - std.core >= 1.0.0
+
+native:
+  - llvm >= 18
+```
+
+Using such a bundle takes two explicit steps: install the bundle itself (it doesn't ship with the compiler), and install the system library. When the library is missing, the compiler reports which one is needed instead of failing at link time. The standard library bundles have no native dependencies beyond the operating system and the BluePrint runtime.
 
 ### Export Declarations
 
@@ -375,8 +426,10 @@ BluePrint searches for modules in the following order:
 
 1. **Current project directory** - Local blueprints and bundles
 2. **Project dependencies** - Dependencies specified in project configuration
-3. **Standard library** - Built-in BluePrint standard library
-4. **System-wide packages** - Globally installed packages
+3. **Standard library** - The `std` bundles shipped with the compiler
+4. **Installed bundles** - Bundles installed explicitly, such as bundles with [native dependencies](#native-dependencies)
+
+A bundle found on the search path can only be used if it is listed in the manifest: the search path says where to find a bundle, the manifest says which bundles may be used.
 
 ### Namespace Resolution
 
@@ -440,7 +493,7 @@ The BluePrint standard library is organized into logical bundles:
 
 ### Core Bundles
 
-- **std/core** - Primitive types (including `str`), Object, Application, Logger, AutoCloseable, Iterable/Iterator/Range, Runnable, Future, the exception hierarchy, and the operation blueprints in `std.core.ops` (always in scope)
+- **std/core** - Primitive types (including `str`), Object, Application, Logger, AutoCloseable, Iterable/Iterator/Range, Runnable, Future, the exception hierarchy, and the operation blueprints in `std.core.ops` (its names need no import in a bundle that lists it)
 - **std/collections** - Collection, List, Set, Map, Stack, Queue implementations  
 - **std/io** - File I/O, streams, readers, writers
 - **std/text** - Text processing beyond `str`'s own methods: formatting, regular expressions
@@ -452,8 +505,7 @@ The BluePrint standard library is organized into logical bundles:
 ### Import Examples for Standard Library
 
 ```blueprint
-// Most common imports
-import bundle std.core;        // Always available by default
+// Most common imports (std.core needs none: it is listed in the manifest)
 import [List, ArrayList, Map] from bundle std.collections;
 import [FileSystem] from bundle std.io;
 import [HttpServer] from bundle std.network;

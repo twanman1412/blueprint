@@ -2,7 +2,7 @@
 
 The BluePrint standard library provides essential functionality through a blueprint-first approach. Standard library components are specified as blueprints, which user classes can implement, and come with built-in implementations that can be used directly.
 
-The library is organized in bundles (see [Modules](modules.md#standard-library-organization)). `std.core` is always in scope; everything else is imported.
+The library is organized in bundles (see [Modules](modules.md#standard-library-organization)). Like any other bundle, `std.core` is never available implicitly. A file inside a bundle whose manifest lists `std.core` can use its names without an import. A standalone file, with no manifest above it, must import `std.core` (or a bundle that depends on it). Names from every other bundle are imported per file. See [Dependencies are explicit](modules.md#modules).
 
 ## Core (std.core)
 

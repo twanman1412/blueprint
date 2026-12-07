@@ -144,9 +144,10 @@ BluePrint is in early development. The compiler is built version by version, and
 | Phase | Versions | Focus | Status |
 |-------|----------|-------|--------|
 | 1. Foundation & type system | v0.0 – v0.4 | Primitives, control flow, classes, memory, generics | v0.0 done, v0.1 in progress |
-| 2. The BluePrint layer | v1.0 – v1.5 | Blueprints, contracts, modules, operation blueprints | Planned |
-| 3. Functional & async features | v2.0 – v2.2 | Functional constructs, error handling, concurrency | Planned |
-| 4. Ecosystem | v3.0 – v3.1 | Standard library, compilation polish | Planned |
+| 2. The BluePrint layer | v1.0 – v1.6 | Blueprints, modules, contracts, operation blueprints, core library | Planned |
+| 3. Functional, collections & async | v2.0 – v2.3 | Functional constructs, collections, error handling, concurrency | Planned |
+| 4. Ecosystem | v3.0 – v3.1 | Remaining standard library (I/O, text, math, time), compilation polish | Planned |
+| 5. Self-hosting | v4.0 – v4.1 | Native interop, LLVM library, BluePrint compiler written in BluePrint | Planned |
 
 ## Building the compiler
 
