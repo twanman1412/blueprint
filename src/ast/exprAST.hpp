@@ -73,16 +73,19 @@ class ArrayLiteralExprAST : public ExprAST {
         std::vector<std::unique_ptr<ExprAST>> elements;
 };
 
+// `new T[n]`, or the fill form `new T[n](value)`. `fill` is null without one.
 class ArrayNewExprAST : public ExprAST {
     public:
-        ArrayNewExprAST(std::unique_ptr<TypeAST> elementType, std::unique_ptr<ExprAST> size)
-            : elementType(std::move(elementType)), size(std::move(size)) {}
+        ArrayNewExprAST(std::unique_ptr<TypeAST> elementType, std::unique_ptr<ExprAST> size, std::unique_ptr<ExprAST> fill)
+            : elementType(std::move(elementType)), size(std::move(size)), fill(std::move(fill)) {}
         const TypeAST* getElementType() const { return elementType.get(); }
         ExprAST* getSize() const { return size.get(); }
+        ExprAST* getFill() const { return fill.get(); }
         llvm::Value *codegen(CodeGenerator& generator) override;
     private:
         std::unique_ptr<TypeAST> elementType;
         std::unique_ptr<ExprAST> size;
+        std::unique_ptr<ExprAST> fill;
 };
 
 // `e.length`: the number of elements of an array, or of characters of a str.

@@ -2252,13 +2252,15 @@ llvm::Value* CodeGenerator::visit(UnaryExprAST& node) {
     }
 }
 
-// `T[] name = {...};` or `T[] name = new T[n];`: a fixed-size array on the stack.
+// `T[] name = {...};`, `T[] name = new T[n];` or `T[] name = new T[n](value);`:
+// a fixed-size array on the stack, so `n` is a constant expression.
 llvm::Value* CodeGenerator::codegenArrayDeclaration(VarDeclStmtAST& node, const ArrayTypeAST& arrayType) {
     llvm::Type* elemLLVMType = getLLVMType(arrayType.getElementType());
     if (!elemLLVMType) return logError("Invalid array element type");
 
     uint64_t arraySize = 0;
     std::vector<llvm::Value*> initValues;
+    llvm::Value* fillValue = nullptr;
 
     if (const auto* literal = dynamic_cast<const ArrayLiteralExprAST*>(node.getInitializer())) {
         arraySize = literal->getElements().size();
@@ -2272,9 +2274,37 @@ llvm::Value* CodeGenerator::codegenArrayDeclaration(VarDeclStmtAST& node, const 
             initValues.push_back(val);
         }
     } else if (const auto* newExpr = dynamic_cast<const ArrayNewExprAST*>(node.getInitializer())) {
-        const auto* sizeInt = dynamic_cast<const IntegerExprAST*>(newExpr->getSize());
-        if (!sizeInt) return logError("Array size must be an integer literal");
-        arraySize = static_cast<uint64_t>(sizeInt->getValue());
+        const PrimitiveTypeAST* elementType = getPrimitiveType(arrayType.getElementType());
+        const PrimitiveTypeAST* newType = getPrimitiveType(newExpr->getElementType());
+        if (!elementType || !newType) return logError("Invalid array element type");
+        if (elementType->getKind() != newType->getKind()) {
+            return logError(("new " + getPrimitiveTypeName(newType->getKind()) + "[...] can't initialize a variable of type "
+                             + getPrimitiveTypeName(elementType->getKind()) + "[]").c_str());
+        }
+
+        const ConstantResult size = evaluateConstantExpression(*newExpr->getSize());
+        if (size.state == ConstantResult::Error) return logError(size.error.c_str());
+        if (size.state != ConstantResult::Value) {
+            return logError("Array size must be a constant expression: arrays are fixed-size and live on the stack");
+        }
+        std::string whyNot;
+        if (!constantFitsKind(size.value, PrimitiveTypeAST::UINT32, false, &whyNot)) {
+            return logError(("Invalid array size: " + whyNot).c_str());
+        }
+        arraySize = size.value.value.numerator.getZExtValue();
+
+        if (newExpr->getFill()) {
+            // Evaluated once, before the array exists, then stored in every element.
+            fillValue = codegenWithExpectedType(*newExpr->getFill(), elementType->getKind());
+            if (!fillValue) return nullptr;
+            fillValue = convertImplicitly(fillValue, elementType->getKind());
+            if (!fillValue) return nullptr;
+        } else if (isFractionalPrimitiveKind(elementType->getKind())) {
+            // A fraction's zero value is 0/1, not the all-zero bits.
+            fillValue = materializeConstant(ConstantValue(), elementType->getKind(), false);
+        } else if (elementType->getKind() == PrimitiveTypeAST::STR) {
+            return logError("A str has no zero value, so new str[n] needs a fill value: write new str[n](\"\")");
+        }
     } else {
         return logError("Array variable requires a literal {} or new[] initializer");
     }
@@ -2289,7 +2319,22 @@ llvm::Value* CodeGenerator::codegenArrayDeclaration(VarDeclStmtAST& node, const 
             llvm::Value* gep = Builder.CreateGEP(arrType, arrAlloca, {zero64, idx64}, "arr.init.ptr");
             Builder.CreateStore(initValues[i], gep);
         }
-    } else {
+    } else if (fillValue && arraySize > 0) {
+        llvm::Type* indexType = Builder.getInt64Ty();
+        llvm::Value* zero64 = Builder.getInt64(0);
+        llvm::BasicBlock* entryBlock = Builder.GetInsertBlock();
+        llvm::BasicBlock* fillBlock = llvm::BasicBlock::Create(TheContext, "arr.fill", CurrentFunction);
+        llvm::BasicBlock* doneBlock = llvm::BasicBlock::Create(TheContext, "arr.fill.end", CurrentFunction);
+        Builder.CreateBr(fillBlock);
+        Builder.SetInsertPoint(fillBlock);
+        llvm::PHINode* index = Builder.CreatePHI(indexType, 2, "arr.fill.i");
+        index->addIncoming(zero64, entryBlock);
+        Builder.CreateStore(fillValue, Builder.CreateGEP(arrType, arrAlloca, {zero64, index}, "arr.fill.ptr"));
+        llvm::Value* next = Builder.CreateAdd(index, Builder.getInt64(1), "arr.fill.next");
+        index->addIncoming(next, fillBlock);
+        Builder.CreateCondBr(Builder.CreateICmpEQ(next, Builder.getInt64(arraySize)), doneBlock, fillBlock);
+        Builder.SetInsertPoint(doneBlock);
+    } else if (!fillValue) {
         Builder.CreateStore(llvm::ConstantAggregateZero::get(arrType), arrAlloca);
     }
 

@@ -123,5 +123,18 @@ std::unique_ptr<ArrayNewExprAST> Parser::parseArrayNew() {
 		return nullptr;
 	}
 	lexer.getNextToken(); // consume ']'
-	return std::make_unique<ArrayNewExprAST>(std::move(elementType), std::move(sizeExpr));
+
+	// The fill form: new T[n](value).
+	std::unique_ptr<ExprAST> fillExpr;
+	if (lexer.getCurrentToken() == '(') {
+		lexer.getNextToken();
+		fillExpr = parseExpression();
+		if (!fillExpr) return nullptr;
+		if (lexer.getCurrentToken() != ')') {
+			std::cerr << "Error: Expected ')' after the fill value of a new array." << std::endl;
+			return nullptr;
+		}
+		lexer.getNextToken();
+	}
+	return std::make_unique<ArrayNewExprAST>(std::move(elementType), std::move(sizeExpr), std::move(fillExpr));
 }

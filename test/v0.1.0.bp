@@ -560,5 +560,22 @@ class PrimitiveSuite : Application {
         str both = wave + "!";
         Defaultlogger.logln(both.length);       // 8
         Defaultlogger.logln("tab\there, \"quoted\", \u{E9}"); // tab	here, "quoted", é
+
+        // array creation: zero values, or the fill form new T[n](value)
+        i32[] zeros = new i32[3];
+        Defaultlogger.logln(zeros[2]);          // 0
+        fr64[] fractionZeros = new fr64[2];
+        Defaultlogger.logln(fractionZeros[1]);  // 0/1: a fraction's zero value
+        bool[] noFlags = new bool[2];
+        Defaultlogger.logln(noFlags[0]);        // false
+        i32[] sevens = new i32[4](7);
+        Defaultlogger.logln(sevens[3]);         // 7
+        Defaultlogger.logln(sevens.length);     // 4
+        u8[] fullBytes = new u8[2 * 8](255);    // the size is a constant expression
+        Defaultlogger.logln(fullBytes.length);  // 16
+        str[] blanks = new str[2]("-");         // str has no zero value: it needs a fill
+        Defaultlogger.logln(blanks[1]);         // -
+        i64[] doubled = new i64[3](three * 2);  // the fill is evaluated once
+        Defaultlogger.logln(doubled[0]);        // 6
     }
 }
