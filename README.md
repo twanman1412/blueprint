@@ -14,16 +14,16 @@
   <a href="Roadmap.md"><img alt="Roadmap: v0.1 in progress" src="https://img.shields.io/badge/roadmap-v0.1_in_progress-005C55?style=flat-square"></a>
   <img alt="Compiler: C++17" src="https://img.shields.io/badge/compiler-C%2B%2B17-005C55?style=flat-square&logo=cplusplus&logoColor=white">
   <img alt="Backend: LLVM" src="https://img.shields.io/badge/backend-LLVM-005C55?style=flat-square&logo=llvm&logoColor=white">
-  <a href="docs/docs/index.md"><img alt="Docs: 13 chapters" src="https://img.shields.io/badge/docs-13_chapters-0F766E?style=flat-square"></a>
+  <a href="https://blueprint.twankuipers.nl"><img alt="Docs: 13 chapters" src="https://img.shields.io/badge/docs-13_chapters-0F766E?style=flat-square"></a>
   <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache_2.0-0F766E?style=flat-square"></a>
 </p>
 
 <p>
-  <a href="docs/docs/index.md"><strong>Documentation</strong></a>
+  <a href="https://blueprint.twankuipers.nl"><strong>Documentation</strong></a>
   &nbsp;·&nbsp;
-  <a href="docs/docs/blueprints.md"><strong>Blueprints</strong></a>
+  <a href="https://blueprint.twankuipers.nl/#blueprints"><strong>Blueprints</strong></a>
   &nbsp;·&nbsp;
-  <a href="docs/docs/examples.md"><strong>Examples</strong></a>
+  <a href="https://blueprint.twankuipers.nl/#examples"><strong>Examples</strong></a>
   &nbsp;·&nbsp;
   <a href="Roadmap.md"><strong>Roadmap</strong></a>
 </p>
@@ -101,7 +101,7 @@ BluePrint was created to enable writing clean, expressive code without repetitiv
 
 ## Documentation
 
-The language is specified in 13 chapters of Markdown in [`docs/docs/`](docs/docs/). They read well on GitHub, and they also build into a searchable documentation site with light and dark themes:
+The documentation is published at **[blueprint.twankuipers.nl](https://blueprint.twankuipers.nl)**, a searchable site with light and dark themes. Its 13 chapters are written in Markdown in [`docs/docs/`](docs/docs/), which also read well on GitHub.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/docs-dark.png">
@@ -110,19 +110,19 @@ The language is specified in 13 chapters of Markdown in [`docs/docs/`](docs/docs
 
 | # | Chapter | Covers |
 |---|---------|--------|
-| 01 | [Introduction](docs/docs/index.md) | Overview, goals, and getting started |
-| 02 | [Syntax](docs/docs/syntax.md) | Basic language syntax, keywords, and operators |
-| 03 | [Type system](docs/docs/types.md) | Primitive types, strings, null safety, generics, and inheritance |
-| 04 | [Control flow](docs/docs/control-flow.md) | Conditionals, loops, and pattern matching |
-| 05 | [Functions](docs/docs/functions.md) | Method declarations, overloading, and async methods |
-| 06 | [Blueprint specifications](docs/docs/blueprints.md) | Core feature: contracts and verification |
-| 07 | [Operations](docs/docs/operators.md) | Operation blueprints (operator typeclasses), conversions, and scoped instances |
-| 08 | [Memory management](docs/docs/memory.md) | Reference counting, destructors, and RAII |
-| 09 | [Concurrency](docs/docs/concurrency.md) | Async/await, threading, and synchronization |
-| 10 | [Exception handling](docs/docs/exceptions.md) | Error handling and contract violations |
-| 11 | [Modules](docs/docs/modules.md) | Import system, bundles, and code organization |
-| 12 | [Standard library](docs/docs/stdlib.md) | Built-in functionality and system blueprints |
-| 13 | [Examples](docs/docs/examples.md) | Practical applications and code samples |
+| 01 | [Introduction](https://blueprint.twankuipers.nl/#index) | Overview, goals, and getting started |
+| 02 | [Syntax](https://blueprint.twankuipers.nl/#syntax) | Basic language syntax, keywords, and operators |
+| 03 | [Type system](https://blueprint.twankuipers.nl/#types) | Primitive types, strings, null safety, generics, and inheritance |
+| 04 | [Control flow](https://blueprint.twankuipers.nl/#control-flow) | Conditionals, loops, and pattern matching |
+| 05 | [Functions](https://blueprint.twankuipers.nl/#functions) | Method declarations, overloading, and async methods |
+| 06 | [Blueprint specifications](https://blueprint.twankuipers.nl/#blueprints) | Core feature: contracts and verification |
+| 07 | [Operations](https://blueprint.twankuipers.nl/#operators) | Operation blueprints (operator typeclasses), conversions, and scoped instances |
+| 08 | [Memory management](https://blueprint.twankuipers.nl/#memory) | Reference counting, destructors, and RAII |
+| 09 | [Concurrency](https://blueprint.twankuipers.nl/#concurrency) | Async/await, threading, and synchronization |
+| 10 | [Exception handling](https://blueprint.twankuipers.nl/#exceptions) | Error handling and contract violations |
+| 11 | [Modules](https://blueprint.twankuipers.nl/#modules) | Import system, bundles, and code organization |
+| 12 | [Standard library](https://blueprint.twankuipers.nl/#stdlib) | Built-in functionality and system blueprints |
+| 13 | [Examples](https://blueprint.twankuipers.nl/#examples) | Practical applications and code samples |
 
 ### Building the documentation site
 
@@ -135,7 +135,7 @@ npm run build    # writes the site to docs/build/
 npm run serve    # serves it at http://localhost:3000
 ```
 
-You can also open `docs/build/index.html` directly in a browser. The site's house style is described in [DESIGN.md](DESIGN.md).
+You can also open `docs/build/index.html` directly in a browser. Every push to `master` that changes `docs/` rebuilds the site and deploys it to [blueprint.twankuipers.nl](https://blueprint.twankuipers.nl) through GitHub Pages. The site's house style is described in [DESIGN.md](DESIGN.md).
 
 ## Status
 

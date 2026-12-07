@@ -2,6 +2,7 @@
   "name": "blueprint-docs",
   "version": "0.1.0",
   "description": "Documentation generator for BluePrint programming language",
+  "homepage": "https://blueprint.twankuipers.nl",
   "scripts": {
     "build": "node build.js",
     "serve": "node -e \"const http = require('http'); const fs = require('fs'); const path = require('path'); const server = http.createServer((req, res) => { const filePath = path.join(__dirname, 'build', req.url === '/' ? 'index.html' : req.url); const ext = path.extname(filePath); const contentType = { '.html': 'text/html', '.css': 'text/css', '.js': 'application/javascript', '.svg': 'image/svg+xml' }[ext] || 'text/plain'; fs.readFile(filePath, (err, data) => { if (err) { res.writeHead(404); res.end('Not found'); } else { res.writeHead(200, { 'Content-Type': contentType }); res.end(data); } }); }); server.listen(3000, () => console.log('Server running at http://localhost:3000'));\""

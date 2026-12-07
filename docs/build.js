@@ -168,9 +168,14 @@ function renderChapter(markdown, slug) {
 // Build
 // ---------------------------------------------------------------------------
 const buildDir = path.join(__dirname, 'build');
+// Where the site is published (GitHub Pages, see .github/workflows/docs.yml).
+const siteDomain = 'blueprint.twankuipers.nl';
 // Start from an empty output directory so removed files do not linger.
 fs.rmSync(buildDir, { recursive: true, force: true });
 fs.mkdirSync(buildDir, { recursive: true });
+
+// GitHub Pages reads the custom domain from a CNAME file at the site root.
+fs.writeFileSync(path.join(buildDir, 'CNAME'), `${siteDomain}\n`);
 
 for (const asset of ['styles.css', 'app.js']) {
   fs.copyFileSync(path.join(__dirname, 'src', asset), path.join(buildDir, asset));
@@ -281,6 +286,7 @@ const htmlPage = `<!DOCTYPE html>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>BluePrint documentation</title>
     <meta name="description" content="Documentation for the BluePrint programming language.">
+    <link rel="canonical" href="https://${siteDomain}/">
     <meta name="theme-color" content="#F7FAF8" media="(prefers-color-scheme: light)">
     <meta name="theme-color" content="#101414" media="(prefers-color-scheme: dark)">
     <link rel="icon" type="image/svg+xml" sizes="any" href="favicon.svg">
