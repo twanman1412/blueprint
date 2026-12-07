@@ -42,6 +42,7 @@ public:
     llvm::Value* visit(DoWhileStmtAST& node);
     llvm::Value* visit(ForStmtAST& node);
     llvm::Value* visit(RangeForStmtAST& node);
+    llvm::Value* visit(ForEachStmtAST& node);
     llvm::Value* visit(SwitchStmtAST& node);
     llvm::Value* visit(BreakStmtAST& node);
     llvm::Value* visit(ContinueStmtAST& node);
@@ -105,6 +106,7 @@ private:
     llvm::Value* castToBoolean(llvm::Value* value);
     llvm::FunctionCallee getPrintfFunction();
     llvm::FunctionCallee getStrcmpFunction();
+    llvm::FunctionCallee getStrlenFunction();
     bool codegenLoopBody(StmtAST& body, llvm::BasicBlock* breakBlock, llvm::BasicBlock* continueBlock);
     llvm::Value* codegenCountingLoop(const std::string& name,
                                      llvm::Type* variableType,

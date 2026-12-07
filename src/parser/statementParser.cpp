@@ -225,16 +225,26 @@ std::unique_ptr<StmtAST> Parser::parseVariableDeclarationRest(std::unique_ptr<Ty
     return std::make_unique<VarDeclStmtAST>(std::move(type), name, std::move(initializer));
 }
 
-// Parses `start..end) body` or `start..=end) body` after `for (T name :`.
-std::unique_ptr<StmtAST> Parser::parseRangeForRest(std::unique_ptr<TypeAST> type, const std::string &name) {
+// Parses the rest of a loop after `for (T name :`: either a range loop
+// `start..end) body` / `start..=end) body`, or a for-each loop `xs) body`.
+std::unique_ptr<StmtAST> Parser::parseForColonRest(std::unique_ptr<TypeAST> type, const std::string &name) {
     auto start = parseRangeBound();
     if (!start) {
         return nullptr;
     }
 
     const int16_t rangeToken = lexer.getCurrentToken();
+    if (rangeToken == ')') {
+        lexer.getNextToken();
+        auto body = parseStatement();
+        if (!body) {
+            return nullptr;
+        }
+        return std::make_unique<ForEachStmtAST>(std::move(type), name, std::move(start), std::move(body));
+    }
+
     if (rangeToken != tok_range && rangeToken != tok_range_inclusive) {
-        std::cerr << "Error: Expected '..' or '..=' in range loop over '" << name << "'." << std::endl;
+        std::cerr << "Error: Expected ')', '..' or '..=' in for loop over '" << name << "'." << std::endl;
         return nullptr;
     }
 
@@ -342,7 +352,8 @@ std::unique_ptr<StmtAST> Parser::parseDoWhileStatement() {
 
 // for (<init>; <condition>; <update>) <statement>
 // init is a variable declaration or an assignment; every part may be empty.
-// for (<type> <name> : <start>..<end>) <statement> is a range loop.
+// for (<type> <name> : <start>..<end>) <statement> is a range loop, and
+// for (<type> <name> : <array or str>) <statement> a for-each loop.
 std::unique_ptr<StmtAST> Parser::parseForStatement() {
     if (lexer.getNextToken() != '(') {
         std::cerr << "Error: Expected '(' after for." << std::endl;
@@ -367,7 +378,7 @@ std::unique_ptr<StmtAST> Parser::parseForStatement() {
 
         if (lexer.getNextToken() == ':') {
             lexer.getNextToken();
-            return parseRangeForRest(std::move(variableType), variableName);
+            return parseForColonRest(std::move(variableType), variableName);
         }
 
         init = parseVariableDeclarationRest(std::move(variableType), variableName); // consumes its ';'

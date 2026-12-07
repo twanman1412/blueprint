@@ -749,6 +749,15 @@ llvm::FunctionCallee CodeGenerator::getStrcmpFunction() {
     return TheModule->getOrInsertFunction("strcmp", strcmpType);
 }
 
+llvm::FunctionCallee CodeGenerator::getStrlenFunction() {
+    llvm::FunctionType* strlenType = llvm::FunctionType::get(
+        llvm::Type::getInt64Ty(TheContext),
+        {llvm::PointerType::getUnqual(TheContext)},
+        false
+    );
+    return TheModule->getOrInsertFunction("strlen", strlenType);
+}
+
 llvm::FunctionCallee CodeGenerator::getPrintfFunction() {
     llvm::Type* int8PointerType = llvm::PointerType::getUnqual(TheContext);
     llvm::FunctionType* printfType = llvm::FunctionType::get(
@@ -1596,6 +1605,73 @@ llvm::Value* CodeGenerator::visit(RangeForStmtAST& node) {
 
     return codegenCountingLoop(node.getName(), counterType, kind, startValue, endValue, node.isInclusive(), isUnsigned,
                                [](llvm::Value* counter) { return counter; }, *node.getBody());
+}
+
+// Lowers `for (T x : xs)` to a counting loop over the indices of an array, or
+// of a `str` (one `char` per byte until `char` becomes a Unicode scalar value).
+llvm::Value* CodeGenerator::visit(ForEachStmtAST& node) {
+    if (!CurrentFunction) {
+        return logError("For-each statement outside of function");
+    }
+
+    const PrimitiveTypeAST* primitiveType = getPrimitiveType(node.getType());
+    if (!primitiveType || primitiveType->getKind() == PrimitiveTypeAST::VOID) {
+        return logError("For-each loop variable must have a non-array, non-void type");
+    }
+    const PrimitiveTypeAST::PrimitiveKind kind = primitiveType->getKind();
+    llvm::Type* variableType = getLLVMType(node.getType());
+    llvm::Type* indexType = llvm::Type::getInt64Ty(TheContext);
+    llvm::Value* zero = llvm::ConstantInt::get(indexType, 0);
+
+    // Converts one element to the loop variable's type, like a declaration does.
+    auto convertElement = [&](llvm::Value* element, PrimitiveTypeAST::PrimitiveKind elementKind) -> llvm::Value* {
+        setValuePrimitiveKind(element, elementKind);
+        llvm::Value* converted = castValueToType(element, variableType);
+        if (!converted) {
+            return logError("For-each element does not convert to the loop variable type");
+        }
+        return converted;
+    };
+
+    // An array variable: its length is known at compile time.
+    if (const auto* identifier = dynamic_cast<const IdentifierExprAST*>(node.getIterable())) {
+        llvm::AllocaInst* arrayAlloca = getNamedValue(identifier->getName());
+        auto arrayTypeIt = NamedArrayTypes.find(identifier->getName());
+        auto elementKindIt = NamedArrayElementKinds.find(identifier->getName());
+        if (arrayAlloca && arrayTypeIt != NamedArrayTypes.end() && elementKindIt != NamedArrayElementKinds.end()
+            && arrayAlloca->getAllocatedType() == arrayTypeIt->second) {
+            llvm::ArrayType* arrayType = arrayTypeIt->second;
+            const PrimitiveTypeAST::PrimitiveKind elementKind = elementKindIt->second;
+            llvm::Value* length = llvm::ConstantInt::get(indexType, arrayType->getNumElements());
+            auto elementAt = [&](llvm::Value* index) -> llvm::Value* {
+                llvm::Value* elementPtr = Builder.CreateGEP(arrayType, arrayAlloca, {zero, index}, "foreach.elem.ptr");
+                llvm::Value* element = Builder.CreateLoad(arrayType->getElementType(), elementPtr, "foreach.elem");
+                return convertElement(element, elementKind);
+            };
+            return codegenCountingLoop(node.getName(), variableType, kind, zero, length, false, true,
+                                       elementAt, *node.getBody());
+        }
+    }
+
+    // A str: evaluated once, then indexed byte by byte up to its length.
+    llvm::Value* iterable = node.getIterable()->codegen(*this);
+    if (!iterable) {
+        return nullptr;
+    }
+    PrimitiveTypeAST::PrimitiveKind iterableKind;
+    if (!getValuePrimitiveKind(iterable, iterableKind) || iterableKind != PrimitiveTypeAST::STR) {
+        return logError("For-each loop needs an array variable or a str");
+    }
+
+    llvm::Type* charType = llvm::Type::getInt8Ty(TheContext);
+    llvm::Value* length = Builder.CreateCall(getStrlenFunction(), {iterable}, "foreach.len");
+    auto charAt = [&](llvm::Value* index) -> llvm::Value* {
+        llvm::Value* charPtr = Builder.CreateGEP(charType, iterable, index, "foreach.char.ptr");
+        llvm::Value* character = Builder.CreateLoad(charType, charPtr, "foreach.char");
+        return convertElement(character, PrimitiveTypeAST::CHAR);
+    };
+    return codegenCountingLoop(node.getName(), variableType, kind, zero, length, false, true,
+                               charAt, *node.getBody());
 }
 
 llvm::Value* CodeGenerator::visit(SwitchStmtAST& node) {

@@ -314,5 +314,71 @@ class PrimitiveSuite : Application {
             Defaultlogger.logln(r);
         }
         Defaultlogger.logln(r);
+
+        // array loops
+        i32[] primes = {2, 3, 5, 7};
+        i32 sum = 0;
+        for (i32 p : primes) {
+            sum = sum + p;
+        }
+        Defaultlogger.logln(sum);
+
+        // the element converts to the loop variable's type
+        u8[] bytes = {1, 200};
+        for (i64 wide : bytes) {
+            Defaultlogger.logln(wide * 1000);
+        }
+
+        str[] words = {"alpha", "beta"};
+        for (str word : words) {
+            Defaultlogger.logln(word);
+        }
+
+        // changing the array or the loop variable inside the body
+        i32[] values = {1, 2, 3};
+        for (i32 v : values) {
+            values[2] = 30;
+            Defaultlogger.logln(v);
+            v = 99;
+        }
+
+        // break and continue
+        for (i32 p : primes) {
+            if (p == 3) {
+                continue;
+            }
+            if (p == 7) {
+                break;
+            }
+            Defaultlogger.logln(p);
+        }
+
+        // empty array
+        i32[] none = new i32[0];
+        for (i32 n : none) {
+            Defaultlogger.logln("never");
+        }
+
+        // str loops go by character
+        str greeting = "hey";
+        for (char ch : greeting) {
+            Defaultlogger.logln(ch);
+        }
+        for (char ch : "ok") {
+            Defaultlogger.logln(ch);
+        }
+        for (char ch : "") {
+            Defaultlogger.logln("never");
+        }
+
+        // nested: arrays inside range loops
+        for (i32 round : 0..2) {
+            for (i32 p : primes) {
+                if (p > 3) {
+                    break;
+                }
+                Defaultlogger.logln(round * 100 + p);
+            }
+        }
     }
 }

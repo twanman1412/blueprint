@@ -192,6 +192,30 @@ class RangeForStmtAST : public StmtAST {
         std::unique_ptr<StmtAST> body;
 };
 
+// `for (T name : xs) body` over an array, or over a `str` by character.
+// Built into the syntax as a counting loop over the indices; the length is
+// read once, before the first pass.
+class ForEachStmtAST : public StmtAST {
+    public:
+        ForEachStmtAST(std::unique_ptr<TypeAST> type,
+                       const std::string &name,
+                       std::unique_ptr<ExprAST> iterable,
+                       std::unique_ptr<StmtAST> body)
+            : type(std::move(type)), name(name), iterable(std::move(iterable)), body(std::move(body)) {}
+
+        const TypeAST *getType() const { return type.get(); }
+        const std::string &getName() const { return name; }
+        ExprAST *getIterable() const { return iterable.get(); }
+        StmtAST *getBody() const { return body.get(); }
+        llvm::Value *codegen(CodeGenerator& generator) override;
+
+    private:
+        std::unique_ptr<TypeAST> type;
+        std::string name;
+        std::unique_ptr<ExprAST> iterable;
+        std::unique_ptr<StmtAST> body;
+};
+
 // One group of `case X:` / `default:` labels followed by the statements they
 // run. Execution falls through into the next section unless it hits `break`.
 struct SwitchSectionAST {
