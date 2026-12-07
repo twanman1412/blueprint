@@ -89,36 +89,8 @@ int16_t Lexer::getNextToken() {
 
     const bool dotStartsFloat = lastChar == '.' && currentIndex < source.size() && isdigit(source[currentIndex]);
     if (isdigit(lastChar) || dotStartsFloat) {
-        std::string numStr;
-        bool isFloat = false;
-        do {
-            // `0..n` is a range: the dots belong to the `..` token.
-            if (lastChar == '.' && currentIndex < source.size() && source[currentIndex] == '.') {
-                break;
-            }
-            if (lastChar == '.' && !isFloat) {
-                isFloat = true;
-            } else if (lastChar == '.' && isFloat) {
-				std::cerr << "Error: Invalid number format with multiple decimal points." << std::endl;
-				return tok_eof;
-            }
-
-            numStr += lastChar;
-            lastChar = this->getchar();
-        } while (isdigit(lastChar) || lastChar == '.');
-
-		ungetCurrentToken();
-
-        // Handle number conversion and return appropriate token
-        if (isFloat) {
-            this->floatValue = strtod(numStr.c_str(), nullptr);
-            this->currentToken = tok_float_literal;
-            return this->currentToken;
-        } else {
-            this->integerValue = strtoll(numStr.c_str(), nullptr, 10);
-            this->currentToken = tok_integer_literal;
-            return this->currentToken;
-        }
+        this->currentToken = lexNumber(lastChar);
+        return this->currentToken;
     }
 
     if (lastChar == '.' && currentIndex < source.size() && source[currentIndex] == '.') {
@@ -270,6 +242,37 @@ int16_t Lexer::getNextToken() {
 
 	this->currentToken = lastChar;
     return lastChar;
+}
+
+// Reads an integer or decimal literal that starts with `firstChar`.
+Token Lexer::lexNumber(int firstChar) {
+    int lastChar = firstChar;
+    std::string numStr;
+    bool isFloat = false;
+    do {
+        // `0..n` is a range: the dots belong to the `..` token.
+        if (lastChar == '.' && currentIndex < source.size() && source[currentIndex] == '.') {
+            break;
+        }
+        if (lastChar == '.' && !isFloat) {
+            isFloat = true;
+        } else if (lastChar == '.' && isFloat) {
+            std::cerr << "Error: Invalid number format with multiple decimal points." << std::endl;
+            return tok_eof;
+        }
+
+        numStr += lastChar;
+        lastChar = this->getchar();
+    } while (isdigit(lastChar) || lastChar == '.');
+
+    ungetCurrentToken();
+
+    if (isFloat) {
+        this->floatValue = strtod(numStr.c_str(), nullptr);
+        return tok_float_literal;
+    }
+    this->integerValue = strtoll(numStr.c_str(), nullptr, 10);
+    return tok_integer_literal;
 }
 
 void Lexer::ungetCurrentToken() {

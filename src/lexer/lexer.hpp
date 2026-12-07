@@ -51,4 +51,5 @@ class Lexer {
         
         // Helper methods
         Token getKeywordToken(const std::string& identifier);
+        Token lexNumber(int firstChar);
 };
