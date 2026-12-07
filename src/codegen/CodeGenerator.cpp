@@ -1106,7 +1106,7 @@ std::pair<llvm::Value*, llvm::Value*> CodeGenerator::encodeChar(llvm::Value* cha
     return {buffer, length};
 }
 
-// `value` as a str, written the way Defaultlogger.logln shows it.
+// `value` as a str, written the way DefaultLogger.log shows it.
 llvm::Value* CodeGenerator::convertToStr(llvm::Value* value) {
     const PrimitiveTypeAST::PrimitiveKind kind = inferPrimitiveKind(value);
     if (kind == PrimitiveTypeAST::STR) {
@@ -2431,7 +2431,7 @@ llvm::Value* CodeGenerator::visit(BlockStmtAST& node) {
 }
 
 // The printf format (without a newline) and arguments that print `value`
-// the way Defaultlogger.logln shows it. Returns false for values it can't
+// the way DefaultLogger.log shows it. Returns false for values it can't
 // show, such as arrays.
 bool CodeGenerator::getPrintfArguments(llvm::Value* value, std::string& format, std::vector<llvm::Value*>& arguments) {
     llvm::Type* type = value->getType();
@@ -2527,16 +2527,39 @@ llvm::Value* CodeGenerator::visit(PrintStmtAST& node) {
 
     // Guard: arrays cannot be printed directly
     if (value->getType()->isArrayTy()) {
-        return logError("Defaultlogger.logln does not support array values directly; print individual elements with array[i]");
+        return logError("DefaultLogger can't log an array; log its elements with array[i]");
     }
 
     std::string format;
     std::vector<llvm::Value*> arguments;
     if (!getPrintfArguments(value, format, arguments)) {
-        return logError("Defaultlogger.log only supports primitive scalar values");
+        return logError("DefaultLogger only logs primitive values and str");
     }
-    arguments.insert(arguments.begin(), Builder.CreateGlobalString(format + "\n"));
-    return Builder.CreateCall(getPrintfFunction(), arguments, "print");
+
+    // log and debug write to stdout; warn and error to stderr, after flushing
+    // stdout so the two stay in order.
+    switch (node.getLevel()) {
+        case PrintStmtAST::LOG:
+        case PrintStmtAST::DEBUG: {
+            const std::string prefix = node.getLevel() == PrintStmtAST::DEBUG ? "DEBUG: " : "";
+            arguments.insert(arguments.begin(), Builder.CreateGlobalString(prefix + format + "\n"));
+            return Builder.CreateCall(getPrintfFunction(), arguments, "print");
+        }
+        case PrintStmtAST::WARN:
+        case PrintStmtAST::ERROR: {
+            llvm::Type* pointerType = llvm::PointerType::getUnqual(TheContext);
+            llvm::Type* int32Type = llvm::Type::getInt32Ty(TheContext);
+            llvm::FunctionCallee fflushFunction = TheModule->getOrInsertFunction(
+                "fflush", llvm::FunctionType::get(int32Type, {pointerType}, false));
+            Builder.CreateCall(fflushFunction, {llvm::ConstantPointerNull::get(llvm::PointerType::getUnqual(TheContext))});
+            llvm::FunctionCallee dprintfFunction = TheModule->getOrInsertFunction(
+                "dprintf", llvm::FunctionType::get(int32Type, {int32Type, pointerType}, true));
+            const std::string prefix = node.getLevel() == PrintStmtAST::WARN ? "WARN: " : "ERROR: ";
+            arguments.insert(arguments.begin(), {Builder.getInt32(2), Builder.CreateGlobalString(prefix + format + "\n")});
+            return Builder.CreateCall(dprintfFunction, arguments, "print");
+        }
+    }
+    return logError("Invalid log level");
 }
 
 llvm::Value* CodeGenerator::visit(IfStmtAST& node) {

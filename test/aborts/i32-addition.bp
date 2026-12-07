@@ -3,8 +3,8 @@
 class AbortTest : Application {
     public void main() {
         i32 x = 2147483647;
-        Defaultlogger.logln("printed before the abort");
+        DefaultLogger.log("printed before the abort");
         x = x + 1;
-        Defaultlogger.logln("never");
+        DefaultLogger.log("never");
     }
 }

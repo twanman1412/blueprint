@@ -3,7 +3,7 @@
 class AbortTest : Application {
     public void main() {
         u32 code = 300;
-        Defaultlogger.logln((char) code);
+        DefaultLogger.log((char) code);
         code = 0xD800; // a surrogate: a code point, but not a scalar value
         char c = (char) code;
     }

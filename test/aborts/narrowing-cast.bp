@@ -3,8 +3,8 @@
 class AbortTest : Application {
     public void main() {
         i32 count = 100;
-        Defaultlogger.logln((i8) count);
+        DefaultLogger.log((i8) count);
         count = count + 28;
-        Defaultlogger.logln((i8) count);
+        DefaultLogger.log((i8) count);
     }
 }

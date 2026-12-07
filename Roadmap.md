@@ -29,7 +29,7 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 - [x] **Constant Expressions:** Expressions of literals only are evaluated exactly (as rationals) and converted to the expected type, which must represent the value (`i32 x = 7/2;` is an error). Without an expected type: `i32` (then `i64`, `u64`), `fr64` for non-integer constants, `f64` for decimal literals. No literal suffixes; add hexadecimal (`0xFF`) and binary (`0b1010`) literals.
 - [x] **Characters and Strings II:** `char` is a 32-bit Unicode scalar value (`'\u{1F600}'`). `str` is its own immutable type (not `char[]`), stored as UTF-8 with an ASCII flag; `length` and `s[i]` count code points. `+` concatenates `str` with primitive values.
 - [x] **Array Creation:** `new T[n]` for types with a zero value (numbers, `bool`, `char`), and the fill form `new T[n](value)`.
-- [ ] **Logger:** Rename the built-in `Defaultlogger.logln` to `DefaultLogger.log` (plus `debug`, `warn`, `error`), accepting any primitive value as well as `str` (generalized to `Printable` in v1.6).
+- [x] **Logger:** Rename the built-in `Defaultlogger.logln` to `DefaultLogger.log` (plus `debug`, `warn`, `error`), accepting any primitive value as well as `str` (generalized to `Printable` in v1.6).
 
 ### v0.2.0: Object-Oriented Core
 - [ ] **Classes:** Syntax for `class`, fields (with initializers and multi-declarators), and methods.

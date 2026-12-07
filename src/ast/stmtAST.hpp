@@ -93,15 +93,20 @@ class BlockStmtAST : public StmtAST {
         std::vector<std::unique_ptr<StmtAST>> statements;
 };
 
+// `DefaultLogger.log(value);` and its debug, warn and error variants.
 class PrintStmtAST : public StmtAST {
     public:
-        explicit PrintStmtAST(std::unique_ptr<ExprAST> value)
-            : value(std::move(value)) {}
+        enum Level { LOG, DEBUG, WARN, ERROR };
 
+        PrintStmtAST(Level level, std::unique_ptr<ExprAST> value)
+            : level(level), value(std::move(value)) {}
+
+        Level getLevel() const { return level; }
         ExprAST *getValue() const { return value.get(); }
         llvm::Value *codegen(CodeGenerator& generator) override;
 
     private:
+        Level level;
         std::unique_ptr<ExprAST> value;
 };
 

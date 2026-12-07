@@ -11,7 +11,7 @@
 
 <p>
   <img alt="Status: early development" src="https://img.shields.io/badge/status-early_development-9B4500?style=flat-square">
-  <a href="Roadmap.md"><img alt="Roadmap: v0.1 in progress" src="https://img.shields.io/badge/roadmap-v0.1_in_progress-005C55?style=flat-square"></a>
+  <a href="Roadmap.md"><img alt="Roadmap: v0.2 next" src="https://img.shields.io/badge/roadmap-v0.2_next-005C55?style=flat-square"></a>
   <img alt="Compiler: C++17" src="https://img.shields.io/badge/compiler-C%2B%2B17-005C55?style=flat-square&logo=cplusplus&logoColor=white">
   <img alt="Backend: LLVM" src="https://img.shields.io/badge/backend-LLVM-005C55?style=flat-square&logo=llvm&logoColor=white">
   <a href="https://blueprint.twankuipers.nl"><img alt="Docs: 13 chapters" src="https://img.shields.io/badge/docs-13_chapters-0F766E?style=flat-square"></a>
@@ -143,7 +143,7 @@ BluePrint is in early development. The compiler is built version by version, and
 
 | Phase | Versions | Focus | Status |
 |-------|----------|-------|--------|
-| 1. Foundation & type system | v0.0 – v0.4 | Primitives, control flow, classes, memory, generics | v0.0 done, v0.1 in progress |
+| 1. Foundation & type system | v0.0 – v0.4 | Primitives, control flow, classes, memory, generics | v0.0 and v0.1 done |
 | 2. The BluePrint layer | v1.0 – v1.6 | Blueprints, modules, contracts, operation blueprints, core library | Planned |
 | 3. Functional, collections & async | v2.0 – v2.3 | Functional constructs, collections, error handling, concurrency | Planned |
 | 4. Ecosystem | v3.0 – v3.1 | Remaining standard library (I/O, text, math, time), compilation polish | Planned |

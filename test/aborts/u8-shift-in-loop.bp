@@ -4,7 +4,7 @@ class AbortTest : Application {
     public void main() {
         u8 one = 1;
         for (u32 i : 0..10) {
-            Defaultlogger.logln(one << i);
+            DefaultLogger.log(one << i);
         }
     }
 }

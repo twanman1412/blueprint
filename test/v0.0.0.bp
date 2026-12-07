@@ -5,21 +5,21 @@ class DemoApplication : Application {
         bool cond = x > 10 && y < 3.0;
         char c = 'Z';
 
-        Defaultlogger.logln(x);
-        Defaultlogger.logln(y);
-        Defaultlogger.logln(cond);
-        Defaultlogger.logln(c);
+        DefaultLogger.log(x);
+        DefaultLogger.log(y);
+        DefaultLogger.log(cond);
+        DefaultLogger.log(c);
 
         i32 i = 0;
         while (i < 3) {
-            Defaultlogger.logln(i);
+            DefaultLogger.log(i);
             i = i + 1;
         }
 
         if (x == 14) {
-            Defaultlogger.logln(true);
+            DefaultLogger.log(true);
         } else {
-            Defaultlogger.logln(false);
+            DefaultLogger.log(false);
         }
     }
 }

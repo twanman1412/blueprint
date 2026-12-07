@@ -37,40 +37,40 @@ class PrimitiveSuite : Application {
         i64 assignfromu64 = (i64) h;
         u64 assignfromi64 = (u64) d;
 
-        Defaultlogger.logln(a);
-        Defaultlogger.logln(b);
-        Defaultlogger.logln(c);
-        Defaultlogger.logln(d);
-        Defaultlogger.logln(e);
-        Defaultlogger.logln(f);
-        Defaultlogger.logln(g);
-        Defaultlogger.logln(h);
-        Defaultlogger.logln(x);
-        Defaultlogger.logln(y);
+        DefaultLogger.log(a);
+        DefaultLogger.log(b);
+        DefaultLogger.log(c);
+        DefaultLogger.log(d);
+        DefaultLogger.log(e);
+        DefaultLogger.log(f);
+        DefaultLogger.log(g);
+        DefaultLogger.log(h);
+        DefaultLogger.log(x);
+        DefaultLogger.log(y);
 
-        Defaultlogger.logln(upfromi8);
-        Defaultlogger.logln(upfromi16);
-        Defaultlogger.logln(upfromi32);
-        Defaultlogger.logln(downfromi16);
-        Defaultlogger.logln(downfromi32);
+        DefaultLogger.log(upfromi8);
+        DefaultLogger.log(upfromi16);
+        DefaultLogger.log(upfromi32);
+        DefaultLogger.log(downfromi16);
+        DefaultLogger.log(downfromi32);
 
-        Defaultlogger.logln(mixsi);
-        Defaultlogger.logln(mixsiwide);
-        Defaultlogger.logln(mixui);
-        Defaultlogger.logln(mixuiwide);
-        Defaultlogger.logln(mixsub);
-        Defaultlogger.logln(mixmul);
-        Defaultlogger.logln(mixdivu);
-        Defaultlogger.logln(mixdivs);
-        Defaultlogger.logln(mixmodu);
-        Defaultlogger.logln(mixmods);
+        DefaultLogger.log(mixsi);
+        DefaultLogger.log(mixsiwide);
+        DefaultLogger.log(mixui);
+        DefaultLogger.log(mixuiwide);
+        DefaultLogger.log(mixsub);
+        DefaultLogger.log(mixmul);
+        DefaultLogger.log(mixdivu);
+        DefaultLogger.log(mixdivs);
+        DefaultLogger.log(mixmodu);
+        DefaultLogger.log(mixmods);
 
-        Defaultlogger.logln(assignfromu8);
-        Defaultlogger.logln(assignfromi8);
-        Defaultlogger.logln(assignfromi16);
-        Defaultlogger.logln(assignfromu32);
-        Defaultlogger.logln(assignfromu64);
-        Defaultlogger.logln(assignfromi64);
+        DefaultLogger.log(assignfromu8);
+        DefaultLogger.log(assignfromi8);
+        DefaultLogger.log(assignfromi16);
+        DefaultLogger.log(assignfromu32);
+        DefaultLogger.log(assignfromu64);
+        DefaultLogger.log(assignfromi64);
 
         fr32 frA = 1/2;
         fr32 frB = 3/4;
@@ -95,24 +95,24 @@ class PrimitiveSuite : Application {
         fr64 frAssignedWide = frA;
         fr32 frAssignedNarrow = (fr32) frWideA;
 
-        Defaultlogger.logln(frA);
-        Defaultlogger.logln(frB);
-        Defaultlogger.logln(frSum32);
-        Defaultlogger.logln(frMul32);
-        Defaultlogger.logln(frWideA);
-        Defaultlogger.logln(frWideB);
-        Defaultlogger.logln(frSum64);
-        Defaultlogger.logln(frMixWide);
-        Defaultlogger.logln(frWithInt);
-        Defaultlogger.logln(frDiv64);
-        Defaultlogger.logln(frToFloat);
-        Defaultlogger.logln(fr32ToFloat);
-        Defaultlogger.logln(frCmpEq);
-        Defaultlogger.logln(frCmpLt);
-        Defaultlogger.logln(frCmpGe);
-        Defaultlogger.logln(frCmpInt);
-        Defaultlogger.logln(frAssignedWide);
-        Defaultlogger.logln(frAssignedNarrow);
+        DefaultLogger.log(frA);
+        DefaultLogger.log(frB);
+        DefaultLogger.log(frSum32);
+        DefaultLogger.log(frMul32);
+        DefaultLogger.log(frWideA);
+        DefaultLogger.log(frWideB);
+        DefaultLogger.log(frSum64);
+        DefaultLogger.log(frMixWide);
+        DefaultLogger.log(frWithInt);
+        DefaultLogger.log(frDiv64);
+        DefaultLogger.log(frToFloat);
+        DefaultLogger.log(fr32ToFloat);
+        DefaultLogger.log(frCmpEq);
+        DefaultLogger.log(frCmpLt);
+        DefaultLogger.log(frCmpGe);
+        DefaultLogger.log(frCmpInt);
+        DefaultLogger.log(frAssignedWide);
+        DefaultLogger.log(frAssignedNarrow);
 
         str greeting = "Hello, World!";
         str language = "BluePrint";
@@ -122,32 +122,32 @@ class PrimitiveSuite : Application {
         str reassigned = greeting;
         reassigned = language;
 
-        Defaultlogger.logln(greeting);
-        Defaultlogger.logln(language);
-        Defaultlogger.logln(withEscape);
-        Defaultlogger.logln(empty);
-        Defaultlogger.logln(reassigned);
-        Defaultlogger.logln("inline literal");
+        DefaultLogger.log(greeting);
+        DefaultLogger.log(language);
+        DefaultLogger.log(withEscape);
+        DefaultLogger.log(empty);
+        DefaultLogger.log(reassigned);
+        DefaultLogger.log("inline literal");
 
         i32[] nums = {10, 20, 30, 40, 50};
-        Defaultlogger.logln(nums[0]);
-        Defaultlogger.logln(nums[4]);
+        DefaultLogger.log(nums[0]);
+        DefaultLogger.log(nums[4]);
 
         nums[2] = 99;
-        Defaultlogger.logln(nums[2]);
+        DefaultLogger.log(nums[2]);
 
         f64[] fvals = new f64[3];
-        Defaultlogger.logln(fvals[0]);
+        DefaultLogger.log(fvals[0]);
         fvals[1] = 3.14;
-        Defaultlogger.logln(fvals[1]);
+        DefaultLogger.log(fvals[1]);
 
         bool[] flags = {true, false, true};
-        Defaultlogger.logln(flags[0]);
-        Defaultlogger.logln(flags[1]);
+        DefaultLogger.log(flags[0]);
+        DefaultLogger.log(flags[1]);
 
         str[] words = {"hello", "world"};
-        Defaultlogger.logln(words[0]);
-        Defaultlogger.logln(words[1]);
+        DefaultLogger.log(words[0]);
+        DefaultLogger.log(words[1]);
 
         i32[] emptyNums = {};
         str[] emptyWords = {};
@@ -155,12 +155,12 @@ class PrimitiveSuite : Application {
 
         i32[] indexFromVar = {1, 2, 3};
         i32 idx = 1;
-        Defaultlogger.logln(indexFromVar[idx]);
+        DefaultLogger.log(indexFromVar[idx]);
 
         // do-while: the body runs once even though the condition is false
         i32 doCount = 10;
         do {
-            Defaultlogger.logln(doCount);
+            DefaultLogger.log(doCount);
             doCount = doCount + 1;
         } while (doCount < 3);
 
@@ -168,7 +168,7 @@ class PrimitiveSuite : Application {
         for (i32 i = 0; i < 10; i = i + 1) {
             if (i == 2) continue;
             if (i == 4) break;
-            Defaultlogger.logln(i);
+            DefaultLogger.log(i);
         }
 
         // for with an assignment initializer, writing into an array
@@ -178,7 +178,7 @@ class PrimitiveSuite : Application {
             nums[k] = k * k;
             total = total + nums[k];
         }
-        Defaultlogger.logln(total);
+        DefaultLogger.log(total);
 
         // for with every clause empty
         i32 spins = 0;
@@ -186,44 +186,44 @@ class PrimitiveSuite : Application {
             spins = spins + 1;
             if (spins == 3) break;
         }
-        Defaultlogger.logln(spins);
+        DefaultLogger.log(spins);
 
         // switch on an integer, with fall-through and default
         i32 day = 2;
         switch (day) {
             case 1:
-                Defaultlogger.logln("one");
+                DefaultLogger.log("one");
                 break;
             case 2:
             case 3:
-                Defaultlogger.logln("two or three");
+                DefaultLogger.log("two or three");
             case 4:
-                Defaultlogger.logln("fell through to four");
+                DefaultLogger.log("fell through to four");
                 break;
             default:
-                Defaultlogger.logln("other");
+                DefaultLogger.log("other");
         }
 
         i8 small = -1;
         switch (small) {
             case -1:
-                Defaultlogger.logln("minus one");
+                DefaultLogger.log("minus one");
                 break;
             default:
-                Defaultlogger.logln("not minus one");
+                DefaultLogger.log("not minus one");
         }
 
         // switch on a char, default in the middle
         char grade = 'B';
         switch (grade) {
             case 'A':
-                Defaultlogger.logln("excellent");
+                DefaultLogger.log("excellent");
                 break;
             default:
-                Defaultlogger.logln("unknown grade");
+                DefaultLogger.log("unknown grade");
                 break;
             case 'B':
-                Defaultlogger.logln("good");
+                DefaultLogger.log("good");
                 break;
         }
 
@@ -231,15 +231,15 @@ class PrimitiveSuite : Application {
         str command = "stop";
         switch (command) {
             case "start":
-                Defaultlogger.logln("starting");
+                DefaultLogger.log("starting");
                 break;
             case "stop":
-                Defaultlogger.logln("stopping");
+                DefaultLogger.log("stopping");
                 break;
         }
         switch (command) {
             case "pause":
-                Defaultlogger.logln("pausing");
+                DefaultLogger.log("pausing");
         }
 
         // break inside a switch leaves the switch; continue goes to the loop
@@ -250,36 +250,36 @@ class PrimitiveSuite : Application {
                 case 3:
                     break;
                 default:
-                    Defaultlogger.logln(j);
+                    DefaultLogger.log(j);
             }
         }
 
         // range loops: 0..n excludes n, 0..=n includes it
         for (u32 r : 0..3) {
-            Defaultlogger.logln(r);
+            DefaultLogger.log(r);
         }
         for (i32 r : -2..=2) {
-            Defaultlogger.logln(r);
+            DefaultLogger.log(r);
         }
 
         // bounds are expressions, evaluated once
         i32 limit = 2;
         for (i32 r : limit - 1..limit * 2) {
             limit = 100;
-            Defaultlogger.logln(r);
+            DefaultLogger.log(r);
         }
 
         // empty ranges run zero times
         for (i32 r : 5..5) {
-            Defaultlogger.logln("never");
+            DefaultLogger.log("never");
         }
         for (i32 r : 5..=4) {
-            Defaultlogger.logln("never");
+            DefaultLogger.log("never");
         }
 
         // assigning to the loop variable does not change the iteration
         for (i32 r : 0..3) {
-            Defaultlogger.logln(r);
+            DefaultLogger.log(r);
             r = 10;
         }
 
@@ -288,7 +288,7 @@ class PrimitiveSuite : Application {
         for (u8 b : 250..=255) {
             count = count + 1;
         }
-        Defaultlogger.logln(count);
+        DefaultLogger.log(count);
 
         // break and continue
         for (i32 r : 0..10) {
@@ -298,22 +298,22 @@ class PrimitiveSuite : Application {
             if (r == 4) {
                 break;
             }
-            Defaultlogger.logln(r);
+            DefaultLogger.log(r);
         }
 
         // nested range loops
         for (i32 row : 1..=2) {
             for (i32 col : 1..=2) {
-                Defaultlogger.logln(row * 10 + col);
+                DefaultLogger.log(row * 10 + col);
             }
         }
 
         // the loop variable can shadow an outer variable; the outer one is untouched
         i32 r = 42;
         for (i32 r : 0..1) {
-            Defaultlogger.logln(r);
+            DefaultLogger.log(r);
         }
-        Defaultlogger.logln(r);
+        DefaultLogger.log(r);
 
         // array loops
         i32[] primes = {2, 3, 5, 7};
@@ -321,24 +321,24 @@ class PrimitiveSuite : Application {
         for (i32 p : primes) {
             sum = sum + p;
         }
-        Defaultlogger.logln(sum);
+        DefaultLogger.log(sum);
 
         // the element converts to the loop variable's type
         u8[] bytes = {1, 200};
         for (i64 wide : bytes) {
-            Defaultlogger.logln(wide * 1000);
+            DefaultLogger.log(wide * 1000);
         }
 
         str[] words = {"alpha", "beta"};
         for (str word : words) {
-            Defaultlogger.logln(word);
+            DefaultLogger.log(word);
         }
 
         // changing the array or the loop variable inside the body
         i32[] values = {1, 2, 3};
         for (i32 v : values) {
             values[2] = 30;
-            Defaultlogger.logln(v);
+            DefaultLogger.log(v);
             v = 99;
         }
 
@@ -350,25 +350,25 @@ class PrimitiveSuite : Application {
             if (p == 7) {
                 break;
             }
-            Defaultlogger.logln(p);
+            DefaultLogger.log(p);
         }
 
         // empty array
         i32[] none = new i32[0];
         for (i32 n : none) {
-            Defaultlogger.logln("never");
+            DefaultLogger.log("never");
         }
 
         // str loops go by character
         str greeting = "hey";
         for (char ch : greeting) {
-            Defaultlogger.logln(ch);
+            DefaultLogger.log(ch);
         }
         for (char ch : "ok") {
-            Defaultlogger.logln(ch);
+            DefaultLogger.log(ch);
         }
         for (char ch : "") {
-            Defaultlogger.logln("never");
+            DefaultLogger.log("never");
         }
 
         // nested: arrays inside range loops
@@ -377,205 +377,211 @@ class PrimitiveSuite : Application {
                 if (p > 3) {
                     break;
                 }
-                Defaultlogger.logln(round * 100 + p);
+                DefaultLogger.log(round * 100 + p);
             }
         }
 
         // && and || evaluate their right side only when it decides the result
         i32 zero = 0;
         if (zero != 0 && 10 / zero > 1) {
-            Defaultlogger.logln("never");
+            DefaultLogger.log("never");
         } else {
-            Defaultlogger.logln("short-circuit and");
+            DefaultLogger.log("short-circuit and");
         }
         if (zero == 0 || 10 / zero > 1) {
-            Defaultlogger.logln("short-circuit or");
+            DefaultLogger.log("short-circuit or");
         }
         bool both = zero == 0 && zero < 1;
         bool either = zero > 0 || zero < 0;
-        Defaultlogger.logln(both);
-        Defaultlogger.logln(either);
+        DefaultLogger.log(both);
+        DefaultLogger.log(either);
 
         // precedence and associativity
-        Defaultlogger.logln(1 + 2 * 3);         // 7
-        Defaultlogger.logln((1 + 2) * 3);       // 9
-        Defaultlogger.logln(10 - 4 - 3);        // 3: left-associative
-        Defaultlogger.logln(100 / 10 / 5);      // 2
-        Defaultlogger.logln(17 % 5 * 2);        // 4: same level, left to right
-        Defaultlogger.logln(-2 * -3 + 1);       // 7: prefix binds tightest
-        Defaultlogger.logln(1 < 2 == 3 < 4);    // true: < binds tighter than ==
-        Defaultlogger.logln(true || false && false); // true: && binds tighter than ||
-        Defaultlogger.logln(!false == true);    // true: ! applies to false only
-        Defaultlogger.logln((1 < 2) == (2 < 1)); // false
+        DefaultLogger.log(1 + 2 * 3);         // 7
+        DefaultLogger.log((1 + 2) * 3);       // 9
+        DefaultLogger.log(10 - 4 - 3);        // 3: left-associative
+        DefaultLogger.log(100 / 10 / 5);      // 2
+        DefaultLogger.log(17 % 5 * 2);        // 4: same level, left to right
+        DefaultLogger.log(-2 * -3 + 1);       // 7: prefix binds tightest
+        DefaultLogger.log(1 < 2 == 3 < 4);    // true: < binds tighter than ==
+        DefaultLogger.log(true || false && false); // true: && binds tighter than ||
+        DefaultLogger.log(!false == true);    // true: ! applies to false only
+        DefaultLogger.log((1 < 2) == (2 < 1)); // false
 
         // integer semantics: / truncates toward zero, % takes the dividend's sign
         i32 seven = 7;
         i32 minusSeven = -7;
-        Defaultlogger.logln(minusSeven / 2);    // -3
-        Defaultlogger.logln(seven / -2);        // -3
-        Defaultlogger.logln(minusSeven % 2);    // -1
-        Defaultlogger.logln(seven % -2);        // 1
+        DefaultLogger.log(minusSeven / 2);    // -3
+        DefaultLogger.log(seven / -2);        // -3
+        DefaultLogger.log(minusSeven % 2);    // -1
+        DefaultLogger.log(seven % -2);        // 1
         i32 intMin = -2147483648;
-        Defaultlogger.logln(intMin % -1);       // 0
-        Defaultlogger.logln(intMin / 1);        // -2147483648
+        DefaultLogger.log(intMin % -1);       // 0
+        DefaultLogger.log(intMin / 1);        // -2147483648
 
         // results right at the limits are fine
         i8 small = 127;
-        Defaultlogger.logln(small - 1 + 1);     // 127
+        DefaultLogger.log(small - 1 + 1);     // 127
         i8 smallest = -128;
-        Defaultlogger.logln(smallest + 0);      // -128
+        DefaultLogger.log(smallest + 0);      // -128
         u8 byte = 255;
-        Defaultlogger.logln(byte * 1);          // 255
+        DefaultLogger.log(byte * 1);          // 255
         u8 zeroByte = 0;
-        Defaultlogger.logln(-zeroByte);         // 0
+        DefaultLogger.log(-zeroByte);         // 0
         i64 bigMax = 9223372036854775807;
-        Defaultlogger.logln(bigMax - 1);        // 9223372036854775806
+        DefaultLogger.log(bigMax - 1);        // 9223372036854775806
 
         // mixed operands: one widens to the other's type, or the expression needs a cast
         i8 minusOne = -1;
         u8 twoHundred = 200;
-        Defaultlogger.logln((i16) minusOne + twoHundred); // 199: u8 widens to i16
-        Defaultlogger.logln(minusSeven / twoHundred); // 0: u8 widens to i32
-        Defaultlogger.logln(minusOne < twoHundred);   // true: integers of any types compare exactly
+        DefaultLogger.log((i16) minusOne + twoHundred); // 199: u8 widens to i16
+        DefaultLogger.log(minusSeven / twoHundred); // 0: u8 widens to i32
+        DefaultLogger.log(minusOne < twoHundred);   // true: integers of any types compare exactly
         u32 fourBillion = 4000000000;
-        Defaultlogger.logln(minusSeven < fourBillion); // true
+        DefaultLogger.log(minusSeven < fourBillion); // true
         i64 minusOneLong = -1;
         u64 maxLong = ~(u64) 0;
-        Defaultlogger.logln(minusOneLong == maxLong);  // false: same bits, different values
-        Defaultlogger.logln(twoHundred + 1);           // 201: the literal takes u8
-        Defaultlogger.logln(twoHundred + 300);         // 500: 300 doesn't fit u8, so u8 widens
+        DefaultLogger.log(minusOneLong == maxLong);  // false: same bits, different values
+        DefaultLogger.log(twoHundred + 1);           // 201: the literal takes u8
+        DefaultLogger.log(twoHundred + 300);         // 500: 300 doesn't fit u8, so u8 widens
         f32 quarter = 0.25;
-        Defaultlogger.logln(quarter * 2);              // 0.500000: the literal takes f32
-        Defaultlogger.logln(quarter + minusOne);       // -0.750000: i8 widens to f32
+        DefaultLogger.log(quarter * 2);              // 0.500000: the literal takes f32
+        DefaultLogger.log(quarter + minusOne);       // -0.750000: i8 widens to f32
 
         // bitwise operators on integers
         u32 flags = 10;
-        Defaultlogger.logln(flags & 15);        // 10
-        Defaultlogger.logln(flags | 1);         // 11
-        Defaultlogger.logln(flags ^ 2);         // 8
-        Defaultlogger.logln(~flags);            // 4294967285
-        Defaultlogger.logln(flags << 2);        // 40
-        Defaultlogger.logln(flags >> 1);        // 5
+        DefaultLogger.log(flags & 15);        // 10
+        DefaultLogger.log(flags | 1);         // 11
+        DefaultLogger.log(flags ^ 2);         // 8
+        DefaultLogger.log(~flags);            // 4294967285
+        DefaultLogger.log(flags << 2);        // 40
+        DefaultLogger.log(flags >> 1);        // 5
         i32 six = 6;
-        Defaultlogger.logln(~six);              // -7
+        DefaultLogger.log(~six);              // -7
         i8 minusSixteen = -16;
-        Defaultlogger.logln(minusSixteen >> 2); // -4: >> keeps the sign of signed types
+        DefaultLogger.log(minusSixteen >> 2); // -4: >> keeps the sign of signed types
         u8 highNibble = 240;
-        Defaultlogger.logln(highNibble >> 4);   // 15: and shifts in zeros for unsigned ones
-        Defaultlogger.logln(highNibble << 4);   // 0: bits shifted out of << are dropped
-        Defaultlogger.logln(~highNibble);       // 15
-        Defaultlogger.logln((i16) minusOne & highNibble); // 240: u8 widens to i16
+        DefaultLogger.log(highNibble >> 4);   // 15: and shifts in zeros for unsigned ones
+        DefaultLogger.log(highNibble << 4);   // 0: bits shifted out of << are dropped
+        DefaultLogger.log(~highNibble);       // 15
+        DefaultLogger.log((i16) minusOne & highNibble); // 240: u8 widens to i16
         i32 one = 1;
         u8 thirtyOne = 31;
-        Defaultlogger.logln(one << thirtyOne);  // -2147483648: the result has the left operand's type
-        Defaultlogger.logln(six & 3 == 2);      // true: & binds tighter than ==
-        Defaultlogger.logln(1 + 2 << 3 & 255 | 1); // 25: (((1 + 2) << 3) & 255) | 1
+        DefaultLogger.log(one << thirtyOne);  // -2147483648: the result has the left operand's type
+        DefaultLogger.log(six & 3 == 2);      // true: & binds tighter than ==
+        DefaultLogger.log(1 + 2 << 3 & 255 | 1); // 25: (((1 + 2) << 3) & 255) | 1
 
         // &, | and ^ on bool are the non-short-circuit logical operators
         bool yes = true;
         bool no = false;
-        Defaultlogger.logln(yes & no);          // false
-        Defaultlogger.logln(yes | no);          // true
-        Defaultlogger.logln(yes ^ yes);         // false
-        Defaultlogger.logln((zero == 0) | (10 / (zero + 1) > 1)); // true: both sides run (| binds tighter than ==)
+        DefaultLogger.log(yes & no);          // false
+        DefaultLogger.log(yes | no);          // true
+        DefaultLogger.log(yes ^ yes);         // false
+        DefaultLogger.log((zero == 0) | (10 / (zero + 1) > 1)); // true: both sides run (| binds tighter than ==)
 
         // conversions: only lossless widening is implicit, anything else is a checked cast
         i32 three = 3;
         i64 wideThree = three;
         f64 floatThree = three;
         fr64 fractionThree = three;
-        Defaultlogger.logln(wideThree);         // 3
-        Defaultlogger.logln(floatThree);        // 3.000000
-        Defaultlogger.logln(fractionThree);     // 3/1
+        DefaultLogger.log(wideThree);         // 3
+        DefaultLogger.log(floatThree);        // 3.000000
+        DefaultLogger.log(fractionThree);     // 3/1
         u8 twoFifty = 250;
         i32 bothWiden = (i32) twoFifty + twoFifty;
-        Defaultlogger.logln(bothWiden);         // 500: u8 widens to i32
+        DefaultLogger.log(bothWiden);         // 500: u8 widens to i32
         i32 hundredTwenty = 120;
-        Defaultlogger.logln((i8) hundredTwenty); // 120
-        Defaultlogger.logln((u8) (minusOne + 2)); // 1
-        Defaultlogger.logln((i8) hundredTwenty + 7); // 127: the cast binds tighter than +, so this is i8 addition
+        DefaultLogger.log((i8) hundredTwenty); // 120
+        DefaultLogger.log((u8) (minusOne + 2)); // 1
+        DefaultLogger.log((i8) hundredTwenty + 7); // 127: the cast binds tighter than +, so this is i8 addition
         f64 almostFour = 3.99;
         f64 minusAlmostFour = -3.99;
-        Defaultlogger.logln((i32) almostFour);  // 3: truncates toward zero
-        Defaultlogger.logln((i32) minusAlmostFour); // -3
-        Defaultlogger.logln((f32) almostFour);  // 3.990000
+        DefaultLogger.log((i32) almostFour);  // 3: truncates toward zero
+        DefaultLogger.log((i32) minusAlmostFour); // -3
+        DefaultLogger.log((f32) almostFour);  // 3.990000
         fr64 sevenHalves = 7/2;
-        Defaultlogger.logln((i32) sevenHalves); // 3
-        Defaultlogger.logln((f64) sevenHalves); // 3.500000
-        Defaultlogger.logln((fr32) sevenHalves); // 7/2
+        DefaultLogger.log((i32) sevenHalves); // 3
+        DefaultLogger.log((f64) sevenHalves); // 3.500000
+        DefaultLogger.log((fr32) sevenHalves); // 7/2
         char letter = 'A';
         u32 nextCode = (u32) letter + 1;
-        Defaultlogger.logln(nextCode);          // 66
-        Defaultlogger.logln((char) nextCode);   // B
+        DefaultLogger.log(nextCode);          // 66
+        DefaultLogger.log((char) nextCode);   // B
         u8 maxByte = 255;                       // a literal converts when the type holds it
-        Defaultlogger.logln(maxByte);           // 255
+        DefaultLogger.log(maxByte);           // 255
 
         // constant expressions: literals and operators only, evaluated exactly
         i32 secondsPerDay = 60 * 60 * 24;
-        Defaultlogger.logln(secondsPerDay);     // 86400
+        DefaultLogger.log(secondsPerDay);     // 86400
         fr64 twoThirds = 2/3;
-        Defaultlogger.logln(twoThirds);         // 2/3
+        DefaultLogger.log(twoThirds);         // 2/3
         fr32 threeQuarters = 0.75;
-        Defaultlogger.logln(threeQuarters);     // 3/4: a decimal literal is exact too
+        DefaultLogger.log(threeQuarters);     // 3/4: a decimal literal is exact too
         f64 tenth = 1/10;
-        Defaultlogger.logln(tenth);             // 0.100000: rounded once, at the end
-        Defaultlogger.logln(0.1 + 0.2 == 0.3);  // true: the constants are exact
-        Defaultlogger.logln(7/2);               // 7/2: without a type, a non-integer is an fr64
-        Defaultlogger.logln(7/2 * 2);           // 7
-        Defaultlogger.logln(3000000000);        // 3000000000: too big for i32, so i64
+        DefaultLogger.log(tenth);             // 0.100000: rounded once, at the end
+        DefaultLogger.log(0.1 + 0.2 == 0.3);  // true: the constants are exact
+        DefaultLogger.log(7/2);               // 7/2: without a type, a non-integer is an fr64
+        DefaultLogger.log(7/2 * 2);           // 7
+        DefaultLogger.log(3000000000);        // 3000000000: too big for i32, so i64
         u64 maxU64 = 18446744073709551615;
-        Defaultlogger.logln(maxU64);            // 18446744073709551615
-        Defaultlogger.logln(0xFF);              // 255
-        Defaultlogger.logln(0b1010 | 0x10);     // 26
+        DefaultLogger.log(maxU64);            // 18446744073709551615
+        DefaultLogger.log(0xFF);              // 255
+        DefaultLogger.log(0b1010 | 0x10);     // 26
         i64 bigShift = 1 << 40;
-        Defaultlogger.logln(bigShift);          // 1099511627776
+        DefaultLogger.log(bigShift);          // 1099511627776
         u8 nearlyFull = 200;
-        Defaultlogger.logln(nearlyFull + 55);   // 255: 55 takes u8
-        Defaultlogger.logln(nearlyFull * (1/2)); // 100/1: 1/2 is an fr64, and u8 widens to it
+        DefaultLogger.log(nearlyFull + 55);   // 255: 55 takes u8
+        DefaultLogger.log(nearlyFull * (1/2)); // 100/1: 1/2 is an fr64, and u8 widens to it
 
         // char is a Unicode scalar value; str is UTF-8 and counts characters
         char smile = '\u{1F600}';
-        Defaultlogger.logln(smile);             // 😀
+        DefaultLogger.log(smile);             // 😀
         u32 smileCode = smile;                  // char widens to u32
-        Defaultlogger.logln(smileCode);         // 128512
-        Defaultlogger.logln((char) (smileCode + 1)); // 😁
+        DefaultLogger.log(smileCode);         // 128512
+        DefaultLogger.log((char) (smileCode + 1)); // 😁
         char eAcute = 'é';
-        Defaultlogger.logln((u32) eAcute);      // 233
+        DefaultLogger.log((u32) eAcute);      // 233
         str wave = "Héllo 👋";
-        Defaultlogger.logln(wave);              // Héllo 👋
-        Defaultlogger.logln(wave.length);       // 7: characters, not bytes
-        Defaultlogger.logln(wave[1]);           // é
-        Defaultlogger.logln(wave[6]);           // 👋
+        DefaultLogger.log(wave);              // Héllo 👋
+        DefaultLogger.log(wave.length);       // 7: characters, not bytes
+        DefaultLogger.log(wave[1]);           // é
+        DefaultLogger.log(wave[6]);           // 👋
         str abc = "abc";
-        Defaultlogger.logln(abc[0] == 'a');     // true
-        Defaultlogger.logln(primes.length);     // 4
+        DefaultLogger.log(abc[0] == 'a');     // true
+        DefaultLogger.log(primes.length);     // 4
         for (char c : "añ😀") {
-            Defaultlogger.logln(c);             // a, ñ, 😀
+            DefaultLogger.log(c);             // a, ñ, 😀
         }
         str total = "Total: " + 42;
-        Defaultlogger.logln(total);             // Total: 42
-        Defaultlogger.logln("x" + 1 + 2);       // x12: left to right
-        Defaultlogger.logln(1 + 2 + "x");       // 3x
-        Defaultlogger.logln("half = " + twoThirds + ", ok = " + true + " " + smile); // half = 2/3, ok = true 😀
+        DefaultLogger.log(total);             // Total: 42
+        DefaultLogger.log("x" + 1 + 2);       // x12: left to right
+        DefaultLogger.log(1 + 2 + "x");       // 3x
+        DefaultLogger.log("half = " + twoThirds + ", ok = " + true + " " + smile); // half = 2/3, ok = true 😀
         str both = wave + "!";
-        Defaultlogger.logln(both.length);       // 8
-        Defaultlogger.logln("tab\there, \"quoted\", \u{E9}"); // tab	here, "quoted", é
+        DefaultLogger.log(both.length);       // 8
+        DefaultLogger.log("tab\there, \"quoted\", \u{E9}"); // tab	here, "quoted", é
 
         // array creation: zero values, or the fill form new T[n](value)
         i32[] zeros = new i32[3];
-        Defaultlogger.logln(zeros[2]);          // 0
+        DefaultLogger.log(zeros[2]);          // 0
         fr64[] fractionZeros = new fr64[2];
-        Defaultlogger.logln(fractionZeros[1]);  // 0/1: a fraction's zero value
+        DefaultLogger.log(fractionZeros[1]);  // 0/1: a fraction's zero value
         bool[] noFlags = new bool[2];
-        Defaultlogger.logln(noFlags[0]);        // false
+        DefaultLogger.log(noFlags[0]);        // false
         i32[] sevens = new i32[4](7);
-        Defaultlogger.logln(sevens[3]);         // 7
-        Defaultlogger.logln(sevens.length);     // 4
+        DefaultLogger.log(sevens[3]);         // 7
+        DefaultLogger.log(sevens.length);     // 4
         u8[] fullBytes = new u8[2 * 8](255);    // the size is a constant expression
-        Defaultlogger.logln(fullBytes.length);  // 16
+        DefaultLogger.log(fullBytes.length);  // 16
         str[] blanks = new str[2]("-");         // str has no zero value: it needs a fill
-        Defaultlogger.logln(blanks[1]);         // -
+        DefaultLogger.log(blanks[1]);         // -
         i64[] doubled = new i64[3](three * 2);  // the fill is evaluated once
-        Defaultlogger.logln(doubled[0]);        // 6
+        DefaultLogger.log(doubled[0]);        // 6
+
+        // logger levels: log and debug write to stdout, warn and error to stderr
+        DefaultLogger.debug("debug " + 1);      // DEBUG: debug 1
+        DefaultLogger.warn("warn " + true);     // WARN: warn true (stderr)
+        DefaultLogger.error('!');               // ERROR: ! (stderr)
+        DefaultLogger.log("done");              // done
     }
 }

@@ -2,6 +2,6 @@
 class AbortTest : Application {
     public void main() {
         i16 x = 20000;
-        Defaultlogger.logln(x * 2);
+        DefaultLogger.log(x * 2);
     }
 }
