@@ -1,0 +1,10 @@
+// expect: Error: Division by zero
+class AbortTest : Application {
+    public void main() {
+        i32 zero = 0;
+        // Unlike &&, & on bool always evaluates its right side.
+        if (zero != 0 & 10 / zero > 1) {
+            Defaultlogger.logln("never");
+        }
+    }
+}

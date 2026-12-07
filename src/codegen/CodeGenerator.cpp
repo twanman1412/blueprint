@@ -945,6 +945,51 @@ llvm::Value* CodeGenerator::createCheckedIntegerArithmetic(int op, llvm::Value* 
     return result;
 }
 
+// Integer values the bitwise operators accept: not `bool` (an i1) and not
+// `char`, which is an i8 but not a number.
+bool CodeGenerator::isBitwiseIntegerOperand(llvm::Value* value) const {
+    if (!value->getType()->isIntegerTy() || value->getType()->isIntegerTy(1)) {
+        return false;
+    }
+    PrimitiveTypeAST::PrimitiveKind kind;
+    return !getValuePrimitiveKind(value, kind) || isIntegerPrimitiveKind(kind);
+}
+
+// `value << amount` and `value >> amount` in the type of `value`. An amount
+// outside 0 to bits - 1 aborts. `>>` is arithmetic for signed and logical for
+// unsigned types; bits shifted out of `<<` are dropped.
+llvm::Value* CodeGenerator::createCheckedShift(int op, llvm::Value* value, llvm::Value* amount) {
+    if (!isBitwiseIntegerOperand(value) || !isBitwiseIntegerOperand(amount)) {
+        return logError("Shift operators << and >> require integer operands");
+    }
+
+    PrimitiveTypeAST::PrimitiveKind kind;
+    const unsigned bits = value->getType()->getIntegerBitWidth();
+    if (!getValuePrimitiveKind(value, kind)) {
+        kind = getIntegerPrimitiveKind(bits, false);
+    }
+
+    // Compared as unsigned, a negative amount is out of range too. Every bit
+    // width up to 64 fits in the amount's type, even an i8.
+    llvm::Type* amountType = amount->getType();
+    llvm::Value* outOfRange = Builder.CreateICmpUGE(amount, llvm::ConstantInt::get(amountType, bits), "shift.range");
+    emitRuntimeCheck(outOfRange, std::string("Shift amount out of range for ") + getIntegerTypeName(kind)
+                                     + " (must be 0 to " + std::to_string(bits - 1) + ")");
+
+    // In range, the amount fits any width, so truncating it loses nothing.
+    amount = Builder.CreateZExtOrTrunc(amount, value->getType(), "shift.amount");
+    llvm::Value* result = nullptr;
+    if (op == BinaryExprAST::SHIFT_LEFT) {
+        result = Builder.CreateShl(value, amount, "shltmp");
+    } else if (isUnsignedPrimitiveKind(kind)) {
+        result = Builder.CreateLShr(value, amount, "lshrtmp");
+    } else {
+        result = Builder.CreateAShr(value, amount, "ashrtmp");
+    }
+    setValuePrimitiveKind(result, kind);
+    return result;
+}
+
 // Picks the width and signedness of integer arithmetic on `left` and `right`:
 // the wider operand (or the expected result, if wider). Mixed signed and
 // unsigned operands use a signed operation, one size above the unsigned operand
@@ -1060,21 +1105,17 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
     if (node.getOp() == BinaryExprAST::LOGICAL_AND || node.getOp() == BinaryExprAST::LOGICAL_OR) {
         return codegenShortCircuit(node);
     }
-    switch (node.getOp()) {
-        case BinaryExprAST::BIT_AND:
-        case BinaryExprAST::BIT_OR:
-        case BinaryExprAST::BIT_XOR:
-        case BinaryExprAST::SHIFT_LEFT:
-        case BinaryExprAST::SHIFT_RIGHT:
-            return logError("Bitwise operators (&, |, ^, <<, >>) are not implemented yet");
-        default:
-            break;
-    }
 
     llvm::Value* leftValue = node.getLHS()->codegen(*this);
     llvm::Value* rightValue = node.getRHS()->codegen(*this);
     if (!leftValue || !rightValue) {
         return nullptr;
+    }
+
+    // The shift amount never changes the type of the shifted value, so shifts
+    // skip the untyped-constant adaptation below.
+    if (node.getOp() == BinaryExprAST::SHIFT_LEFT || node.getOp() == BinaryExprAST::SHIFT_RIGHT) {
+        return createCheckedShift(node.getOp(), leftValue, rightValue);
     }
 
     adaptUntypedIntegerConstant(leftValue, rightValue);
@@ -1140,6 +1181,34 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
             bool isUnsigned = false;
             castToCommonIntegerType(leftValue, rightValue, bits, isUnsigned);
             return createCheckedIntegerArithmetic(node.getOp(), leftValue, rightValue, isUnsigned, bits);
+        }
+
+        case BinaryExprAST::BIT_AND:
+        case BinaryExprAST::BIT_OR:
+        case BinaryExprAST::BIT_XOR: {
+            // On bool these are the non-short-circuit logical operators: both sides always run.
+            const bool isBool = leftValue->getType()->isIntegerTy(1) && rightValue->getType()->isIntegerTy(1);
+            PrimitiveTypeAST::PrimitiveKind kind = PrimitiveTypeAST::BOOL;
+            if (!isBool) {
+                if (!isBitwiseIntegerOperand(leftValue) || !isBitwiseIntegerOperand(rightValue)) {
+                    return logError("Bitwise operators &, | and ^ require two integer or two bool operands");
+                }
+                unsigned bits = 0;
+                bool isUnsigned = false;
+                castToCommonIntegerType(leftValue, rightValue, bits, isUnsigned);
+                kind = getIntegerPrimitiveKind(bits, isUnsigned);
+            }
+
+            llvm::Value* result = nullptr;
+            if (node.getOp() == BinaryExprAST::BIT_AND) {
+                result = Builder.CreateAnd(leftValue, rightValue, "andtmp");
+            } else if (node.getOp() == BinaryExprAST::BIT_OR) {
+                result = Builder.CreateOr(leftValue, rightValue, "ortmp");
+            } else {
+                result = Builder.CreateXor(leftValue, rightValue, "xortmp");
+            }
+            setValuePrimitiveKind(result, kind);
+            return result;
         }
 
         case BinaryExprAST::LESS_THAN:
@@ -1227,16 +1296,27 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
 }
 
 llvm::Value* CodeGenerator::visit(UnaryExprAST& node) {
-    if (node.getOp() == UnaryExprAST::BIT_NOT) {
-        return logError("Bitwise operator ~ is not implemented yet");
-    }
-
     llvm::Value* operandValue = node.getOperand()->codegen(*this);
     if (!operandValue) {
         return nullptr;
     }
 
     switch (node.getOp()) {
+        case UnaryExprAST::BIT_NOT: {
+            if (operandValue->getType()->isIntegerTy(1)) {
+                return logError("Bitwise NOT (~) requires an integer operand; use '!' to negate a bool");
+            }
+            if (!isBitwiseIntegerOperand(operandValue)) {
+                return logError("Bitwise NOT (~) requires an integer operand");
+            }
+            llvm::Value* result = Builder.CreateNot(operandValue, "bitnottmp");
+            PrimitiveTypeAST::PrimitiveKind operandKind;
+            if (getValuePrimitiveKind(operandValue, operandKind)) {
+                setValuePrimitiveKind(result, operandKind);
+            }
+            return result;
+        }
+
         case UnaryExprAST::NEGATE:
             if (operandValue->getType()->isFloatingPointTy()) {
                 return Builder.CreateFNeg(operandValue, "fnegtmp");

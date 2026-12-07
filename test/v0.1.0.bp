@@ -436,5 +436,36 @@ class PrimitiveSuite : Application {
         u8 twoHundred = 200;
         Defaultlogger.logln(minusOne + twoHundred);  // 199
         Defaultlogger.logln(minusSeven / twoHundred); // 0
+
+        // bitwise operators on integers
+        u32 flags = 10;
+        Defaultlogger.logln(flags & 15);        // 10
+        Defaultlogger.logln(flags | 1);         // 11
+        Defaultlogger.logln(flags ^ 2);         // 8
+        Defaultlogger.logln(~flags);            // 4294967285
+        Defaultlogger.logln(flags << 2);        // 40
+        Defaultlogger.logln(flags >> 1);        // 5
+        i32 six = 6;
+        Defaultlogger.logln(~six);              // -7
+        i8 minusSixteen = -16;
+        Defaultlogger.logln(minusSixteen >> 2); // -4: >> keeps the sign of signed types
+        u8 highNibble = 240;
+        Defaultlogger.logln(highNibble >> 4);   // 15: and shifts in zeros for unsigned ones
+        Defaultlogger.logln(highNibble << 4);   // 0: bits shifted out of << are dropped
+        Defaultlogger.logln(~highNibble);       // 15
+        Defaultlogger.logln(minusOne & highNibble); // 240: i8 and u8 meet in i16
+        i32 one = 1;
+        u8 thirtyOne = 31;
+        Defaultlogger.logln(one << thirtyOne);  // -2147483648: the result has the left operand's type
+        Defaultlogger.logln(six & 3 == 2);      // true: & binds tighter than ==
+        Defaultlogger.logln(1 + 2 << 3 & 255 | 1); // 25: (((1 + 2) << 3) & 255) | 1
+
+        // &, | and ^ on bool are the non-short-circuit logical operators
+        bool yes = true;
+        bool no = false;
+        Defaultlogger.logln(yes & no);          // false
+        Defaultlogger.logln(yes | no);          // true
+        Defaultlogger.logln(yes ^ yes);         // false
+        Defaultlogger.logln((zero == 0) | (10 / (zero + 1) > 1)); // true: both sides run (| binds tighter than ==)
     }
 }

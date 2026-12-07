@@ -108,6 +108,8 @@ private:
     llvm::Function* getOrCreatePanicFunction();
     void emitRuntimeCheck(llvm::Value* failed, const std::string& message);
     llvm::Value* createCheckedIntegerArithmetic(int op, llvm::Value* left, llvm::Value* right, bool isUnsigned, unsigned bits);
+    bool isBitwiseIntegerOperand(llvm::Value* value) const;
+    llvm::Value* createCheckedShift(int op, llvm::Value* value, llvm::Value* amount);
     llvm::FunctionCallee getPrintfFunction();
     llvm::FunctionCallee getStrcmpFunction();
     llvm::FunctionCallee getStrlenFunction();
