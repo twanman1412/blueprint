@@ -50,15 +50,15 @@ std::unique_ptr<ExprAST> Parser::parsePrimaryExpression() {
 }
 
 std::unique_ptr<IntegerExprAST> Parser::parseIntegerValue() {
-	int64_t value = lexer.getIntegerValue();
+	uint64_t value = lexer.getIntegerValue();
     lexer.getNextToken();
     return std::make_unique<IntegerExprAST>(value);
 }
 
 std::unique_ptr<FloatExprAST> Parser::parseFloatValue() {
-    double value = lexer.getFloatValue();
+    std::string text = lexer.getFloatText();
     lexer.getNextToken();
-    return std::make_unique<FloatExprAST>(value);
+    return std::make_unique<FloatExprAST>(text);
 }
 
 std::unique_ptr<BoolExprAST> Parser::parseBoolValue() {

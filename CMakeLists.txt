@@ -29,6 +29,7 @@ add_executable(BluePrint
     src/ast/stmtAST.cpp
     src/ast/classAST.cpp
 	src/codegen/CodeGenerator.cpp
+	src/codegen/ConstantExpression.cpp
 )
 
 # Link against LLVM libraries

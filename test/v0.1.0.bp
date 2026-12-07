@@ -509,5 +509,28 @@ class PrimitiveSuite : Application {
         Defaultlogger.logln((char) nextCode);   // B
         u8 maxByte = 255;                       // a literal converts when the type holds it
         Defaultlogger.logln(maxByte);           // 255
+
+        // constant expressions: literals and operators only, evaluated exactly
+        i32 secondsPerDay = 60 * 60 * 24;
+        Defaultlogger.logln(secondsPerDay);     // 86400
+        fr64 twoThirds = 2/3;
+        Defaultlogger.logln(twoThirds);         // 2/3
+        fr32 threeQuarters = 0.75;
+        Defaultlogger.logln(threeQuarters);     // 3/4: a decimal literal is exact too
+        f64 tenth = 1/10;
+        Defaultlogger.logln(tenth);             // 0.100000: rounded once, at the end
+        Defaultlogger.logln(0.1 + 0.2 == 0.3);  // true: the constants are exact
+        Defaultlogger.logln(7/2);               // 7/2: without a type, a non-integer is an fr64
+        Defaultlogger.logln(7/2 * 2);           // 7
+        Defaultlogger.logln(3000000000);        // 3000000000: too big for i32, so i64
+        u64 maxU64 = 18446744073709551615;
+        Defaultlogger.logln(maxU64);            // 18446744073709551615
+        Defaultlogger.logln(0xFF);              // 255
+        Defaultlogger.logln(0b1010 | 0x10);     // 26
+        i64 bigShift = 1 << 40;
+        Defaultlogger.logln(bigShift);          // 1099511627776
+        u8 nearlyFull = 200;
+        Defaultlogger.logln(nearlyFull + 55);   // 255: 55 takes u8
+        Defaultlogger.logln(nearlyFull * (1/2)); // 100/1: 1/2 is an fr64, and u8 widens to it
     }
 }

@@ -4,6 +4,7 @@
 #include <string>
 #include <memory>
 #include <vector>
+#include <cstdint>
 #include <llvm/IR/Value.h>
 
 class CodeGenerator;
@@ -14,22 +15,24 @@ class ExprAST {
 		virtual llvm::Value *codegen(CodeGenerator& generator) = 0;
 };
 
+// An integer literal. It has no type of its own: see ConstantExpression.hpp.
 class IntegerExprAST : public ExprAST {
     public:
-        IntegerExprAST(long long value) : value(value) {}
-        long long getValue() const { return value; }
+        IntegerExprAST(uint64_t value) : value(value) {}
+        uint64_t getValue() const { return value; }
         llvm::Value *codegen(CodeGenerator& generator) override;
     private:
-        long long value;
+        uint64_t value;
 };
 
+// A decimal literal, kept as written (`3.25`) so its value is exact.
 class FloatExprAST : public ExprAST {
     public:
-        FloatExprAST(double value) : value(value) {}
-        double getValue() const { return value; }
+        FloatExprAST(const std::string& text) : text(text) {}
+        const std::string& getText() const { return text; }
         llvm::Value *codegen(CodeGenerator& generator) override;
     private:
-        double value;
+        std::string text;
 };
 
 class BoolExprAST : public ExprAST {

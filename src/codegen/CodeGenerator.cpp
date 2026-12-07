@@ -12,13 +12,14 @@
 #include <utility>
 
 #include "CodeGenerator.hpp"
+#include "ConstantExpression.hpp"
 #include "../ast/exprAST.hpp"
 #include "../ast/stmtAST.hpp"
 #include "../ast/commonAST.hpp"
 
 namespace {
 
-std::optional<int64_t> getStaticIntegerIndex(const ExprAST* expr) {
+std::optional<uint64_t> getStaticIntegerIndex(const ExprAST* expr) {
     if (const auto* integerExpr = dynamic_cast<const IntegerExprAST*>(expr)) {
         return integerExpr->getValue();
     }
@@ -117,15 +118,6 @@ bool isFloatPrimitiveKind(PrimitiveTypeAST::PrimitiveKind kind) {
     return kind == PrimitiveTypeAST::FLOAT32 || kind == PrimitiveTypeAST::FLOAT64;
 }
 
-// Whether `value` is in the range of the integer type `kind`.
-bool fitsIntegerKind(int64_t value, PrimitiveTypeAST::PrimitiveKind kind) {
-    const unsigned bits = getIntegerBitWidth(kind);
-    const llvm::APInt asSigned(64, static_cast<uint64_t>(value), true);
-    const bool isUnsigned = kind == PrimitiveTypeAST::UINT8 || kind == PrimitiveTypeAST::UINT16
-        || kind == PrimitiveTypeAST::UINT32 || kind == PrimitiveTypeAST::UINT64;
-    return isUnsigned ? value >= 0 && asSigned.isIntN(bits) : asSigned.isSignedIntN(bits);
-}
-
 }
 
 class CodeGenerator::VariableScopeGuard {
@@ -156,7 +148,7 @@ private:
 };
 
 CodeGenerator::CodeGenerator()
-    : TheContext(), Builder(TheContext), TheModule(nullptr), NamedValues(), NamedPrimitiveKinds(), ValuePrimitiveKinds(), ExpectedResultKind(std::nullopt), CurrentFunction(nullptr), CurrentClassName(), CurrentClassIsApplication(false) {
+    : TheContext(), Builder(TheContext), TheModule(nullptr), NamedValues(), NamedPrimitiveKinds(), ValuePrimitiveKinds(), CurrentFunction(nullptr), CurrentClassName(), CurrentClassIsApplication(false) {
     TheModule = std::make_unique<llvm::Module>("BluePrint", TheContext);
 }
 
@@ -445,11 +437,6 @@ llvm::Value* CodeGenerator::createFractionArithmetic(int op, llvm::Value* leftVa
         targetKind = PrimitiveTypeAST::FRACTIONAL64;
     }
     if (rightHasKind && rightKind == PrimitiveTypeAST::FRACTIONAL64) {
-        targetKind = PrimitiveTypeAST::FRACTIONAL64;
-    }
-    // For integer `/` stored in a fraction, the stored type decides the precision.
-    const bool hasFractionOperand = (leftHasKind && isFractionalPrimitiveKind(leftKind)) || (rightHasKind && isFractionalPrimitiveKind(rightKind));
-    if (!hasFractionOperand && ExpectedResultKind == PrimitiveTypeAST::FRACTIONAL64) {
         targetKind = PrimitiveTypeAST::FRACTIONAL64;
     }
 
@@ -842,16 +829,15 @@ llvm::FunctionCallee CodeGenerator::getPrintfFunction() {
     return TheModule->getOrInsertFunction("printf", printfType);
 }
 
+// A literal reached here has no expected type and no typed operand next to
+// it (those cases go through codegenWithExpectedType and visit(BinaryExprAST)),
+// so it takes its default type.
 llvm::Value* CodeGenerator::visit(IntegerExprAST& node) {
-    llvm::Value* value = llvm::ConstantInt::get(TheContext, llvm::APInt(64, static_cast<uint64_t>(node.getValue()), false));
-    setValuePrimitiveKind(value, PrimitiveTypeAST::INT64);
-    return value;
+    return codegenConstantWithDefaultType(node);
 }
 
 llvm::Value* CodeGenerator::visit(FloatExprAST& node) {
-    llvm::Value* value = llvm::ConstantFP::get(TheContext, llvm::APFloat(static_cast<double>(node.getValue())));
-    setValuePrimitiveKind(value, PrimitiveTypeAST::FLOAT64);
-    return value;
+    return codegenConstantWithDefaultType(node);
 }
 
 llvm::Value* CodeGenerator::visit(BoolExprAST& node) {
@@ -940,9 +926,9 @@ void CodeGenerator::emitRuntimeCheck(llvm::Value* failed, const std::string& mes
     Builder.SetInsertPoint(okBlock);
 }
 
-// Integer `+ - * / %` on two constants, evaluated now: the checks that abort
-// at runtime are compile errors here. Literals stay untyped (i64 constants),
-// so `i32 x = 2 + 3 * 4;` converts like the literal 14 would.
+// Integer `+ - * / %` on two typed constants (`(u8) 200 + (u8) 100`),
+// evaluated now: the checks that abort at runtime are compile errors here.
+// Expressions of literals only never get here: see ConstantExpression.hpp.
 llvm::Value* CodeGenerator::foldIntegerArithmetic(int op, const llvm::APInt& left, const llvm::APInt& right,
                                                   PrimitiveTypeAST::PrimitiveKind kind) {
     const bool isUnsigned = isUnsignedPrimitiveKind(kind);
@@ -1187,7 +1173,8 @@ bool CodeGenerator::canCast(PrimitiveTypeAST::PrimitiveKind from, PrimitiveTypeA
 
 // Converts `value` for a place of type `targetKind` (a declaration, assignment,
 // array element, loop bound or variable, or case label). Only lossless widening
-// is implicit; an untyped literal converts when the target represents it.
+// is implicit. Constant expressions never get here untyped: they are converted
+// exactly by codegenWithExpectedType.
 llvm::Value* CodeGenerator::convertImplicitly(llvm::Value* value, PrimitiveTypeAST::PrimitiveKind targetKind) {
     const PrimitiveTypeAST::PrimitiveKind sourceKind = inferPrimitiveKind(value);
     if (sourceKind == targetKind) {
@@ -1197,25 +1184,7 @@ llvm::Value* CodeGenerator::convertImplicitly(llvm::Value* value, PrimitiveTypeA
     const std::string sourceName = getPrimitiveTypeName(sourceKind);
     const std::string targetName = getPrimitiveTypeName(targetKind);
 
-    // Integer literals are untyped: i64 constants until constant expressions
-    // get their own type.
-    auto* integerConstant = llvm::dyn_cast<llvm::ConstantInt>(value);
-    if (integerConstant && sourceKind == PrimitiveTypeAST::INT64) {
-        const int64_t constant = integerConstant->getSExtValue();
-        const bool fits = isIntegerPrimitiveKind(targetKind) ? fitsIntegerKind(constant, targetKind)
-            : isFractionalPrimitiveKind(targetKind)
-                ? fitsIntegerKind(constant, getIntegerPrimitiveKind(getFractionalComponentBitWidth(targetKind), false))
-                : isFloatPrimitiveKind(targetKind);
-        if (!fits) {
-            const std::string message = isIntegerPrimitiveKind(targetKind) || isFractionalPrimitiveKind(targetKind)
-                ? "Integer constant " + std::to_string(constant) + " does not fit in " + targetName
-                : "Cannot convert an integer constant to " + targetName;
-            logError(message.c_str());
-            return nullptr;
-        }
-    } else if (llvm::isa<llvm::ConstantFP>(value) && sourceKind == PrimitiveTypeAST::FLOAT64 && targetKind == PrimitiveTypeAST::FLOAT32) {
-        // A decimal literal rounds to the nearest f32: `f32 x = 1.5;`.
-    } else if (!isLosslessWidening(sourceKind, targetKind)) {
+    if (!isLosslessWidening(sourceKind, targetKind)) {
         const std::string message = canCast(sourceKind, targetKind)
             ? "Cannot implicitly convert " + sourceName + " to " + targetName
                 + " (the conversion can lose information); write an explicit cast: (" + targetName + ") value"
@@ -1401,74 +1370,149 @@ llvm::Value* CodeGenerator::visit(CastExprAST& node) {
         return logError("Invalid cast target type");
     }
 
-    // The operand is computed on its own terms, whatever the cast's result is stored in.
-    const std::optional<PrimitiveTypeAST::PrimitiveKind> previousKind = ExpectedResultKind;
-    ExpectedResultKind = std::nullopt;
+    // A constant operand takes its default type: `(u8) 300` is a cast from i32.
     llvm::Value* value = node.getOperand()->codegen(*this);
-    ExpectedResultKind = previousKind;
     if (!value) {
         return nullptr;
     }
     return createCheckedCast(value, inferPrimitiveKind(value), targetType->getKind());
 }
 
-// Generates `expr` for a place of type `kind` (a variable, array element or
-// loop bound). Integer arithmetic then runs at least at that width, and `/` of
-// integers gives a fraction when `kind` is one. The result is not converted.
+// Generates `expr` for a place of type `kind` (a variable, array element,
+// loop bound or case label). A constant expression is converted to `kind`
+// exactly, so `u8 e = 250;` works and `i32 x = 7/2;` doesn't. Anything else is
+// generated as usual and still needs convertImplicitly.
 llvm::Value* CodeGenerator::codegenWithExpectedType(ExprAST& expr, PrimitiveTypeAST::PrimitiveKind kind) {
-    const std::optional<PrimitiveTypeAST::PrimitiveKind> previousKind = ExpectedResultKind;
-    ExpectedResultKind = kind;
-    llvm::Value* value = expr.codegen(*this);
-    ExpectedResultKind = previousKind;
-    return value;
-}
-
-// Whether `value` is an untyped constant: an integer or decimal literal, or
-// an expression of literals only. Until constant expressions get their own
-// types, these are the i64 and f64 constants.
-bool CodeGenerator::isUntypedConstant(llvm::Value* value) const {
-    const PrimitiveTypeAST::PrimitiveKind kind = inferPrimitiveKind(value);
-    return (llvm::isa<llvm::ConstantInt>(value) && kind == PrimitiveTypeAST::INT64)
-        || (llvm::isa<llvm::ConstantFP>(value) && kind == PrimitiveTypeAST::FLOAT64);
-}
-
-// An untyped constant operand takes the other operand's type when that type
-// holds its value exactly, so `x + 1` on a `u8` is a `u8` addition and
-// `y * 2.0` on an `f32` an `f32` multiplication. Otherwise it keeps its
-// default type, and the operands meet by widening (`x + 300` is i64).
-void CodeGenerator::adaptUntypedConstant(llvm::Value*& constant, llvm::Value* other) {
-    if (!isUntypedConstant(constant) || isUntypedConstant(other)) {
-        return;
+    const ConstantResult constant = evaluateConstantExpression(expr);
+    if (constant.state == ConstantResult::Error) {
+        return logError(constant.error.c_str());
     }
-    const PrimitiveTypeAST::PrimitiveKind otherKind = inferPrimitiveKind(other);
+    if (constant.state == ConstantResult::Value) {
+        return materializeConstant(constant.value, kind, false);
+    }
+    return expr.codegen(*this);
+}
 
-    llvm::Value* adapted = nullptr;
-    if (auto* integer = llvm::dyn_cast<llvm::ConstantInt>(constant)) {
-        const int64_t value = integer->getSExtValue();
-        if (isIntegerPrimitiveKind(otherKind) && fitsIntegerKind(value, otherKind)) {
-            adapted = llvm::ConstantInt::get(other->getType(), value, true);
-        } else if (isFloatPrimitiveKind(otherKind)) {
-            llvm::APFloat asFloat(other->getType()->getFltSemantics());
-            if (asFloat.convertFromAPInt(integer->getValue(), true, llvm::APFloat::rmNearestTiesToEven) == llvm::APFloat::opOK) {
-                adapted = llvm::ConstantFP::get(other->getType(), asFloat);
-            }
-        } else if (isFractionalPrimitiveKind(otherKind)
-                   && fitsIntegerKind(value, getIntegerPrimitiveKind(getFractionalComponentBitWidth(otherKind), false))) {
-            adapted = castIntegerToFraction(constant, otherKind);
+// Whether the constant is a value of type `kind`. With `exact`, a float type
+// must hold it exactly (operands); without, it is rounded (stored values).
+// A constant with a decimal literal in it is never an integer.
+bool CodeGenerator::constantFitsKind(const ConstantValue& constant, PrimitiveTypeAST::PrimitiveKind kind, bool exact,
+                                     std::string* whyNot) {
+    const Rational& value = constant.value;
+    const std::string valueText = value.toString();
+    auto fail = [&](const std::string& reason) {
+        if (whyNot) {
+            *whyNot = reason;
         }
-    } else if (otherKind == PrimitiveTypeAST::FLOAT32) {
-        llvm::APFloat asFloat = llvm::cast<llvm::ConstantFP>(constant)->getValueAPF();
+        return false;
+    };
+    auto fitsInteger = [&](const llvm::APInt& number, PrimitiveTypeAST::PrimitiveKind integerKind) {
+        const unsigned bits = getIntegerBitWidth(integerKind);
+        return isUnsignedPrimitiveKind(integerKind) ? !number.isNegative() && number.getActiveBits() <= bits
+                                                   : number.isSignedIntN(bits);
+    };
+
+    if (isIntegerPrimitiveKind(kind)) {
+        if (constant.hasDecimalLiteral) {
+            return fail("A decimal constant does not convert to " + getPrimitiveTypeName(kind));
+        }
+        if (!value.isInteger()) {
+            return fail("Constant " + valueText + " is not an integer, so it can't be " + getPrimitiveTypeName(kind));
+        }
+        if (!fitsInteger(value.numerator, kind)) {
+            return fail("Constant " + valueText + " does not fit in " + getPrimitiveTypeName(kind));
+        }
+        return true;
+    }
+    if (isFractionalPrimitiveKind(kind)) {
+        const PrimitiveTypeAST::PrimitiveKind componentKind = getIntegerPrimitiveKind(getFractionalComponentBitWidth(kind), false);
+        if (!fitsInteger(value.numerator, componentKind) || !fitsInteger(value.denominator, componentKind)) {
+            return fail("Constant " + valueText + " does not fit in " + getPrimitiveTypeName(kind)
+                        + " (numerator and denominator must fit " + getPrimitiveTypeName(componentKind) + ")");
+        }
+        return true;
+    }
+    if (isFloatPrimitiveKind(kind)) {
+        if (exact) {
+            llvm::APFloat number(getLLVMType(kind)->getFltSemantics());
+            llvm::APFloat denominator(getLLVMType(kind)->getFltSemantics());
+            return number.convertFromAPInt(value.numerator, true, llvm::APFloat::rmNearestTiesToEven) == llvm::APFloat::opOK
+                && denominator.convertFromAPInt(value.denominator, true, llvm::APFloat::rmNearestTiesToEven) == llvm::APFloat::opOK
+                && number.divide(denominator, llvm::APFloat::rmNearestTiesToEven) == llvm::APFloat::opOK;
+        }
+        return true;
+    }
+    return fail("Cannot convert the constant " + valueText + " to " + getPrimitiveTypeName(kind));
+}
+
+// The constant as a value of type `kind`, or a compile error when that type
+// doesn't hold it (see constantFitsKind).
+llvm::Value* CodeGenerator::materializeConstant(const ConstantValue& constant, PrimitiveTypeAST::PrimitiveKind kind, bool exact) {
+    std::string whyNot;
+    if (!constantFitsKind(constant, kind, exact, &whyNot)) {
+        return logError(whyNot.c_str());
+    }
+    const Rational& value = constant.value;
+    llvm::Type* type = getLLVMType(kind);
+    llvm::Value* result = nullptr;
+    if (isIntegerPrimitiveKind(kind)) {
+        result = llvm::ConstantInt::get(type, value.numerator.trunc(getIntegerBitWidth(kind)));
+    } else if (isFractionalPrimitiveKind(kind)) {
+        const unsigned componentBits = getFractionalComponentBitWidth(kind);
+        result = llvm::ConstantStruct::get(llvm::cast<llvm::StructType>(type),
+                                           {llvm::ConstantInt::get(TheContext, value.numerator.trunc(componentBits)),
+                                            llvm::ConstantInt::get(TheContext, value.denominator.trunc(componentBits))});
+    } else {
+        // Rounded once from a 113-bit quotient; the numerator and denominator
+        // of every literal that fits a u64 convert to it exactly.
+        llvm::APFloat number(llvm::APFloat::IEEEquad());
+        llvm::APFloat denominator(llvm::APFloat::IEEEquad());
+        number.convertFromAPInt(value.numerator, true, llvm::APFloat::rmNearestTiesToEven);
+        denominator.convertFromAPInt(value.denominator, true, llvm::APFloat::rmNearestTiesToEven);
+        number.divide(denominator, llvm::APFloat::rmNearestTiesToEven);
         bool losesInfo = false;
-        asFloat.convert(llvm::APFloat::IEEEsingle(), llvm::APFloat::rmNearestTiesToEven, &losesInfo);
-        if (!losesInfo) {
-            adapted = llvm::ConstantFP::get(other->getType(), asFloat);
+        number.convert(type->getFltSemantics(), llvm::APFloat::rmNearestTiesToEven, &losesInfo);
+        result = llvm::ConstantFP::get(type, number);
+    }
+    setValuePrimitiveKind(result, kind);
+    return result;
+}
+
+// The type of a constant with nothing to give it one: i32, or i64, then u64
+// if it doesn't fit; fr64 when it isn't an integer; f64 when it has a
+// decimal literal in it.
+llvm::Value* CodeGenerator::materializeConstantWithDefaultType(const ConstantValue& constant) {
+    if (constant.hasDecimalLiteral) {
+        return materializeConstant(constant, PrimitiveTypeAST::FLOAT64, false);
+    }
+    if (!constant.value.isInteger()) {
+        return materializeConstant(constant, PrimitiveTypeAST::FRACTIONAL64, false);
+    }
+    for (PrimitiveTypeAST::PrimitiveKind kind : {PrimitiveTypeAST::INT32, PrimitiveTypeAST::INT64}) {
+        if (constantFitsKind(constant, kind, false, nullptr)) {
+            return materializeConstant(constant, kind, false);
         }
     }
+    return materializeConstant(constant, PrimitiveTypeAST::UINT64, false);
+}
 
-    if (adapted) {
-        setValuePrimitiveKind(adapted, otherKind);
-        constant = adapted;
+llvm::Value* CodeGenerator::codegenConstantWithDefaultType(ExprAST& expr) {
+    const ConstantResult constant = evaluateConstantExpression(expr);
+    if (constant.state == ConstantResult::Error) {
+        return logError(constant.error.c_str());
     }
+    return materializeConstantWithDefaultType(constant.value);
+}
+
+// A constant operand next to an operand of type `otherKind` takes that type
+// when it holds the constant exactly, so `x + 1` on a u8 is a u8 addition and
+// `y * 0.5` on an f32 an f32 multiplication. Otherwise it takes its default
+// type, and the operands meet by widening (`x + 300` widens x to i32).
+llvm::Value* CodeGenerator::materializeConstantOperand(const ConstantValue& constant, PrimitiveTypeAST::PrimitiveKind otherKind) {
+    if (constantFitsKind(constant, otherKind, true, nullptr)) {
+        return materializeConstant(constant, otherKind, true);
+    }
+    return materializeConstantWithDefaultType(constant);
 }
 
 llvm::Value* CodeGenerator::reportNoOperation(int op, PrimitiveTypeAST::PrimitiveKind left, PrimitiveTypeAST::PrimitiveKind right) {
@@ -1633,12 +1677,6 @@ llvm::Value* CodeGenerator::codegenArithmetic(int op, llvm::Value* leftValue, ll
     const PrimitiveTypeAST::PrimitiveKind leftKind = inferPrimitiveKind(leftValue);
     const PrimitiveTypeAST::PrimitiveKind rightKind = inferPrimitiveKind(rightValue);
 
-    // Integer `/` stored in a fraction divides exactly (`fr64 half = 1/2;`).
-    if (op == BinaryExprAST::DIVIDE && ExpectedResultKind.has_value() && isFractionalPrimitiveKind(*ExpectedResultKind)
-        && isIntegerPrimitiveKind(leftKind) && isIntegerPrimitiveKind(rightKind)) {
-        return createFractionArithmetic(op, leftValue, rightValue);
-    }
-
     // `fr32 op f32 -> f32` and `fr64 op f64 -> f64` are declared operations,
     // not widenings: neither type holds every value of the other.
     auto isFractionFloatPair = [&](PrimitiveTypeAST::PrimitiveKind fraction, PrimitiveTypeAST::PrimitiveKind number) {
@@ -1740,20 +1778,46 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
         return codegenShortCircuit(node);
     }
 
-    llvm::Value* leftValue = node.getLHS()->codegen(*this);
-    llvm::Value* rightValue = node.getRHS()->codegen(*this);
+    // Literals and operators only: evaluated exactly, now.
+    const ConstantResult constant = evaluateConstantExpression(node);
+    if (constant.state == ConstantResult::Error) {
+        return logError(constant.error.c_str());
+    }
+    if (constant.state == ConstantResult::Value) {
+        return materializeConstantWithDefaultType(constant.value);
+    }
+
+    // A constant operand takes its type from the other operand, so that one
+    // is generated first; a constant has no side effects to reorder. The
+    // shift amount never decides the type of the shifted value, so shifts
+    // give their constants the default type.
+    const ConstantResult leftConstant = evaluateConstantExpression(*node.getLHS());
+    const ConstantResult rightConstant = evaluateConstantExpression(*node.getRHS());
+    for (const ConstantResult* operand : {&leftConstant, &rightConstant}) {
+        if (operand->state == ConstantResult::Error) {
+            return logError(operand->error.c_str());
+        }
+    }
+    const bool isShift = op == BinaryExprAST::SHIFT_LEFT || op == BinaryExprAST::SHIFT_RIGHT;
+    llvm::Value* leftValue = nullptr;
+    llvm::Value* rightValue = nullptr;
+    if (!isShift && leftConstant.state == ConstantResult::Value) {
+        rightValue = node.getRHS()->codegen(*this);
+        leftValue = rightValue ? materializeConstantOperand(leftConstant.value, inferPrimitiveKind(rightValue)) : nullptr;
+    } else if (!isShift && rightConstant.state == ConstantResult::Value) {
+        leftValue = node.getLHS()->codegen(*this);
+        rightValue = leftValue ? materializeConstantOperand(rightConstant.value, inferPrimitiveKind(leftValue)) : nullptr;
+    } else {
+        leftValue = node.getLHS()->codegen(*this);
+        rightValue = leftValue ? node.getRHS()->codegen(*this) : nullptr;
+    }
     if (!leftValue || !rightValue) {
         return nullptr;
     }
 
-    // The shift amount never changes the type of the shifted value, so shifts
-    // skip the untyped-constant adaptation below.
-    if (op == BinaryExprAST::SHIFT_LEFT || op == BinaryExprAST::SHIFT_RIGHT) {
+    if (isShift) {
         return createCheckedShift(op, leftValue, rightValue);
     }
-
-    adaptUntypedConstant(leftValue, rightValue);
-    adaptUntypedConstant(rightValue, leftValue);
 
     switch (op) {
         case BinaryExprAST::PLUS:
@@ -1782,6 +1846,14 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
 }
 
 llvm::Value* CodeGenerator::visit(UnaryExprAST& node) {
+    const ConstantResult constant = evaluateConstantExpression(node);
+    if (constant.state == ConstantResult::Error) {
+        return logError(constant.error.c_str());
+    }
+    if (constant.state == ConstantResult::Value) {
+        return materializeConstantWithDefaultType(constant.value);
+    }
+
     llvm::Value* operandValue = node.getOperand()->codegen(*this);
     if (!operandValue) {
         return nullptr;
@@ -2451,7 +2523,7 @@ llvm::Value* CodeGenerator::visit(SwitchStmtAST& node) {
         std::set<uint64_t> seenLabels;
         for (size_t i = 0; i < sections.size(); i++) {
             for (const auto& label : sections[i].labels) {
-                llvm::Value* labelValue = label->codegen(*this);
+                llvm::Value* labelValue = codegenWithExpectedType(*label, inferPrimitiveKind(subject));
                 if (!labelValue) {
                     return nullptr;
                 }
@@ -2668,8 +2740,8 @@ llvm::Value* CodeGenerator::visit(IndexExprAST& node) {
         return logError("Array index is out of bounds: cannot index into a zero-length array");
     }
 
-    if (const std::optional<int64_t> staticIndex = getStaticIntegerIndex(node.getIndex())) {
-        if (*staticIndex < 0 || static_cast<uint64_t>(*staticIndex) >= arraySize) {
+    if (const std::optional<uint64_t> staticIndex = getStaticIntegerIndex(node.getIndex())) {
+        if (*staticIndex >= arraySize) {
             return logError("Array index is out of bounds for a compile-time known array size");
         }
     }
@@ -2706,8 +2778,8 @@ llvm::Value* CodeGenerator::visit(IndexAssignStmtAST& node) {
         return logError("Array index assignment is out of bounds: cannot write into a zero-length array");
     }
 
-    if (const std::optional<int64_t> staticIndex = getStaticIntegerIndex(node.getIndex())) {
-        if (*staticIndex < 0 || static_cast<uint64_t>(*staticIndex) >= arraySize) {
+    if (const std::optional<uint64_t> staticIndex = getStaticIntegerIndex(node.getIndex())) {
+        if (*staticIndex >= arraySize) {
             return logError("Array index assignment is out of bounds for a compile-time known array size");
         }
     }

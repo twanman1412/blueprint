@@ -18,8 +18,8 @@ class Lexer {
         int16_t getCurrentToken();
 
         // Value retrieval based on token type
-        int64_t getIntegerValue();
-        double getFloatValue();
+        uint64_t getIntegerValue();
+        const std::string& getFloatText();
         bool getBoolValue();
         char getCharValue();
         std::string getStringValue();
@@ -37,8 +37,8 @@ class Lexer {
         int16_t currentToken;
 
         // Value storage for different token types
-        int64_t integerValue;
-        double floatValue;
+        uint64_t integerValue;
+        std::string floatText; // the digits of a decimal literal, read exactly later
         bool boolValue;
         char charValue;
         std::string stringValue;
@@ -52,4 +52,5 @@ class Lexer {
         // Helper methods
         Token getKeywordToken(const std::string& identifier);
         Token lexNumber(int firstChar);
+        Token finishIntegerLiteral(const std::string& digits, int base);
 };

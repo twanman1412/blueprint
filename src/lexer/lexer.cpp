@@ -1,6 +1,8 @@
 #include <iostream>
 #include <unordered_map>
 #include <cctype>
+#include <cerrno>
+#include <cstdlib>
 
 #include "lexer.hpp"
 #include "tokens.hpp"
@@ -244,8 +246,28 @@ int16_t Lexer::getNextToken() {
     return lastChar;
 }
 
-// Reads an integer or decimal literal that starts with `firstChar`.
+// Reads an integer or decimal literal that starts with `firstChar`:
+// `42`, `3.25`, `.5`, or hexadecimal `0xFF` and binary `0b1010`. Literals
+// have no suffixes and no sign, and an integer literal must fit a u64.
 Token Lexer::lexNumber(int firstChar) {
+    if (firstChar == '0' && currentIndex < source.size()) {
+        const char prefix = source[currentIndex];
+        const int base = (prefix == 'x' || prefix == 'X') ? 16 : (prefix == 'b' || prefix == 'B') ? 2 : 0;
+        if (base != 0) {
+            this->getchar(); // the x or b
+            std::string digits;
+            while (currentIndex < source.size() && isalnum(static_cast<unsigned char>(source[currentIndex]))) {
+                digits += this->getchar();
+            }
+            const bool valid = !digits.empty() && digits.find_first_not_of(base == 16 ? "0123456789abcdefABCDEF" : "01") == std::string::npos;
+            if (!valid) {
+                std::cerr << "Error: Invalid " << (base == 16 ? "hexadecimal" : "binary") << " literal '0" << prefix << digits << "'." << std::endl;
+                return tok_eof;
+            }
+            return finishIntegerLiteral(digits, base);
+        }
+    }
+
     int lastChar = firstChar;
     std::string numStr;
     bool isFloat = false;
@@ -268,10 +290,19 @@ Token Lexer::lexNumber(int firstChar) {
     ungetCurrentToken();
 
     if (isFloat) {
-        this->floatValue = strtod(numStr.c_str(), nullptr);
+        this->floatText = numStr;
         return tok_float_literal;
     }
-    this->integerValue = strtoll(numStr.c_str(), nullptr, 10);
+    return finishIntegerLiteral(numStr, 10);
+}
+
+Token Lexer::finishIntegerLiteral(const std::string& digits, int base) {
+    errno = 0;
+    this->integerValue = strtoull(digits.c_str(), nullptr, base);
+    if (errno == ERANGE) {
+        std::cerr << "Error: Integer literal '" << digits << "' is too large (the largest is 18446744073709551615)." << std::endl;
+        return tok_eof;
+    }
     return tok_integer_literal;
 }
 
@@ -283,12 +314,12 @@ int16_t Lexer::getCurrentToken() {
     return this->currentToken;
 }
 
-int64_t Lexer::getIntegerValue() {
+uint64_t Lexer::getIntegerValue() {
 	return this->integerValue;
 }
 
-double Lexer::getFloatValue() {
-	return this->floatValue;
+const std::string& Lexer::getFloatText() {
+	return this->floatText;
 }
 
 bool Lexer::getBoolValue() {

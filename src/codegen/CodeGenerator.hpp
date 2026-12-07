@@ -17,6 +17,8 @@
 #include "../ast/classAST.hpp"
 #include "../ast/commonAST.hpp"
 
+struct ConstantValue;
+
 class CodeGenerator {
 public:
     CodeGenerator();
@@ -77,8 +79,6 @@ private:
     std::map<const llvm::Value*, PrimitiveTypeAST::PrimitiveKind> ValuePrimitiveKinds;
     std::map<std::string, PrimitiveTypeAST::PrimitiveKind> NamedArrayElementKinds;
     std::map<std::string, llvm::ArrayType*> NamedArrayTypes;
-    // Type of the place the expression being generated is stored in, if any.
-    std::optional<PrimitiveTypeAST::PrimitiveKind> ExpectedResultKind;
     llvm::Function* CurrentFunction;
 
     // Innermost-last stack of the blocks `break` and `continue` jump to.
@@ -104,8 +104,11 @@ private:
     llvm::AllocaInst* createEntryBlockAlloca(llvm::Function* function, llvm::Type* type, const std::string& name);
     llvm::Value* castValueToType(llvm::Value* value, llvm::Type* targetType);
     llvm::Value* castToBoolean(llvm::Value* value);
-    bool isUntypedConstant(llvm::Value* value) const;
-    void adaptUntypedConstant(llvm::Value*& constant, llvm::Value* other);
+    bool constantFitsKind(const ConstantValue& constant, PrimitiveTypeAST::PrimitiveKind kind, bool exact, std::string* whyNot);
+    llvm::Value* materializeConstant(const ConstantValue& constant, PrimitiveTypeAST::PrimitiveKind kind, bool exact);
+    llvm::Value* materializeConstantWithDefaultType(const ConstantValue& constant);
+    llvm::Value* materializeConstantOperand(const ConstantValue& constant, PrimitiveTypeAST::PrimitiveKind otherKind);
+    llvm::Value* codegenConstantWithDefaultType(ExprAST& expr);
     std::optional<PrimitiveTypeAST::PrimitiveKind> unifyOperandTypes(int op, llvm::Value*& left, llvm::Value*& right);
     llvm::Value* reportNoOperation(int op, PrimitiveTypeAST::PrimitiveKind left, PrimitiveTypeAST::PrimitiveKind right);
     llvm::Function* getOrCreatePanicFunction();
