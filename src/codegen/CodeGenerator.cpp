@@ -41,6 +41,11 @@ std::unique_ptr<llvm::Module> CodeGenerator::takeModule() {
     return std::move(TheModule);
 }
 
+bool CodeGenerator::isCurrentBlockTerminated() const {
+    const llvm::BasicBlock* block = Builder.GetInsertBlock();
+    return block && block->getTerminatorOrNull() != nullptr;
+}
+
 void CodeGenerator::setNamedValue(const std::string& name, llvm::AllocaInst* value) {
     NamedValues[name] = value;
 }
@@ -1119,13 +1124,13 @@ llvm::Value* CodeGenerator::visit(AssignmentStmtAST& node) {
 }
 
 llvm::Value* CodeGenerator::visit(BlockStmtAST& node) {
-    llvm::Value* lastValue = nullptr;
+    llvm::Value* lastValue = llvm::ConstantInt::getTrue(TheContext); // an empty block succeeds
     for (const auto& statement : node.getStatements()) {
         lastValue = statement->codegen(*this);
-        if (!lastValue && !Builder.GetInsertBlock()->getTerminator()) {
+        if (!lastValue && !isCurrentBlockTerminated()) {
             return nullptr;
         }
-        if (Builder.GetInsertBlock()->getTerminator()) {
+        if (isCurrentBlockTerminated()) {
             break;
         }
     }
@@ -1248,29 +1253,25 @@ llvm::Value* CodeGenerator::visit(IfStmtAST& node) {
     llvm::Function* function = Builder.GetInsertBlock()->getParent();
 
     llvm::BasicBlock* thenBlock = llvm::BasicBlock::Create(TheContext, "then", function);
-    llvm::BasicBlock* elseBlock = llvm::BasicBlock::Create(TheContext, "else", function);
+    llvm::BasicBlock* elseBlock = node.getElseStmt() ? llvm::BasicBlock::Create(TheContext, "else", function) : nullptr;
     llvm::BasicBlock* mergeBlock = llvm::BasicBlock::Create(TheContext, "ifcont", function);
 
-    if (node.getElseStmt()) {
-        Builder.CreateCondBr(conditionValue, thenBlock, elseBlock);
-    } else {
-        Builder.CreateCondBr(conditionValue, thenBlock, mergeBlock);
-    }
+    Builder.CreateCondBr(conditionValue, thenBlock, elseBlock ? elseBlock : mergeBlock);
 
     Builder.SetInsertPoint(thenBlock);
-    if (!node.getThenStmt()->codegen(*this) && !Builder.GetInsertBlock()->getTerminator()) {
+    if (!node.getThenStmt()->codegen(*this) && !isCurrentBlockTerminated()) {
         return nullptr;
     }
-    if (!Builder.GetInsertBlock()->getTerminator()) {
+    if (!isCurrentBlockTerminated()) {
         Builder.CreateBr(mergeBlock);
     }
 
     if (node.getElseStmt()) {
         Builder.SetInsertPoint(elseBlock);
-        if (!node.getElseStmt()->codegen(*this) && !Builder.GetInsertBlock()->getTerminator()) {
+        if (!node.getElseStmt()->codegen(*this) && !isCurrentBlockTerminated()) {
             return nullptr;
         }
-        if (!Builder.GetInsertBlock()->getTerminator()) {
+        if (!isCurrentBlockTerminated()) {
             Builder.CreateBr(mergeBlock);
         }
     }
@@ -1305,10 +1306,10 @@ llvm::Value* CodeGenerator::visit(WhileStmtAST& node) {
     Builder.CreateCondBr(conditionValue, bodyBlock, exitBlock);
 
     Builder.SetInsertPoint(bodyBlock);
-    if (!node.getBody()->codegen(*this) && !Builder.GetInsertBlock()->getTerminator()) {
+    if (!node.getBody()->codegen(*this) && !isCurrentBlockTerminated()) {
         return nullptr;
     }
-    if (!Builder.GetInsertBlock()->getTerminator()) {
+    if (!isCurrentBlockTerminated()) {
         Builder.CreateBr(conditionBlock);
     }
 
@@ -1373,7 +1374,7 @@ llvm::Value* CodeGenerator::visit(MethodImplAST& node) {
     }
 
     for (const auto& statement : node.getBody()) {
-        if (!statement->codegen(*this) && !Builder.GetInsertBlock()->getTerminator()) {
+        if (!statement->codegen(*this) && !isCurrentBlockTerminated()) {
             function->eraseFromParent();
             NamedValues = previousNamedValues;
             NamedPrimitiveKinds = previousNamedPrimitiveKinds;
@@ -1383,12 +1384,12 @@ llvm::Value* CodeGenerator::visit(MethodImplAST& node) {
             return nullptr;
         }
 
-        if (Builder.GetInsertBlock()->getTerminator()) {
+        if (isCurrentBlockTerminated()) {
             break;
         }
     }
 
-    if (!Builder.GetInsertBlock()->getTerminator()) {
+    if (!isCurrentBlockTerminated()) {
         if (returnType->isVoidTy()) {
             Builder.CreateRetVoid();
         } else {

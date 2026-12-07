@@ -89,7 +89,7 @@ bool emitObjectFile(llvm::Module& module, const std::string& outputPath) {
 	module.setTargetTriple(targetTriple);
 
 	std::string targetError;
-	const llvm::Target* target = llvm::TargetRegistry::lookupTarget(targetTripleString, targetError);
+	const llvm::Target* target = llvm::TargetRegistry::lookupTarget(targetTriple, targetError);
 	if (!target) {
 		std::cerr << "Error: Failed to lookup target '" << targetTripleString << "': " << targetError << std::endl;
 		return false;

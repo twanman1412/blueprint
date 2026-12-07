@@ -77,6 +77,7 @@ private:
 
     // Helper function for logging errors
     llvm::Value* logError(const char* str);
+    bool isCurrentBlockTerminated() const;
     llvm::Type* getLLVMType(const TypeAST* typeAST);
     llvm::AllocaInst* createEntryBlockAlloca(llvm::Function* function, llvm::Type* type, const std::string& name);
     llvm::Value* castValueToType(llvm::Value* value, llvm::Type* targetType);
