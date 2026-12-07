@@ -126,41 +126,7 @@ std::unique_ptr<StmtAST> Parser::parseStatement() {
     }
 
     if (currentToken == tok_identifier && lexer.getIdentifierName() == "Defaultlogger") {
-        if (lexer.getNextToken() != '.') {
-            std::cerr << "Error: Expected '.' after Defaultlogger." << std::endl;
-            return nullptr;
-        }
-
-        currentToken = lexer.getNextToken();
-        if (currentToken != tok_identifier || lexer.getIdentifierName() != "logln") {
-            std::cerr << "Error: Expected Defaultlogger.logln call." << std::endl;
-            return nullptr;
-        }
-
-        currentToken = lexer.getNextToken();
-        if (currentToken != '(') {
-            std::cerr << "Error: Expected '(' in Defaultlogger.logln call." << std::endl;
-            return nullptr;
-        }
-
-        lexer.getNextToken();
-        auto loggedValue = parseExpression();
-        if (!loggedValue) {
-            return nullptr;
-        }
-
-        if (lexer.getCurrentToken() != ')') {
-            std::cerr << "Error: Expected ')' in Defaultlogger.logln call." << std::endl;
-            return nullptr;
-        }
-
-        if (lexer.getNextToken() != ';') {
-            std::cerr << "Error: Expected ';' after Defaultlogger.logln call." << std::endl;
-            return nullptr;
-        }
-
-        lexer.getNextToken();
-        return std::make_unique<PrintStmtAST>(std::move(loggedValue));
+        return parseLoggerCall();
     }
 
     if (currentToken == tok_identifier) {
@@ -515,4 +481,43 @@ std::unique_ptr<StmtAST> Parser::parseSwitchStatement() {
 
     lexer.getNextToken(); // consume '}'
     return std::make_unique<SwitchStmtAST>(std::move(subject), std::move(sections));
+}
+
+// `Defaultlogger.logln(value);`, with the current token on Defaultlogger.
+std::unique_ptr<StmtAST> Parser::parseLoggerCall() {
+    if (lexer.getNextToken() != '.') {
+        std::cerr << "Error: Expected '.' after Defaultlogger." << std::endl;
+        return nullptr;
+    }
+
+    int16_t currentToken = lexer.getNextToken();
+    if (currentToken != tok_identifier || lexer.getIdentifierName() != "logln") {
+        std::cerr << "Error: Expected Defaultlogger.logln call." << std::endl;
+        return nullptr;
+    }
+
+    currentToken = lexer.getNextToken();
+    if (currentToken != '(') {
+        std::cerr << "Error: Expected '(' in Defaultlogger.logln call." << std::endl;
+        return nullptr;
+    }
+
+    lexer.getNextToken();
+    auto loggedValue = parseExpression();
+    if (!loggedValue) {
+        return nullptr;
+    }
+
+    if (lexer.getCurrentToken() != ')') {
+        std::cerr << "Error: Expected ')' in Defaultlogger.logln call." << std::endl;
+        return nullptr;
+    }
+
+    if (lexer.getNextToken() != ';') {
+        std::cerr << "Error: Expected ';' after Defaultlogger.logln call." << std::endl;
+        return nullptr;
+    }
+
+    lexer.getNextToken();
+    return std::make_unique<PrintStmtAST>(std::move(loggedValue));
 }

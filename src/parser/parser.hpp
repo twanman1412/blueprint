@@ -46,6 +46,7 @@ class Parser {
 		std::unique_ptr<StmtAST> parseDoWhileStatement();
 		std::unique_ptr<StmtAST> parseForStatement();
 		std::unique_ptr<StmtAST> parseSwitchStatement();
+		std::unique_ptr<StmtAST> parseLoggerCall();
 
 		void logln(const std::string &message) {
 			if (verbose) {
