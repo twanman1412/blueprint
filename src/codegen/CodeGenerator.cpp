@@ -969,6 +969,15 @@ void CodeGenerator::chooseIntegerOperationType(llvm::Value* left, llvm::Value* r
     }
 }
 
+// Casts integer operands `left` and `right` to the type
+// chooseIntegerOperationType picks for them, and reports that type.
+void CodeGenerator::castToCommonIntegerType(llvm::Value*& left, llvm::Value*& right, unsigned& bits, bool& isUnsigned) {
+    chooseIntegerOperationType(left, right, bits, isUnsigned);
+    llvm::Type* type = llvm::Type::getIntNTy(TheContext, bits);
+    left = castValueToType(left, type);
+    right = castValueToType(right, type);
+}
+
 // An integer literal (an `i64` constant) next to a typed, non-constant integer
 // takes that integer's type when its value fits, so `x + 1` on an `i32` is an
 // `i32` operation rather than an `i64` one. A value that doesn't fit is left
@@ -1116,14 +1125,10 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
                 return logError("Arithmetic operators require numeric operands");
             }
 
-            unsigned maxBits = 0;
-            bool useUnsignedIntegerOps = false;
-            chooseIntegerOperationType(leftValue, rightValue, maxBits, useUnsignedIntegerOps);
-            llvm::Type* targetType = llvm::Type::getIntNTy(TheContext, maxBits);
-            leftValue = castValueToType(leftValue, targetType);
-            rightValue = castValueToType(rightValue, targetType);
-
-            return createCheckedIntegerArithmetic(node.getOp(), leftValue, rightValue, useUnsignedIntegerOps, maxBits);
+            unsigned bits = 0;
+            bool isUnsigned = false;
+            castToCommonIntegerType(leftValue, rightValue, bits, isUnsigned);
+            return createCheckedIntegerArithmetic(node.getOp(), leftValue, rightValue, isUnsigned, bits);
         }
 
         case BinaryExprAST::MODULO: {
@@ -1131,13 +1136,10 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
                 return logError("Modulo requires integer operands");
             }
 
-            unsigned maxBits = 0;
-            bool useUnsignedIntegerOps = false;
-            chooseIntegerOperationType(leftValue, rightValue, maxBits, useUnsignedIntegerOps);
-            llvm::Type* targetType = llvm::Type::getIntNTy(TheContext, maxBits);
-            leftValue = castValueToType(leftValue, targetType);
-            rightValue = castValueToType(rightValue, targetType);
-            return createCheckedIntegerArithmetic(node.getOp(), leftValue, rightValue, useUnsignedIntegerOps, maxBits);
+            unsigned bits = 0;
+            bool isUnsigned = false;
+            castToCommonIntegerType(leftValue, rightValue, bits, isUnsigned);
+            return createCheckedIntegerArithmetic(node.getOp(), leftValue, rightValue, isUnsigned, bits);
         }
 
         case BinaryExprAST::LESS_THAN:

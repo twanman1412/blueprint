@@ -47,8 +47,6 @@ public:
     llvm::Value* visit(BreakStmtAST& node);
     llvm::Value* visit(ContinueStmtAST& node);
 
-    // Visitor methods for class/program AST nodes
-
     // Visitor methods for array AST nodes
     llvm::Value* visit(ArrayLiteralExprAST& node);
     llvm::Value* visit(ArrayNewExprAST& node);
@@ -106,6 +104,7 @@ private:
     llvm::Value* castToBoolean(llvm::Value* value);
     void adaptUntypedIntegerConstant(llvm::Value*& constant, llvm::Value* other);
     void chooseIntegerOperationType(llvm::Value* left, llvm::Value* right, unsigned& bits, bool& isUnsigned);
+    void castToCommonIntegerType(llvm::Value*& left, llvm::Value*& right, unsigned& bits, bool& isUnsigned);
     llvm::Function* getOrCreatePanicFunction();
     void emitRuntimeCheck(llvm::Value* failed, const std::string& message);
     llvm::Value* createCheckedIntegerArithmetic(int op, llvm::Value* left, llvm::Value* right, bool isUnsigned, unsigned bits);
