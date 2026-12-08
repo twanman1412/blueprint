@@ -119,6 +119,19 @@ class IdentifierExprAST : public ExprAST {
         std::string name;
 };
 
+// `name(args)`: a call of a method of the current class, on the current object.
+class CallExprAST : public ExprAST {
+    public:
+        CallExprAST(const std::string &name, std::vector<std::unique_ptr<ExprAST>> args)
+            : name(name), args(std::move(args)) {}
+        const std::string &getName() const { return name; }
+        const std::vector<std::unique_ptr<ExprAST>> &getArgs() const { return args; }
+        llvm::Value *codegen(CodeGenerator& generator) override;
+    private:
+        std::string name;
+        std::vector<std::unique_ptr<ExprAST>> args;
+};
+
 // `(T) operand`: an explicit, checked conversion.
 class CastExprAST : public ExprAST {
     public:

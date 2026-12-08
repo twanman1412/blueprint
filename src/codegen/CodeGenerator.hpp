@@ -5,6 +5,7 @@
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Value.h>
 #include <llvm/IR/Type.h>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <map>
@@ -34,6 +35,7 @@ public:
     llvm::Value* visit(BinaryExprAST& node);
     llvm::Value* visit(UnaryExprAST& node);
     llvm::Value* visit(CastExprAST& node);
+    llvm::Value* visit(CallExprAST& node);
 
     // Visitor methods for statement AST nodes
     llvm::Value* visit(VarDeclStmtAST& node);
@@ -49,6 +51,8 @@ public:
     llvm::Value* visit(SwitchStmtAST& node);
     llvm::Value* visit(BreakStmtAST& node);
     llvm::Value* visit(ContinueStmtAST& node);
+    llvm::Value* visit(ReturnStmtAST& node);
+    llvm::Value* visit(CallStmtAST& node);
 
     // Visitor methods for array AST nodes
     llvm::Value* visit(ArrayLiteralExprAST& node);
@@ -94,8 +98,33 @@ private:
     // Restores the variable maps when it goes out of scope, so variables
     // declared in a loop header or body are only visible inside the loop.
     class VariableScopeGuard;
-    std::string CurrentClassName;
-    bool CurrentClassIsApplication;
+
+    // A class: the layout of its objects and its methods. Methods are declared
+    // before any body is generated, so they can call each other in any order.
+    struct ClassInfo {
+        struct Field {
+            unsigned index;
+            PrimitiveTypeAST::PrimitiveKind kind;
+        };
+        struct Method {
+            llvm::Function* function;
+            const MethodImplAST* ast;
+        };
+        std::string name;
+        llvm::StructType* type = nullptr;
+        std::map<std::string, Field> fields;
+        std::map<std::string, Method> methods;
+    };
+    std::map<std::string, ClassInfo> Classes;
+
+    // The class whose methods are being generated, and the object they run on.
+    const ClassInfo* CurrentClass = nullptr;
+    llvm::Value* CurrentThis = nullptr;
+    // The return type of the method being generated; empty outside methods.
+    std::optional<PrimitiveTypeAST::PrimitiveKind> CurrentReturnKind;
+    // While field initializers run, only the fields declared before the one
+    // being initialized can be read.
+    size_t VisibleFieldCount = SIZE_MAX;
 
     // Helper function for logging errors
     llvm::Value* logError(const char* str);
@@ -149,6 +178,13 @@ private:
                                      const std::function<llvm::Value*(llvm::Value*)>& valueAt,
                                      StmtAST& body);
     llvm::Value* codegenArrayDeclaration(VarDeclStmtAST& node, const ArrayTypeAST& arrayType);
+    bool declareClassMembers(ClassAST& node, ClassInfo& info);
+    llvm::Function* codegenFieldInitializers(ClassAST& node, const ClassInfo& info);
+    bool codegenApplicationEntry(const ClassInfo& info, llvm::Function* fieldInitializers);
+    const ClassInfo::Field* findField(const std::string& name) const;
+    llvm::Value* fieldPointer(const std::string& name, const ClassInfo::Field& field);
+    llvm::Value* loadVariable(const std::string& name);
+    llvm::Value* codegenCall(CallExprAST& node, bool valueUsed);
     llvm::Value* codegenWithExpectedType(ExprAST& expr, PrimitiveTypeAST::PrimitiveKind kind);
     PrimitiveTypeAST::PrimitiveKind inferPrimitiveKind(llvm::Value* value) const;
     bool isLosslessWidening(PrimitiveTypeAST::PrimitiveKind from, PrimitiveTypeAST::PrimitiveKind to) const;

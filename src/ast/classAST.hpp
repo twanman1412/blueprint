@@ -7,6 +7,7 @@
 #include "programAST.hpp"
 #include "stmtAST.hpp"
 #include "commonAST.hpp"
+#include "exprAST.hpp"
 
 class CodeGenerator;
 
@@ -21,6 +22,23 @@ class AccessModifierAST {
 
 	private:
 		AccessModifierKind kind;
+};
+
+// One declarator of a field declaration: `i32 a = 1, b;` gives two fields.
+// `initializer` is null without one.
+class FieldDeclAST {
+	public:
+		FieldDeclAST(std::unique_ptr<TypeAST> type, const std::string &name, std::unique_ptr<ExprAST> initializer)
+			: type(std::move(type)), name(name), initializer(std::move(initializer)) {}
+
+		const TypeAST *getType() const { return type.get(); }
+		const std::string &getName() const { return name; }
+		ExprAST *getInitializer() const { return initializer.get(); }
+
+	private:
+		std::unique_ptr<TypeAST> type;
+		std::string name;
+		std::unique_ptr<ExprAST> initializer;
 };
 
 class MethodImplAST {
@@ -51,18 +69,21 @@ class MethodImplAST {
 
 class ClassAST : public ProgramAST {
 	public:
-		ClassAST(const std::string &name, 
-				std::vector<std::unique_ptr<MethodImplAST>> methodImpls, 
+		ClassAST(const std::string &name,
+				std::vector<std::unique_ptr<FieldDeclAST>> fields,
+				std::vector<std::unique_ptr<MethodImplAST>> methodImpls,
 				std::vector<std::string> blueprintNames = {})
-			: name(name), methodImpls(std::move(methodImpls)), blueprintNames(std::move(blueprintNames)) {}
+			: name(name), fields(std::move(fields)), methodImpls(std::move(methodImpls)), blueprintNames(std::move(blueprintNames)) {}
 
 		const std::string &getName() const { return name; }
+		const std::vector<std::unique_ptr<FieldDeclAST>> &getFields() const { return fields; }
 		const std::vector<std::unique_ptr<MethodImplAST>> &getMethodImpls() const { return methodImpls; }
 		const std::vector<std::string> &getBlueprintNames() const { return blueprintNames; }
 		llvm::Value *codegen(CodeGenerator& generator) override;
 
 	private:
 		std::string name;
+		std::vector<std::unique_ptr<FieldDeclAST>> fields;
 		std::vector<std::unique_ptr<MethodImplAST>> methodImpls;
 		std::vector<std::string> blueprintNames;
 };

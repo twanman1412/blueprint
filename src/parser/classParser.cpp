@@ -1,162 +1,201 @@
 #include <iostream>
-#include <array>
-#include <algorithm>
 #include <memory>
 
 #include "parser.hpp"
 #include "../lexer/tokens.hpp"
 
+// class Name [: Application] { <fields and methods> }
 std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 	Parser::logln("Parsing Class Definition...");
 
-	// Expect 'class' keyword
 	if (lexer.getCurrentToken() != tok_class) {
 		std::cerr << "Error: Expected 'class' keyword." << std::endl;
 		return nullptr;
 	}
 
-	// Get class name
-	int16_t currentToken = lexer.getNextToken();
-	if (currentToken != tok_identifier) {
+	if (lexer.getNextToken() != tok_identifier) {
 		std::cerr << "Error: Expected class name identifier." << std::endl;
 		return nullptr;
 	}
-	std::string className = lexer.getIdentifierName();
+	const std::string className = lexer.getIdentifierName();
 
-	// Expect ':'
-	currentToken = lexer.getNextToken();
-	if (currentToken != ':') {
-		std::cerr << "Error: Expected ':' after class name." << std::endl;
-		return nullptr;
+	// The ':' list. Application is the only name it can hold until
+	// inheritance and blueprints exist.
+	std::vector<std::string> blueprintNames;
+	int16_t currentToken = lexer.getNextToken();
+	if (currentToken == ':') {
+		do {
+			if (lexer.getNextToken() != tok_identifier) {
+				std::cerr << "Error: Expected a class or blueprint name in the ':' list of class '" << className << "'." << std::endl;
+				return nullptr;
+			}
+			const std::string name = lexer.getIdentifierName();
+			if (name != "Application") {
+				std::cerr << "Error: Unknown class or blueprint '" << name << "' in the ':' list of class '" << className
+				          << "'; only Application exists so far." << std::endl;
+				return nullptr;
+			}
+			blueprintNames.push_back(name);
+			currentToken = lexer.getNextToken();
+		} while (currentToken == ',');
 	}
 
-	// Expect 'Application' as base class for now
-	currentToken = lexer.getNextToken();
-	if (currentToken != tok_identifier && lexer.getIdentifierName() != "Application") {
-		std::cerr << "Error: Expected 'Application' class name after ':'." << std::endl;
-		return nullptr;
-	}
-
-	const std::vector<std::string> blueprintNames = {"Application"};
-
-	// Expect '{'
-	currentToken = lexer.getNextToken();
 	if (currentToken != '{') {
-		std::cerr << "Error: Expected '{' after class name." << std::endl;
+		std::cerr << "Error: Expected '{' after the header of class '" << className << "'." << std::endl;
 		return nullptr;
 	}
-
-	// Move to the next token after '{'
-	lexer.getNextToken(); 
-
-	std::vector<std::unique_ptr<MethodImplAST>> methodImpls;
-	while (true) {
-		currentToken = lexer.getCurrentToken();
-		if (currentToken == '}') {
-			break; // End of class body
-		}
-
-		auto implementation = this->parseMethodImplementation();
-		if (!implementation || implementation == nullptr) {
-			Parser::logln("Failed to parse method implementation.");
-			return nullptr;
-		}
-
-		Parser::logln("Parsed Method Implementation");
-		methodImpls.push_back(std::move(implementation));
-	}
-
-	// Consume the closing '}'
 	lexer.getNextToken();
 
-	return std::make_unique<ClassAST>(className, std::move(methodImpls), std::move(blueprintNames));
+	std::vector<std::unique_ptr<FieldDeclAST>> fields;
+	std::vector<std::unique_ptr<MethodImplAST>> methodImpls;
+	while (lexer.getCurrentToken() != '}') {
+		if (lexer.getCurrentToken() == tok_eof) {
+			std::cerr << "Error: Unterminated body of class '" << className << "'." << std::endl;
+			return nullptr;
+		}
+		if (!parseClassMember(fields, methodImpls)) {
+			return nullptr;
+		}
+	}
+
+	// The current token stays on the closing '}': the top-level loop moves past it.
+	return std::make_unique<ClassAST>(className, std::move(fields), std::move(methodImpls), std::move(blueprintNames));
 }
 
-std::unique_ptr<MethodImplAST> Parser::parseMethodImplementation() {
+// One member: `[public] T name(params) { body }`, or a field declaration
+// `[public] T a [= value], b [= value];`. Moves past the member.
+bool Parser::parseClassMember(std::vector<std::unique_ptr<FieldDeclAST>>& fields,
+                              std::vector<std::unique_ptr<MethodImplAST>>& methodImpls) {
+	// Visibility isn't enforced yet: `public` is accepted and every member is reachable.
+	if (TokenUtils::isAccessModifierToken(lexer.getCurrentToken())) {
+		lexer.getNextToken();
+	}
+
+	if (!TokenUtils::isPrimitiveTypeToken(lexer.getCurrentToken())) {
+		std::cerr << "Error: Expected a field or method declaration (starting with its type)." << std::endl;
+		return false;
+	}
+	auto type = parseVariableType();
+	if (!type) {
+		return false;
+	}
+
+	if (lexer.getCurrentToken() != tok_identifier) {
+		std::cerr << "Error: Expected a field or method name." << std::endl;
+		return false;
+	}
+	const std::string name = lexer.getIdentifierName();
+
+	if (lexer.getNextToken() == '(') {
+		auto method = parseMethodRest(std::move(type), name);
+		if (!method) {
+			return false;
+		}
+		Parser::logln("Parsed Method Implementation");
+		methodImpls.push_back(std::move(method));
+		return true;
+	}
+
+	return parseFieldDeclaratorsRest(std::move(type), name, fields);
+}
+
+// Parses the rest of a field declaration after `T name`, up to and including
+// the ';': an optional initializer, then more `, name [= value]` declarators.
+bool Parser::parseFieldDeclaratorsRest(std::unique_ptr<TypeAST> type, const std::string& firstName,
+                                       std::vector<std::unique_ptr<FieldDeclAST>>& fields) {
+	const auto* primitiveType = dynamic_cast<const PrimitiveTypeAST*>(type.get());
+	if (!primitiveType) {
+		std::cerr << "Error: Field '" << firstName << "' has an array type; array fields aren't supported yet." << std::endl;
+		return false;
+	}
+	if (primitiveType->getKind() == PrimitiveTypeAST::VOID) {
+		std::cerr << "Error: Field '" << firstName << "' can't have type void." << std::endl;
+		return false;
+	}
+
+	std::string name = firstName;
+	while (true) {
+		std::unique_ptr<ExprAST> initializer;
+		if (lexer.getCurrentToken() == '=') {
+			lexer.getNextToken();
+			initializer = parseExpression();
+			if (!initializer) {
+				return false;
+			}
+		}
+		fields.push_back(std::make_unique<FieldDeclAST>(
+			std::make_unique<PrimitiveTypeAST>(primitiveType->getKind()), name, std::move(initializer)));
+
+		if (lexer.getCurrentToken() == ';') {
+			lexer.getNextToken();
+			return true;
+		}
+		if (lexer.getCurrentToken() != ',') {
+			std::cerr << "Error: Expected ',', '=' or ';' after field '" << name << "'." << std::endl;
+			return false;
+		}
+		if (lexer.getNextToken() != tok_identifier) {
+			std::cerr << "Error: Expected a field name after ','." << std::endl;
+			return false;
+		}
+		name = lexer.getIdentifierName();
+		lexer.getNextToken();
+	}
+}
+
+// Parses the rest of a method after `T name`, from the '(' of its parameter
+// list to the '}' that closes its body. Moves past the '}'.
+std::unique_ptr<MethodImplAST> Parser::parseMethodRest(std::unique_ptr<TypeAST> returnType, const std::string& methodName) {
 	Parser::logln("Parsing Method Implementation...");
 
-	int16_t currentToken = lexer.getCurrentToken();
-	const auto accessModifiers = TokenUtils::getAccessModifierTokens();
-	if (std::find(accessModifiers.begin(), accessModifiers.end(), currentToken) == accessModifiers.end()) {
-		std::cerr << "Error: Expected access modifier before method implementation." << std::endl;
+	if (dynamic_cast<const ArrayTypeAST*>(returnType.get())) {
+		std::cerr << "Error: Method '" << methodName << "' returns an array; arrays can't be returned yet." << std::endl;
 		return nullptr;
 	}
 
-	auto accessModifier = ParserUtils::getAccessModifierFromToken(currentToken);
-
-	std::unique_ptr<TypeAST> returnType;
-	currentToken = lexer.getNextToken();
-
-	switch (currentToken) {
-		case tok_void:
-			returnType = std::make_unique<PrimitiveTypeAST>(PrimitiveTypeAST::VOID);
-			break;
-		default:
-			std::cerr << "Error: Non-void return type." << std::endl;
-			return nullptr;
-	}
-
-	// Get method name
-	currentToken = lexer.getNextToken();
-	if (currentToken != tok_identifier) {
-		std::cerr << "Error: Expected method name identifier." << std::endl;
-		return nullptr;
-	}
-	std::string methodName = lexer.getIdentifierName();
-	if (methodName != "main") {
-		std::cerr << "Error: Expected method name 'main'." << std::endl;
-		return nullptr;
-	}
-
-	// Expect '('
-	currentToken = lexer.getNextToken();
-	if (currentToken != '(') {
-		std::cerr << "Error: Expected '(' after method name." << std::endl;
-		return nullptr;
-	}
-
-	currentToken = lexer.getNextToken(); // Move to first parameter or ')'
 	std::vector<std::unique_ptr<TypedIdentifierAST>> params;
+	int16_t currentToken = lexer.getNextToken(); // move past '('
 	while (currentToken != ')') {
-		if (!TokenUtils::isPrimitiveTypeToken(currentToken)) {
-			std::cerr << "Error: Expected parameter type." << std::endl;
+		if (!TokenUtils::isPrimitiveTypeToken(currentToken) || currentToken == tok_void) {
+			std::cerr << "Error: Expected a parameter type in method '" << methodName << "'." << std::endl;
 			return nullptr;
 		}
-		std::unique_ptr<TypeAST> paramType = ParserUtils::getPrimitiveTypeFromToken(currentToken);
-
-		currentToken = lexer.getNextToken();
-		if (currentToken != tok_identifier) {
-			std::cerr << "Error: Expected parameter." << std::endl;
+		auto paramType = parseVariableType();
+		if (!paramType) {
 			return nullptr;
 		}
-		const std::string paramName = lexer.getIdentifierName();
-
-		params.push_back(ParserUtils::makeTypedIdentifier(std::move(paramType), paramName));
-
-		currentToken = lexer.getNextToken();
-		if (currentToken == ')') {
-			break; // End of parameters
+		if (dynamic_cast<const ArrayTypeAST*>(paramType.get())) {
+			std::cerr << "Error: Method '" << methodName << "' has an array parameter; arrays can't be passed yet." << std::endl;
+			return nullptr;
 		}
 
-		if (currentToken != ',') {
+		if (lexer.getCurrentToken() != tok_identifier) {
+			std::cerr << "Error: Expected a parameter name in method '" << methodName << "'." << std::endl;
+			return nullptr;
+		}
+		params.push_back(ParserUtils::makeTypedIdentifier(std::move(paramType), lexer.getIdentifierName()));
+
+		currentToken = lexer.getNextToken();
+		if (currentToken == ',') {
+			currentToken = lexer.getNextToken();
+		} else if (currentToken != ')') {
 			std::cerr << "Error: Expected ',' or ')' after parameter." << std::endl;
 			return nullptr;
 		}
-
-		currentToken = lexer.getNextToken(); // Move to next parameter type
 	}
 
-	// Expect '{'
-	currentToken = lexer.getNextToken();
-	if (currentToken != '{') {
-		std::cerr << "Error: Expected '{' to start method body." << std::endl;
+	if (lexer.getNextToken() != '{') {
+		std::cerr << "Error: Expected '{' to start the body of method '" << methodName << "'." << std::endl;
 		return nullptr;
 	}
 
 	std::vector<std::unique_ptr<StmtAST>> body;
 	currentToken = lexer.getNextToken();
 	while (currentToken != '}') {
-
+		if (currentToken == tok_eof) {
+			std::cerr << "Error: Unterminated body of method '" << methodName << "'." << std::endl;
+			return nullptr;
+		}
 		std::unique_ptr<StmtAST> stmt = parseStatement();
 		if (!stmt) {
 			return nullptr;
@@ -164,16 +203,10 @@ std::unique_ptr<MethodImplAST> Parser::parseMethodImplementation() {
 		body.push_back(std::move(stmt));
 		currentToken = lexer.getCurrentToken();
 	}
-
-	// Expect '}'
-	if (currentToken != '}') {
-		std::cerr << "Error: Expected '}' to end method body." << std::endl;
-		return nullptr;
-	}
-	lexer.getNextToken(); // Move to next token after method implementation
+	lexer.getNextToken(); // move past '}'
 
 	return std::make_unique<MethodImplAST>(
-		std::vector<std::unique_ptr<AccessModifierAST>>{}, 
+		std::vector<std::unique_ptr<AccessModifierAST>>{},
 		std::move(returnType),
 		methodName,
 		std::move(params),

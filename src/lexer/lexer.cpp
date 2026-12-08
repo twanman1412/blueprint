@@ -47,6 +47,7 @@ std::unordered_map<std::string, Token> Lexer::keywords = {
 	{"default", tok_default},
 	{"break", tok_break},
 	{"continue", tok_continue},
+	{"return", tok_return},
 
 	// Access modifiers
 	{"public", tok_public},

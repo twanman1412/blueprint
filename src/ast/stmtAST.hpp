@@ -6,6 +6,7 @@
 #include <llvm/IR/Value.h>
 
 class ExprAST;
+class CallExprAST;
 class TypeAST;
 class PatternAST;
 class CaseStmtAST;
@@ -241,6 +242,32 @@ class SwitchStmtAST : public StmtAST {
     private:
         std::unique_ptr<ExprAST> subject;
         std::vector<SwitchSectionAST> sections;
+};
+
+// `return;` or `return value;`. `value` is null without one.
+class ReturnStmtAST : public StmtAST {
+    public:
+        ReturnStmtAST(std::unique_ptr<ExprAST> value) : value(std::move(value)) {}
+
+        ExprAST *getValue() const { return value.get(); }
+        llvm::Value *codegen(CodeGenerator& generator) override;
+
+    private:
+        std::unique_ptr<ExprAST> value;
+};
+
+// A method call used as a statement, `name(args);`: its result, if any, is
+// discarded.
+class CallStmtAST : public StmtAST {
+    public:
+        CallStmtAST(std::unique_ptr<CallExprAST> call);
+        ~CallStmtAST() override;
+
+        CallExprAST &getCall() const { return *call; }
+        llvm::Value *codegen(CodeGenerator& generator) override;
+
+    private:
+        std::unique_ptr<CallExprAST> call;
 };
 
 class BreakStmtAST : public StmtAST {

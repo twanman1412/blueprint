@@ -110,6 +110,10 @@ std::unique_ptr<StmtAST> Parser::parseStatement() {
         return std::make_unique<ContinueStmtAST>();
     }
 
+    if (currentToken == tok_return) {
+        return parseReturnStatement();
+    }
+
     if (TokenUtils::isPrimitiveTypeToken(currentToken)) {
         auto variableType = parseVariableType();
         if (!variableType) {
@@ -132,18 +136,28 @@ std::unique_ptr<StmtAST> Parser::parseStatement() {
     }
 
     if (currentToken == tok_identifier) {
-        auto assignment = parseAssignment();
-        if (!assignment) {
-            return nullptr;
+        const std::string name = lexer.getIdentifierName();
+        std::unique_ptr<StmtAST> statement;
+        if (lexer.getNextToken() == '(') {
+            auto call = parseCallRest(name);
+            if (!call) {
+                return nullptr;
+            }
+            statement = std::make_unique<CallStmtAST>(std::move(call));
+        } else {
+            statement = parseAssignmentRest(name);
+            if (!statement) {
+                return nullptr;
+            }
         }
 
         if (lexer.getCurrentToken() != ';') {
-            std::cerr << "Error: Expected ';' after assignment." << std::endl;
+            std::cerr << "Error: Expected ';' after statement starting with '" << name << "'." << std::endl;
             return nullptr;
         }
 
         lexer.getNextToken();
-        return assignment;
+        return statement;
     }
 
     std::cerr << "Error: Unknown statement starting token." << std::endl;
@@ -247,7 +261,13 @@ std::unique_ptr<StmtAST> Parser::parseAssignment() {
     }
 
     const std::string identifierName = lexer.getIdentifierName();
-    int16_t currentToken = lexer.getNextToken();
+    lexer.getNextToken();
+    return parseAssignmentRest(identifierName);
+}
+
+// Parses the rest of an assignment after the variable name `identifierName`.
+std::unique_ptr<StmtAST> Parser::parseAssignmentRest(const std::string &identifierName) {
+    int16_t currentToken = lexer.getCurrentToken();
 
     std::unique_ptr<ExprAST> indexExpr;
     if (currentToken == '[') {
@@ -536,4 +556,44 @@ std::unique_ptr<StmtAST> Parser::parseLoggerCall() {
 
     lexer.getNextToken();
     return std::make_unique<PrintStmtAST>(level->second, std::move(loggedValue));
+}
+
+// Parses the argument list of a call `name(args)`, starting at the '('.
+// Moves past the ')'.
+std::unique_ptr<CallExprAST> Parser::parseCallRest(const std::string &name) {
+    std::vector<std::unique_ptr<ExprAST>> args;
+    lexer.getNextToken(); // move past '('
+    while (lexer.getCurrentToken() != ')') {
+        auto arg = parseExpression();
+        if (!arg) {
+            return nullptr;
+        }
+        args.push_back(std::move(arg));
+
+        if (lexer.getCurrentToken() == ',') {
+            lexer.getNextToken();
+        } else if (lexer.getCurrentToken() != ')') {
+            std::cerr << "Error: Expected ',' or ')' in the arguments of '" << name << "'." << std::endl;
+            return nullptr;
+        }
+    }
+    lexer.getNextToken(); // move past ')'
+    return std::make_unique<CallExprAST>(name, std::move(args));
+}
+
+// return; or return <value>;
+std::unique_ptr<StmtAST> Parser::parseReturnStatement() {
+    std::unique_ptr<ExprAST> value;
+    if (lexer.getNextToken() != ';') {
+        value = parseExpression();
+        if (!value) {
+            return nullptr;
+        }
+        if (lexer.getCurrentToken() != ';') {
+            std::cerr << "Error: Expected ';' after return value." << std::endl;
+            return nullptr;
+        }
+    }
+    lexer.getNextToken(); // move past ';'
+    return std::make_unique<ReturnStmtAST>(std::move(value));
 }

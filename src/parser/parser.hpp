@@ -37,9 +37,16 @@ class Parser {
         std::unique_ptr<IdentifierExprAST> parseIdentifier();
 
 		std::unique_ptr<ClassAST> parseClassDefinition();
-		std::unique_ptr<MethodImplAST> parseMethodImplementation();
+		bool parseClassMember(std::vector<std::unique_ptr<FieldDeclAST>>& fields,
+		                      std::vector<std::unique_ptr<MethodImplAST>>& methodImpls);
+		bool parseFieldDeclaratorsRest(std::unique_ptr<TypeAST> type, const std::string& firstName,
+		                               std::vector<std::unique_ptr<FieldDeclAST>>& fields);
+		std::unique_ptr<MethodImplAST> parseMethodRest(std::unique_ptr<TypeAST> returnType, const std::string& methodName);
 		std::unique_ptr<StmtAST> parseStatement();
 		std::unique_ptr<StmtAST> parseAssignment();
+		std::unique_ptr<StmtAST> parseAssignmentRest(const std::string& name);
+		std::unique_ptr<CallExprAST> parseCallRest(const std::string& name);
+		std::unique_ptr<StmtAST> parseReturnStatement();
 		std::unique_ptr<TypeAST> parseVariableType();
 		std::unique_ptr<StmtAST> parseVariableDeclarationRest(std::unique_ptr<TypeAST> type, const std::string &name);
 		std::unique_ptr<StmtAST> parseForColonRest(std::unique_ptr<TypeAST> type, const std::string &name);

@@ -58,3 +58,14 @@ llvm::Value *BreakStmtAST::codegen(CodeGenerator& generator) {
 llvm::Value *ContinueStmtAST::codegen(CodeGenerator& generator) {
     return generator.visit(*this);
 }
+
+llvm::Value *ReturnStmtAST::codegen(CodeGenerator& generator) {
+    return generator.visit(*this);
+}
+
+CallStmtAST::CallStmtAST(std::unique_ptr<CallExprAST> call) : call(std::move(call)) {}
+CallStmtAST::~CallStmtAST() = default;
+
+llvm::Value *CallStmtAST::codegen(CodeGenerator& generator) {
+    return generator.visit(*this);
+}
