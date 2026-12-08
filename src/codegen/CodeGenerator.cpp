@@ -41,6 +41,20 @@ private:
     std::vector<T>& stack;
 };
 
+// Sets a variable for the lifetime of the guard and restores its old value.
+template <typename T>
+class ScopedValue {
+public:
+    ScopedValue(T& target, T value) : variable(target), previous(std::move(target)) { variable = std::move(value); }
+    ~ScopedValue() { variable = std::move(previous); }
+    ScopedValue(const ScopedValue&) = delete;
+    ScopedValue& operator=(const ScopedValue&) = delete;
+
+private:
+    T& variable;
+    T previous;
+};
+
 bool isIntegerPrimitiveKind(PrimitiveTypeAST::PrimitiveKind kind) {
     switch (kind) {
         case PrimitiveTypeAST::INT8:
@@ -3084,12 +3098,10 @@ llvm::Value* CodeGenerator::visit(MethodImplAST& node) {
     llvm::BasicBlock* entryBlock = llvm::BasicBlock::Create(TheContext, "entry", function);
     Builder.SetInsertPoint(entryBlock);
 
-    std::map<std::string, llvm::AllocaInst*> previousNamedValues = NamedValues;
-    std::map<std::string, PrimitiveTypeAST::PrimitiveKind> previousNamedPrimitiveKinds = NamedPrimitiveKinds;
-    std::map<std::string, PrimitiveTypeAST::PrimitiveKind> previousNamedArrayElementKinds = NamedArrayElementKinds;
-    std::map<std::string, llvm::ArrayType*> previousNamedArrayTypes = NamedArrayTypes;
-    llvm::Function* previousFunction = CurrentFunction;
-    CurrentFunction = function;
+    // Each method starts with only its parameters in scope; the guards restore
+    // the enclosing state on every return.
+    VariableScopeGuard scopeGuard(*this);
+    ScopedValue<llvm::Function*> functionGuard(CurrentFunction, function);
     NamedValues.clear();
     NamedPrimitiveKinds.clear();
     NamedArrayElementKinds.clear();
@@ -3111,11 +3123,6 @@ llvm::Value* CodeGenerator::visit(MethodImplAST& node) {
     for (const auto& statement : node.getBody()) {
         if (!statement->codegen(*this) && !isCurrentBlockTerminated()) {
             function->eraseFromParent();
-            NamedValues = previousNamedValues;
-            NamedPrimitiveKinds = previousNamedPrimitiveKinds;
-            NamedArrayElementKinds = previousNamedArrayElementKinds;
-            NamedArrayTypes = previousNamedArrayTypes;
-            CurrentFunction = previousFunction;
             return nullptr;
         }
 
@@ -3134,19 +3141,9 @@ llvm::Value* CodeGenerator::visit(MethodImplAST& node) {
 
     if (llvm::verifyFunction(*function, &llvm::errs())) {
         function->eraseFromParent();
-        NamedValues = previousNamedValues;
-        NamedPrimitiveKinds = previousNamedPrimitiveKinds;
-        NamedArrayElementKinds = previousNamedArrayElementKinds;
-        NamedArrayTypes = previousNamedArrayTypes;
-        CurrentFunction = previousFunction;
         return logError("Function verification failed");
     }
 
-    NamedValues = previousNamedValues;
-    NamedPrimitiveKinds = previousNamedPrimitiveKinds;
-    NamedArrayElementKinds = previousNamedArrayElementKinds;
-    NamedArrayTypes = previousNamedArrayTypes;
-    CurrentFunction = previousFunction;
     return function;
 }
 
@@ -3275,24 +3272,17 @@ llvm::Value* CodeGenerator::visit(IndexAssignStmtAST& node) {
 }
 
 llvm::Value* CodeGenerator::visit(ClassAST& node) {
+    const bool isApplication = std::find(node.getBlueprintNames().begin(), node.getBlueprintNames().end(), "Application")
+        != node.getBlueprintNames().end();
+    ScopedValue<std::string> classNameGuard(CurrentClassName, node.getName());
+    ScopedValue<bool> applicationGuard(CurrentClassIsApplication, isApplication);
+
     llvm::Value* lastMethod = nullptr;
-
-    const std::string previousClassName = CurrentClassName;
-    const bool previousClassIsApplication = CurrentClassIsApplication;
-
-    CurrentClassName = node.getName();
-    CurrentClassIsApplication = std::find(node.getBlueprintNames().begin(), node.getBlueprintNames().end(), "Application") != node.getBlueprintNames().end();
-
     for (const auto& method : node.getMethodImpls()) {
         lastMethod = method->codegen(*this);
         if (!lastMethod) {
-            CurrentClassName = previousClassName;
-            CurrentClassIsApplication = previousClassIsApplication;
             return nullptr;
         }
     }
-
-    CurrentClassName = previousClassName;
-    CurrentClassIsApplication = previousClassIsApplication;
     return lastMethod;
 }
