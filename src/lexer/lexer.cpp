@@ -51,6 +51,7 @@ std::unordered_map<std::string, Token> Lexer::keywords = {
 
 	// Access modifiers
 	{"public", tok_public},
+	{"static", tok_static},
 	};
 
 Lexer::Lexer(std::string sourceCode) : source(sourceCode) {

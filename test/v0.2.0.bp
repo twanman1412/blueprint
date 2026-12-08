@@ -1,31 +1,60 @@
-// A class with fields and methods that isn't the application: it compiles,
-// and becomes usable once objects can be created (Constructors).
+// A class with instance fields and methods: it compiles, and becomes usable
+// once objects can be created (Constructors).
 class Counter {
     i32 count;
-    public i32 step = 1;
+    public i32 step = 1, limit = step * 10;   // an initializer can read the fields above it
+    str label = "count: " + describe();      // and call methods, instance or static
 
     public void increment() {
         count = count + step;
+        created = created + 1;                 // instance methods use static fields too
     }
 
     public i32 current() {
         return count;
     }
+
+    str describe() {
+        return Classes.describe(count);
+    }
+
+    public static i32 created;
+}
+
+// Declared after its use in Classes: classes can refer to each other in any order.
+class MathUtil {
+    public static i32 calls;
+
+    public static i32 square(i32 x) {
+        calls = calls + 1;
+        return x * x;
+    }
+
+    public static u64 factorial(u64 n) {
+        if (n <= 1) {
+            return 1;
+        }
+        return n * factorial(n - 1);   // a static method calls static methods by name
+    }
 }
 
 class Classes : Application {
-    // fields: initializers, multi-declarators, and zero values without one
-    i32 width = 3, height = width * 2;    // an initializer can read the fields above it
-    public u8 small = 250;                  // constants take the field's type
-    i64 total;                              // zero value: 0
-    fr64 ratio;                             // zero value: 0/1
-    bool done;                              // zero value: false
-    char initial = 'B';
-    str name = "BluePrint";                 // str has no zero value: it needs an initializer
-    str greeting = "Hello, " + name;
-    i32 computed = square(4);               // an initializer can call methods
+    // static fields: initializers, multi-declarators, and zero values without one
+    static i32 width = 3, height = width * 2;    // an initializer can read the static fields above it
+    public static u8 small = 250;                  // constants take the field's type
+    static i64 total;                              // zero value: 0
+    static fr64 ratio;                             // zero value: 0/1
+    static bool done;                              // zero value: false
+    static char initial = 'B';
+    static str name = "BluePrint";                 // str has no zero value: it needs an initializer
+    static str greeting = "Hello, " + name;
+    static i32 computed = MathUtil.square(4);      // an initializer can call static methods of any class
 
-    public void main() {
+    // An instance field of the application class: no object of it exists yet,
+    // so only instance methods (none are called) can use it.
+    i32 unused = 1;
+
+    public static void main(str[] args) {
         DefaultLogger.log(width);             // 3
         DefaultLogger.log(height);            // 6
         DefaultLogger.log(small);             // 250
@@ -36,24 +65,32 @@ class Classes : Application {
         DefaultLogger.log(greeting);          // Hello, BluePrint
         DefaultLogger.log(computed);          // 16
 
-        // fields are assigned like variables, and kept between calls
+        // static fields are assigned like variables, and kept between calls
         total = width + 1;
         DefaultLogger.log(total);             // 4: i32 widens to i64
         addToTotal(10);
         addToTotal(small);                    // u8 widens to i32
         DefaultLogger.log(total);             // 264
 
-        // methods: parameters, return values, recursion and void calls
-        DefaultLogger.log(square(7));         // 49
+        // static fields and methods of other classes: ClassName.member
+        DefaultLogger.log(MathUtil.square(7));      // 49
+        DefaultLogger.log(MathUtil.factorial(10));  // 3628800
+        DefaultLogger.log(MathUtil.calls);          // 2: the initializer of computed, then square(7)
+        MathUtil.calls = 0;
+        MathUtil.square(2);                         // a result can be discarded
+        DefaultLogger.log(MathUtil.calls);          // 1
+        DefaultLogger.log(Counter.created);         // 0
+        Classes.total = 1;                          // the own class can be named too
+        DefaultLogger.log(Classes.total);           // 1
+
+        // methods: parameters, return values and void calls
         DefaultLogger.log(area());            // 18
-        DefaultLogger.log(factorial(10));     // 3628800
         DefaultLogger.log(average(1, 2));     // 3/2
         DefaultLogger.log(describe(-5));      // negative
         DefaultLogger.log(describe(0));       // zero
         DefaultLogger.log(describe(8));       // positive
         DefaultLogger.log(firstVowel());      // u
         DefaultLogger.log(countDown(3));      // 0
-        square(2);                            // a result can be discarded
 
         // locals and parameters hide fields of the same name
         i32 width = 100;
@@ -74,34 +111,30 @@ class Classes : Application {
 
         logLater();                           // done = true
         DefaultLogger.log(done);              // true
-    }
 
-    i32 square(i32 x) {
-        return x * x;
+        // the command-line arguments, without the program name
+        DefaultLogger.log(args.length);       // 0 when run without arguments
+        for (str argument : args) {
+            DefaultLogger.log(argument);
+        }
+        DefaultLogger.log("end");             // end
     }
 
     // Declared after its use in main(): methods can be called in any order.
-    public i64 area() {
+    public static i64 area() {
         return width * height;
     }
 
-    void addToTotal(i32 amount) {
+    static void addToTotal(i32 amount) {
         total = total + amount;
     }
 
-    u64 factorial(u64 n) {
-        if (n <= 1) {
-            return 1;
-        }
-        return n * factorial(n - 1);
-    }
-
-    fr64 average(i32 a, i32 b) {
+    static fr64 average(i32 a, i32 b) {
         fr64 sum = a + b;
         return sum / 2;
     }
 
-    str describe(i32 x) {
+    public static str describe(i32 x) {
         if (x < 0) {
             return "negative";
         } else if (x == 0) {
@@ -111,7 +144,7 @@ class Classes : Application {
         }
     }
 
-    char firstVowel() {
+    static char firstVowel() {
         for (char c : name) {
             switch (c) {
                 case 'a':
@@ -125,19 +158,25 @@ class Classes : Application {
         return '?';
     }
 
-    i32 countDown(i32 n) {
+    static i32 countDown(i32 n) {
         while (n > 0) {
             n = n - 1;
         }
         return n;
     }
 
-    i32 shadow(i32 total) {
+    static i32 shadow(i32 total) {
         return total;
     }
 
-    void logLater() {
+    static void logLater() {
         done = true;
         return;
+    }
+
+    // An instance method of the application class compiles, and can use
+    // instance and static members alike.
+    i32 instanceMethod() {
+        return unused + width;
     }
 }

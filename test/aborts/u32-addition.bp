@@ -1,6 +1,6 @@
 // expect: Error: Integer overflow in u32 addition
 class AbortTest : Application {
-    public void main() {
+    public static void main(str[] args) {
         u32 x = 4000000000;
         u32 y = 300000000;
         u32 z = x + y;

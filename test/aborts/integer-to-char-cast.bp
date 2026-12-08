@@ -1,7 +1,7 @@
 // expect: Error: Value is not a Unicode scalar value in cast from u32 to char
 // stdout: Ĭ
 class AbortTest : Application {
-    public void main() {
+    public static void main(str[] args) {
         u32 code = 300;
         DefaultLogger.log((char) code);
         code = 0xD800; // a surrogate: a code point, but not a scalar value

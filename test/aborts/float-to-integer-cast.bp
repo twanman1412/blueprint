@@ -1,6 +1,6 @@
 // expect: Error: Value out of range in cast from f64 to i32
 class AbortTest : Application {
-    public void main() {
+    public static void main(str[] args) {
         f64 tooBig = 3000000000.0;
         i32 x = (i32) tooBig;
     }

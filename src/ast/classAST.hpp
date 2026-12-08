@@ -28,14 +28,16 @@ class AccessModifierAST {
 // `initializer` is null without one.
 class FieldDeclAST {
 	public:
-		FieldDeclAST(std::unique_ptr<TypeAST> type, const std::string &name, std::unique_ptr<ExprAST> initializer)
-			: type(std::move(type)), name(name), initializer(std::move(initializer)) {}
+		FieldDeclAST(bool isStatic, std::unique_ptr<TypeAST> type, const std::string &name, std::unique_ptr<ExprAST> initializer)
+			: isStatic(isStatic), type(std::move(type)), name(name), initializer(std::move(initializer)) {}
 
+		bool getIsStatic() const { return isStatic; }
 		const TypeAST *getType() const { return type.get(); }
 		const std::string &getName() const { return name; }
 		ExprAST *getInitializer() const { return initializer.get(); }
 
 	private:
+		bool isStatic;
 		std::unique_ptr<TypeAST> type;
 		std::string name;
 		std::unique_ptr<ExprAST> initializer;
@@ -49,10 +51,12 @@ class MethodImplAST {
 				std::unique_ptr<TypeAST> returnType, 
 				const std::string &name, 
 				std::vector<std::unique_ptr<TypedIdentifierAST>> params, 
-				std::vector<std::unique_ptr<StmtAST>> body)
-				: accessModifiers(std::move(accessModifiers)), returnType(std::move(returnType)), name(name), params(std::move(params)), body(std::move(body)) {}
+				std::vector<std::unique_ptr<StmtAST>> body,
+				bool isStatic = false)
+				: accessModifiers(std::move(accessModifiers)), returnType(std::move(returnType)), name(name), params(std::move(params)), body(std::move(body)), isStatic(isStatic) {}
 
 		const std::vector<std::unique_ptr<AccessModifierAST>> &getAccessModifiers() const { return accessModifiers; }
+		bool getIsStatic() const { return isStatic; }
 		const TypeAST *getReturnType() const { return returnType.get(); }
 		const std::string &getName() const { return name; }
 		const std::vector<std::unique_ptr<TypedIdentifierAST>> &getParams() const { return params; }
@@ -65,6 +69,7 @@ class MethodImplAST {
 		std::string name;
 		std::vector<std::unique_ptr<TypedIdentifierAST>> params;
 		std::vector<std::unique_ptr<StmtAST>> body;
+		bool isStatic = false;
 };
 
 class ClassAST : public ProgramAST {

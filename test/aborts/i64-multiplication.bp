@@ -1,6 +1,6 @@
 // expect: Error: Integer overflow in i64 multiplication
 class AbortTest : Application {
-    public void main() {
+    public static void main(str[] args) {
         i64 x = 4000000000;
         x = x * x;
     }

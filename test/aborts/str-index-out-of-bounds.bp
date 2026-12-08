@@ -1,7 +1,7 @@
 // expect: Error: String index out of bounds
 // stdout: o
 class AbortTest : Application {
-    public void main() {
+    public static void main(str[] args) {
         str word = "héllo"; // 5 characters in 6 bytes
         DefaultLogger.log(word[4]);
         DefaultLogger.log(word[5]);

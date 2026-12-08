@@ -1,0 +1,8 @@
+// expect: Error: Array index out of bounds
+// stdout: no arguments
+class AbortTest : Application {
+    public static void main(str[] args) {
+        DefaultLogger.log("no arguments");
+        DefaultLogger.log(args[0]);
+    }
+}

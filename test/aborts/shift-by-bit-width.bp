@@ -1,6 +1,6 @@
 // expect: Error: Shift amount out of range for i32 (must be 0 to 31)
 class AbortTest : Application {
-    public void main() {
+    public static void main(str[] args) {
         i32 x = 1;
         i32 amount = 32;
         x = x << amount;

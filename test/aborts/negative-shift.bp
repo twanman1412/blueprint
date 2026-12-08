@@ -1,6 +1,6 @@
 // expect: Error: Shift amount out of range for u64 (must be 0 to 63)
 class AbortTest : Application {
-    public void main() {
+    public static void main(str[] args) {
         u64 x = 1024;
         i8 amount = -1;
         x = x >> amount;

@@ -1,5 +1,5 @@
 class DemoApplication : Application {
-    public void main() {
+    public static void main(str[] args) {
         i32 x = 2 + 3 * 4;
         f32 y = 10.0 / 4.0;
         bool cond = x > 10 && y < 3.0;

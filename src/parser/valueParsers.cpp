@@ -24,7 +24,7 @@ std::unique_ptr<ExprAST> Parser::parsePrimaryExpression() {
 				std::string name = lexer.getIdentifierName();
 				lexer.getNextToken();
 				if (lexer.getCurrentToken() == '(') {
-					return parseCallRest(name);
+					return parseCallRest("", name);
 				}
 				if (lexer.getCurrentToken() == '[') {
 					lexer.getNextToken();

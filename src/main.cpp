@@ -40,6 +40,8 @@ std::string defaultObjectPathForSource(const std::string& sourcePath) {
 	return (path.parent_path() / path.stem()).string() + ".o";
 }
 
+// Adds the native `int main(int argc, char** argv)`, which hands the
+// command line to System.Application.main.
 bool ensureApplicationEntrypoint(llvm::Module& module) {
 	llvm::Function* appMain = module.getFunction("System.Application.main");
 	if (!appMain) {
@@ -50,18 +52,19 @@ bool ensureApplicationEntrypoint(llvm::Module& module) {
 		return true;
 	}
 
-	if (!appMain->getReturnType()->isVoidTy() || !appMain->arg_empty()) {
+	if (!appMain->getReturnType()->isVoidTy() || appMain->arg_size() != 2) {
 		return false;
 	}
 
 	llvm::LLVMContext& context = module.getContext();
-	llvm::FunctionType* entryType = llvm::FunctionType::get(llvm::Type::getInt32Ty(context), false);
+	llvm::Type* int32Type = llvm::Type::getInt32Ty(context);
+	llvm::FunctionType* entryType = llvm::FunctionType::get(int32Type, {int32Type, llvm::PointerType::getUnqual(context)}, false);
 	llvm::Function* entry = llvm::Function::Create(entryType, llvm::Function::ExternalLinkage, "main", module);
 
 	llvm::BasicBlock* block = llvm::BasicBlock::Create(context, "entry", entry);
 	llvm::IRBuilder<> builder(block);
-	builder.CreateCall(appMain);
-	builder.CreateRet(llvm::ConstantInt::get(llvm::Type::getInt32Ty(context), 0));
+	builder.CreateCall(appMain, {entry->getArg(0), entry->getArg(1)});
+	builder.CreateRet(llvm::ConstantInt::get(int32Type, 0));
 
 	return !llvm::verifyFunction(*entry, &llvm::errs());
 }
@@ -257,7 +260,7 @@ int main (int argc, char *argv[])
 
 	if (!emitExecutablePath.empty()) {
 		if (!ensureApplicationEntrypoint(*module)) {
-			std::cerr << "Error: Unable to synthesize native entrypoint from System.Application.main." << std::endl;
+			std::cerr << "Error: No entry point: a class must list Application and have a method 'public static void main(str[] args)'." << std::endl;
 			return 1;
 		}
 	}

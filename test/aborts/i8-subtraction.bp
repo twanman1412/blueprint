@@ -1,6 +1,6 @@
 // expect: Error: Integer overflow in i8 subtraction
 class AbortTest : Application {
-    public void main() {
+    public static void main(str[] args) {
         i8 x = -128;
         x = x - 1;
     }

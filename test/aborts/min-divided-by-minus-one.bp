@@ -1,6 +1,6 @@
 // expect: Error: Integer overflow in i32 division (MIN / -1)
 class AbortTest : Application {
-    public void main() {
+    public static void main(str[] args) {
         i32 min = -2147483648;
         i32 minusOne = -1;
         i32 x = min / minusOne;

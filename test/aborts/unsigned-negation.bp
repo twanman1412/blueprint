@@ -1,6 +1,6 @@
 // expect: Error: Integer overflow in u8 negation
 class AbortTest : Application {
-    public void main() {
+    public static void main(str[] args) {
         u8 one = 1;
         u8 x = -one;
     }

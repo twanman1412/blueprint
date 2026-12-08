@@ -1,6 +1,6 @@
 // expect: Error: Integer overflow in u8 addition
 class AbortTest : Application {
-    public void main() {
+    public static void main(str[] args) {
         u8 x = 200;
         // x + 100 is a u8 addition: the type it is stored in doesn't change
         // the operation. Write (i32) x + 100 to add in i32.

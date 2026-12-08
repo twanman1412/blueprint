@@ -1,7 +1,7 @@
 // expect: Error: Value out of range in cast from i32 to i8
 // stdout: 100
 class AbortTest : Application {
-    public void main() {
+    public static void main(str[] args) {
         i32 count = 100;
         DefaultLogger.log((i8) count);
         count = count + 28;

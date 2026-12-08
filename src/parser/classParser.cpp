@@ -62,12 +62,22 @@ std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 	return std::make_unique<ClassAST>(className, std::move(fields), std::move(methodImpls), std::move(blueprintNames));
 }
 
-// One member: `[public] T name(params) { body }`, or a field declaration
-// `[public] T a [= value], b [= value];`. Moves past the member.
+// One member: `[public] [static] T name(params) { body }`, or a field
+// declaration `[public] [static] T a [= value], b [= value];`. Moves past the
+// member.
 bool Parser::parseClassMember(std::vector<std::unique_ptr<FieldDeclAST>>& fields,
                               std::vector<std::unique_ptr<MethodImplAST>>& methodImpls) {
-	// Visibility isn't enforced yet: `public` is accepted and every member is reachable.
-	if (TokenUtils::isAccessModifierToken(lexer.getCurrentToken())) {
+	// Modifiers, in any order. Visibility isn't enforced yet: `public` is
+	// accepted and every member is reachable.
+	bool hasAccessModifier = false;
+	bool isStatic = false;
+	while (TokenUtils::isAccessModifierToken(lexer.getCurrentToken()) || lexer.getCurrentToken() == tok_static) {
+		bool& seen = lexer.getCurrentToken() == tok_static ? isStatic : hasAccessModifier;
+		if (seen) {
+			std::cerr << "Error: Repeated modifier in a member declaration." << std::endl;
+			return false;
+		}
+		seen = true;
 		lexer.getNextToken();
 	}
 
@@ -87,7 +97,7 @@ bool Parser::parseClassMember(std::vector<std::unique_ptr<FieldDeclAST>>& fields
 	const std::string name = lexer.getIdentifierName();
 
 	if (lexer.getNextToken() == '(') {
-		auto method = parseMethodRest(std::move(type), name);
+		auto method = parseMethodRest(isStatic, std::move(type), name);
 		if (!method) {
 			return false;
 		}
@@ -96,12 +106,12 @@ bool Parser::parseClassMember(std::vector<std::unique_ptr<FieldDeclAST>>& fields
 		return true;
 	}
 
-	return parseFieldDeclaratorsRest(std::move(type), name, fields);
+	return parseFieldDeclaratorsRest(isStatic, std::move(type), name, fields);
 }
 
 // Parses the rest of a field declaration after `T name`, up to and including
 // the ';': an optional initializer, then more `, name [= value]` declarators.
-bool Parser::parseFieldDeclaratorsRest(std::unique_ptr<TypeAST> type, const std::string& firstName,
+bool Parser::parseFieldDeclaratorsRest(bool isStatic, std::unique_ptr<TypeAST> type, const std::string& firstName,
                                        std::vector<std::unique_ptr<FieldDeclAST>>& fields) {
 	const auto* primitiveType = dynamic_cast<const PrimitiveTypeAST*>(type.get());
 	if (!primitiveType) {
@@ -123,7 +133,7 @@ bool Parser::parseFieldDeclaratorsRest(std::unique_ptr<TypeAST> type, const std:
 				return false;
 			}
 		}
-		fields.push_back(std::make_unique<FieldDeclAST>(
+		fields.push_back(std::make_unique<FieldDeclAST>(isStatic,
 			std::make_unique<PrimitiveTypeAST>(primitiveType->getKind()), name, std::move(initializer)));
 
 		if (lexer.getCurrentToken() == ';') {
@@ -145,7 +155,7 @@ bool Parser::parseFieldDeclaratorsRest(std::unique_ptr<TypeAST> type, const std:
 
 // Parses the rest of a method after `T name`, from the '(' of its parameter
 // list to the '}' that closes its body. Moves past the '}'.
-std::unique_ptr<MethodImplAST> Parser::parseMethodRest(std::unique_ptr<TypeAST> returnType, const std::string& methodName) {
+std::unique_ptr<MethodImplAST> Parser::parseMethodRest(bool isStatic, std::unique_ptr<TypeAST> returnType, const std::string& methodName) {
 	Parser::logln("Parsing Method Implementation...");
 
 	if (dynamic_cast<const ArrayTypeAST*>(returnType.get())) {
@@ -160,12 +170,10 @@ std::unique_ptr<MethodImplAST> Parser::parseMethodRest(std::unique_ptr<TypeAST> 
 			std::cerr << "Error: Expected a parameter type in method '" << methodName << "'." << std::endl;
 			return nullptr;
 		}
+		// An array parameter is only valid for main(str[] args): the code
+		// generator checks it.
 		auto paramType = parseVariableType();
 		if (!paramType) {
-			return nullptr;
-		}
-		if (dynamic_cast<const ArrayTypeAST*>(paramType.get())) {
-			std::cerr << "Error: Method '" << methodName << "' has an array parameter; arrays can't be passed yet." << std::endl;
 			return nullptr;
 		}
 
@@ -210,6 +218,7 @@ std::unique_ptr<MethodImplAST> Parser::parseMethodRest(std::unique_ptr<TypeAST> 
 		std::move(returnType),
 		methodName,
 		std::move(params),
-		std::move(body)
+		std::move(body),
+		isStatic
 	);
 }

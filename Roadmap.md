@@ -33,7 +33,7 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 
 ### v0.2.0: Object-Oriented Core
 - [x] **Classes:** Syntax for `class`, fields (with initializers and multi-declarators), and methods.
-- [ ] **Static Members:** `static` methods and fields; entry point `public static void main(str[] args)` in a class that lists `Application` (built in until it becomes a real blueprint in v1.0).
+- [x] **Static Members:** `static` methods and fields; entry point `public static void main(str[] args)` in a class that lists `Application` (built in until it becomes a real blueprint in v1.0).
 - [ ] **Constructors:** Object initialization logic and memory allocation; non-null fields must be assigned by the end of every constructor.
 - [ ] **Visibility:** Access modifiers (`public`, `private`, `protected`); members without a modifier are `private`.
 - [ ] **References:** `this` keyword and reference handling.

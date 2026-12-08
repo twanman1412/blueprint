@@ -55,6 +55,7 @@ enum Token : int16_t {
 
 	// Access modifiers
 	tok_public = -250,
+	tok_static = -251,
 
 	// Operators
 	tok_equal_equal = -300,

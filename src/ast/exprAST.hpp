@@ -88,14 +88,18 @@ class ArrayNewExprAST : public ExprAST {
         std::unique_ptr<ExprAST> fill;
 };
 
-// `e.length`: the number of elements of an array, or of characters of a str.
-class LengthExprAST : public ExprAST {
+// `e.member`: `length` of an array or str (its number of elements or
+// characters), or `ClassName.field` for a static field.
+class MemberExprAST : public ExprAST {
     public:
-        LengthExprAST(std::unique_ptr<ExprAST> operand) : operand(std::move(operand)) {}
+        MemberExprAST(std::unique_ptr<ExprAST> operand, const std::string& member)
+            : operand(std::move(operand)), member(member) {}
         ExprAST* getOperand() const { return operand.get(); }
+        const std::string& getMember() const { return member; }
         llvm::Value *codegen(CodeGenerator& generator) override;
     private:
         std::unique_ptr<ExprAST> operand;
+        std::string member;
 };
 
 class IndexExprAST : public ExprAST {
@@ -119,15 +123,19 @@ class IdentifierExprAST : public ExprAST {
         std::string name;
 };
 
-// `name(args)`: a call of a method of the current class, on the current object.
+// `name(args)`: a call of a method of the current class (on the current
+// object, unless the method is static), or `Qualifier.name(args)`: a call of a
+// static method of the class `Qualifier`.
 class CallExprAST : public ExprAST {
     public:
-        CallExprAST(const std::string &name, std::vector<std::unique_ptr<ExprAST>> args)
-            : name(name), args(std::move(args)) {}
+        CallExprAST(const std::string &qualifier, const std::string &name, std::vector<std::unique_ptr<ExprAST>> args)
+            : qualifier(qualifier), name(name), args(std::move(args)) {}
+        const std::string &getQualifier() const { return qualifier; }
         const std::string &getName() const { return name; }
         const std::vector<std::unique_ptr<ExprAST>> &getArgs() const { return args; }
         llvm::Value *codegen(CodeGenerator& generator) override;
     private:
+        std::string qualifier;
         std::string name;
         std::vector<std::unique_ptr<ExprAST>> args;
 };
