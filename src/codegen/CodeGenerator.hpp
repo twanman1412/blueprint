@@ -65,6 +65,9 @@ public:
     llvm::Value* visit(MethodImplAST& node);
     llvm::Value* visit(ClassAST& node);
 
+    // Declares the members of every class, then generates their code.
+    bool codegenProgram(std::vector<std::unique_ptr<ClassAST>>& classes);
+
     // Utility methods
     llvm::LLVMContext& getContext() { return TheContext; }
     llvm::IRBuilder<>& getBuilder() { return Builder; }

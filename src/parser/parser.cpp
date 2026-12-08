@@ -8,7 +8,7 @@ bool Parser::parse(CodeGenerator& generator) {
 
 	// Start parsing by getting the first token
 	lexer.getNextToken();
-	bool hasGeneratedIR = false;
+	std::vector<std::unique_ptr<ClassAST>> classes;
 
 	int16_t currentToken = lexer.getCurrentToken();
 	while (currentToken != tok_eof) {
@@ -35,20 +35,13 @@ bool Parser::parse(CodeGenerator& generator) {
 				Parser::logln("Parsed Identifier");
 				break;
 			case tok_class:
-				// For now, we can assum this class to inherit from Application
 				{
 					auto classAST = parseClassDefinition();
 					if (!classAST) {
 						std::cerr << "Error: Failed to parse class definition." << std::endl;
 						return false;
 					}
-
-					if (!classAST->codegen(generator)) {
-						std::cerr << "Error: Failed to generate LLVM IR for class." << std::endl;
-						return false;
-					}
-
-					hasGeneratedIR = true;
+					classes.push_back(std::move(classAST));
 				}
 				break;
 			default:
@@ -59,15 +52,21 @@ bool Parser::parse(CodeGenerator& generator) {
 		currentToken = lexer.getNextToken();
 	}
 
-	if (hasGeneratedIR && verbose) {
-		generator.dumpIR();
-	}
-
 	Parser::logln("======== Parsing completed ========.");
-	if (!hasGeneratedIR) {
+	if (classes.empty()) {
 		std::cerr << "Error: No compilable class/program was found in source." << std::endl;
 		return false;
 	}
 
+	// Code is generated only once every class is parsed, so classes can refer
+	// to classes declared after them.
+	if (!generator.codegenProgram(classes)) {
+		std::cerr << "Error: Failed to generate LLVM IR for class." << std::endl;
+		return false;
+	}
+
+	if (verbose) {
+		generator.dumpIR();
+	}
 	return true;
 }

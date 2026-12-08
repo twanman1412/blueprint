@@ -3521,17 +3521,32 @@ bool CodeGenerator::codegenApplicationEntry(const ClassInfo& info, llvm::Functio
     return !llvm::verifyFunction(*entry, &llvm::errs());
 }
 
-llvm::Value* CodeGenerator::visit(ClassAST& node) {
-    if (Classes.count(node.getName())) {
-        return logError(("Class '" + node.getName() + "' is declared twice").c_str());
+bool CodeGenerator::codegenProgram(std::vector<std::unique_ptr<ClassAST>>& classes) {
+    for (const auto& classAST : classes) {
+        if (Classes.count(classAST->getName())) {
+            logError(("Class '" + classAST->getName() + "' is declared twice").c_str());
+            return false;
+        }
+        ClassInfo& info = Classes[classAST->getName()];
+        info.name = classAST->getName();
+        if (!declareClassMembers(*classAST, info)) {
+            return false;
+        }
     }
-    ClassInfo& info = Classes[node.getName()];
-    info.name = node.getName();
-    ScopedValue<const ClassInfo*> classGuard(CurrentClass, &info);
 
-    if (!declareClassMembers(node, info)) {
-        return nullptr;
+    for (const auto& classAST : classes) {
+        if (!classAST->codegen(*this)) {
+            return false;
+        }
     }
+    return true;
+}
+
+// Generates the field initializers and method bodies of a class declared by
+// codegenProgram.
+llvm::Value* CodeGenerator::visit(ClassAST& node) {
+    const ClassInfo& info = Classes.at(node.getName());
+    ScopedValue<const ClassInfo*> classGuard(CurrentClass, &info);
 
     llvm::Function* fieldInitializers = codegenFieldInitializers(node, info);
     if (!fieldInitializers) {
