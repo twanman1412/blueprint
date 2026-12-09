@@ -358,13 +358,13 @@ class Classes : Application {
         DefaultLogger.log(square.describe()); // square of area 25
         DefaultLogger.log(shape.describe());  // square of area 54
 
-        // overloading: an exact match first, then one lossless widening per argument
+        // overloading: an exact match first, then the most specific overload
+        // that one lossless widening per argument reaches
         i16 narrow = 3;
         f32 single = 1.5;
         DefaultLogger.log(MathUtil.describe(7));        // i32: a literal has its default type
         DefaultLogger.log(MathUtil.describe(2.5));      // f64
-        DefaultLogger.log(MathUtil.describe((i32) narrow)); // i32: a cast picks the overload
-        // MathUtil.describe(narrow) is ambiguous: i16 widens to both i32 and f64
+        DefaultLogger.log(MathUtil.describe(narrow));   // i32: i16 widens to i32 and f64, and i32 is the narrower
         DefaultLogger.log(MathUtil.describe(single));   // f64: f32 widens to f64
         DefaultLogger.log(MathUtil.describe("x"));      // str x
         DefaultLogger.log(MathUtil.describe(1, 2));     // two

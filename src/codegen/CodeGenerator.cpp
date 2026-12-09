@@ -3597,10 +3597,12 @@ bool CodeGenerator::codegenArguments(const std::string& callee,
 // A single one is called like any method: each argument converts to its
 // parameter's type, or the conversion's error is reported. Among several,
 // the one whose parameter types the arguments have exactly wins; otherwise
-// the one each argument reaches with at most one lossless widening (an
-// object of a subclass, for a class). A constant argument has its default
-// type (i32, f64, ...), and also reaches every type its value fits. More than
-// one such candidate is an ambiguity error, never a silent choice.
+// the ones each argument reaches with at most one lossless widening (an
+// object of a subclass, for a class) remain. A constant argument has its
+// default type (i32, f64, ...), and also reaches every type its value fits.
+// Of those, the most specific one wins: the one whose parameter types each
+// reach those of every other one, as f(i32) beats f(f64) for an i16. Without
+// a single most specific one the call is ambiguous, never a silent choice.
 //
 // The arguments are generated once, in order, before the choice; constants,
 // which have no effects, are generated after it with the parameter's type.
@@ -3698,7 +3700,33 @@ const CodeGenerator::ClassInfo::Method* CodeGenerator::codegenOverloadArguments(
             widened.push_back(candidate);
         }
     }
-    const std::vector<const ClassInfo::Method*>& chosen = exact.empty() ? widened : exact;
+    // Whether every parameter type of `a` reaches that of `b`.
+    auto atLeastAsSpecific = [&](const ClassInfo::Method* a, const ClassInfo::Method* b) {
+        for (size_t i = 0; i < args.size(); ++i) {
+            const TypeAST* from = a->params()[i]->getType();
+            const TypeAST* to = b->params()[i]->getType();
+            const ClassInfo* fromClass = classOfType(from);
+            const ClassInfo* toClass = classOfType(to);
+            const PrimitiveTypeAST* fromType = getPrimitiveType(from);
+            const PrimitiveTypeAST* toType = getPrimitiveType(to);
+            const bool reaches = fromClass || toClass ? fromClass && toClass && isSubclassOf(fromClass, *toClass)
+                                                      : fromType && toType && isLosslessWidening(fromType->getKind(), toType->getKind());
+            if (!reaches) {
+                return false;
+            }
+        }
+        return true;
+    };
+    std::vector<const ClassInfo::Method*> chosen = exact.empty() ? widened : exact;
+    for (const ClassInfo::Method* candidate : chosen) {
+        const bool mostSpecific = std::all_of(chosen.begin(), chosen.end(), [&](const ClassInfo::Method* other) {
+            return other == candidate || atLeastAsSpecific(candidate, other);
+        });
+        if (mostSpecific) {
+            chosen = {candidate};
+            break;
+        }
+    }
     if (chosen.size() != 1) {
         if (chosen.empty()) {
             logError(("No overload of " + what + " takes arguments of types (" + argumentTypes + ")").c_str());
@@ -3709,7 +3737,7 @@ const CodeGenerator::ClassInfo::Method* CodeGenerator::codegenOverloadArguments(
             names += std::string(i == 0 ? "" : i + 1 == chosen.size() ? " and " : ", ") + "'" + signature(*chosen[i]) + "'";
         }
         logError(("The call of " + what + " with arguments of types (" + argumentTypes + ") is ambiguous: "
-                  + names + " fit equally well").c_str());
+                  + names + " fit, and none of them is the most specific").c_str());
         return nullptr;
     }
 
