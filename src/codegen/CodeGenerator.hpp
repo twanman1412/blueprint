@@ -67,6 +67,7 @@ public:
     llvm::Value* visit(IndexExprAST& node);
     llvm::Value* visit(MemberExprAST& node);
     llvm::Value* visit(NullExprAST& node);
+    llvm::Value* visit(TypeTestExprAST& node);
     llvm::Value* visit(PlaceholderExprAST& node);
     llvm::Value* visit(SafeNavExprAST& node);
     llvm::Value* visit(CoalesceExprAST& node);
@@ -396,6 +397,15 @@ private:
     void narrowAfterAssignment(const std::string& name, ExprAST& value);
     static std::set<std::string> assignedVariables(const StmtAST& statement);
     static bool loopBreaksOut(const StmtAST& body);
+    // Casting: see Casting.cpp.
+    llvm::Function* getInstanceOfFunction();
+    bool castOperandType(ExprAST& operand, const std::string& what, const ClassInfo& target, ValueType& type,
+                         bool& mayBeNull, bool& downcast);
+    const ClassInfo* castTargetClass(const std::string& name);
+    const ClassInfo* checkTypeTest(TypeTestExprAST& node, ValueType& type);
+    llvm::Value* codegenTypeTest(TypeTestExprAST& node);
+    llvm::Value* codegenClassCast(CastExprAST& node);
+    llvm::Value* codegenNullablePrimitiveCast(CastExprAST& node, const ValueType& type, PrimitiveTypeAST::PrimitiveKind targetKind);
     // The cycle collector: see CycleCollector.cpp.
     void buildCycleCollector();
     llvm::Function* getPossibleRootFunction();

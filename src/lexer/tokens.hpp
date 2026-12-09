@@ -33,6 +33,8 @@ enum Token : int16_t {
     tok_char_literal = -54,
     tok_str_literal  = -55,
     tok_null = -56,
+    tok_as = -57,
+    tok_instanceof = -58,
     
     // Identifiers 
     tok_identifier = -100,

@@ -30,6 +30,7 @@ add_executable(BluePrint
     src/ast/classAST.cpp
     src/codegen/CycleCollector.cpp
     src/codegen/NullSafety.cpp
+    src/codegen/Casting.cpp
 	src/codegen/CodeGenerator.cpp
 	src/codegen/ConstantExpression.cpp
 	src/codegen/DefiniteAssignment.cpp

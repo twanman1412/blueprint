@@ -1,0 +1,16 @@
+// expect: Error: Cast of null to class 'Animal'
+// stdout: 1
+
+class Animal {
+}
+
+class CastOfNullObject : Application {
+    static Animal? nothing() {
+        return null;
+    }
+
+    public static void main(str[] args) {
+        DefaultLogger.log(1);
+        Animal animal = (Animal) nothing();
+    }
+}

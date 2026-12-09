@@ -1,0 +1,19 @@
+// expect: Error: Cast of an object of class 'Cat' to class 'Dog'
+// stdout: 1
+
+class Animal {
+}
+
+class Dog : Animal {
+}
+
+class Cat : Animal {
+}
+
+class FailedDowncast : Application {
+    public static void main(str[] args) {
+        Animal animal = new Cat();
+        DefaultLogger.log(1);
+        Dog dog = (Dog) animal;
+    }
+}

@@ -205,6 +205,16 @@ std::optional<CodeGenerator::ValueType> CodeGenerator::nullableTypeOfExpr(ExprAS
         member->nullable = true;
         return member;
     }
+    if (auto* test = dynamic_cast<TypeTestExprAST*>(&expr); test && test->getKind() == TypeTestExprAST::AS) {
+        auto target = Classes.find(test->getClassName());
+        if (target == Classes.end()) {
+            return std::nullopt;
+        }
+        ValueType type;
+        type.objectClass = &target->second;
+        type.nullable = true;
+        return type;
+    }
     if (auto* coalesce = dynamic_cast<CoalesceExprAST*>(&expr)) {
         if (isNullLiteral(coalesce->getRHS()) || nullableTypeOfExpr(*coalesce->getRHS())) {
             return nullableTypeOfExpr(*coalesce->getLHS());
@@ -290,6 +300,9 @@ llvm::Value* CodeGenerator::codegenRawNullable(ExprAST& expr, const ValueType& t
     }
     if (auto* coalesce = dynamic_cast<CoalesceExprAST*>(&expr)) {
         return codegenCoalesce(*coalesce, &type);
+    }
+    if (auto* test = dynamic_cast<TypeTestExprAST*>(&expr)) {
+        return codegenTypeTest(*test);
     }
     return logError("Expected a nullable value");
 }
@@ -620,6 +633,14 @@ void CodeGenerator::conditionNarrowing(ExprAST& condition, std::set<std::string>
     whenFalse.clear();
     if (auto* unary = dynamic_cast<UnaryExprAST*>(&condition); unary && unary->getOp() == UnaryExprAST::LOGICAL_NOT) {
         conditionNarrowing(*unary->getOperand(), whenFalse, whenTrue);
+        return;
+    }
+    // `x instanceof C` is false for null.
+    if (auto* test = dynamic_cast<TypeTestExprAST*>(&condition); test && test->getKind() == TypeTestExprAST::INSTANCEOF) {
+        const auto* identifier = dynamic_cast<const IdentifierExprAST*>(test->getOperand());
+        if (identifier && getNamedValue(identifier->getName()) && nullableVariableType(identifier->getName())) {
+            whenTrue.insert(identifier->getName());
+        }
         return;
     }
     auto* binary = dynamic_cast<BinaryExprAST*>(&condition);

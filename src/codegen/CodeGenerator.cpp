@@ -2070,9 +2070,20 @@ llvm::Value* CodeGenerator::createCheckedCast(llvm::Value* value, PrimitiveTypeA
 }
 
 llvm::Value* CodeGenerator::visit(CastExprAST& node) {
+    if (const auto* classType = dynamic_cast<const ClassTypeAST*>(node.getType())) {
+        const ClassInfo* target = castTargetClass(classType->getName());
+        return target ? reportObjectValue("The cast '(" + target->name + ")'", *target) : nullptr;
+    }
     const PrimitiveTypeAST* targetType = getPrimitiveType(node.getType());
     if (!targetType) {
         return logError("Invalid cast target type");
+    }
+    if (std::optional<ValueType> nullable = nullableTypeOfExpr(*node.getOperand())) {
+        if (nullable->objectClass) {
+            return logError(("Cannot cast an object of class '" + nullable->objectClass->name + "' to "
+                             + getPrimitiveTypeName(targetType->getKind())).c_str());
+        }
+        return codegenNullablePrimitiveCast(node, *nullable, targetType->getKind());
     }
 
     // A constant operand takes its default type: `(u8) 300` is a cast from i32.
@@ -4666,6 +4677,12 @@ llvm::Value* CodeGenerator::codegenObjectValue(ExprAST& expr, const ClassInfo& e
     if (dynamic_cast<SafeNavExprAST*>(&expr)) {
         return logError(mayBeNull("The result of '?.'").c_str());
     }
+    if (auto* cast = dynamic_cast<CastExprAST*>(&expr)) {
+        return codegenClassCast(*cast);
+    }
+    if (auto* test = dynamic_cast<TypeTestExprAST*>(&expr)) {
+        return visit(*test); // `as`, whose result may be null
+    }
     if (auto* coalesce = dynamic_cast<CoalesceExprAST*>(&expr)) {
         if (nullableTypeOfExpr(expr)) {
             return logError(mayBeNull("The result of '??', whose right operand may be null,").c_str());
@@ -4751,6 +4768,14 @@ const CodeGenerator::ClassInfo* CodeGenerator::objectClassOf(ExprAST& expr) {
     if (auto* placeholder = dynamic_cast<PlaceholderExprAST*>(&expr)) {
         auto bound = BoundPlaceholders.find(placeholder);
         return bound == BoundPlaceholders.end() ? nullptr : bound->second.type.objectClass;
+    }
+    if (auto* cast = dynamic_cast<CastExprAST*>(&expr)) {
+        const auto* classType = dynamic_cast<const ClassTypeAST*>(cast->getType());
+        return classType ? classOfType(classType) : nullptr;
+    }
+    if (auto* test = dynamic_cast<TypeTestExprAST*>(&expr); test && test->getKind() == TypeTestExprAST::AS) {
+        auto target = Classes.find(test->getClassName());
+        return target == Classes.end() ? nullptr : &target->second;
     }
     if (dynamic_cast<SafeNavExprAST*>(&expr)) {
         std::optional<ValueType> type = nullableTypeOfExpr(expr);

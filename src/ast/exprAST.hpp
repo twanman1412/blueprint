@@ -175,6 +175,24 @@ class CoalesceExprAST : public ExprAST {
         std::unique_ptr<ExprAST> rhs;
 };
 
+// `operand instanceof ClassName`, whether the object is one of the class
+// (false for null), and `operand as ClassName`: the object if it is one,
+// and otherwise null.
+class TypeTestExprAST : public ExprAST {
+    public:
+        enum Kind { INSTANCEOF, AS };
+        TypeTestExprAST(Kind kind, std::unique_ptr<ExprAST> operand, const std::string& className)
+            : kind(kind), operand(std::move(operand)), className(className) {}
+        Kind getKind() const { return kind; }
+        ExprAST* getOperand() const { return operand.get(); }
+        const std::string& getClassName() const { return className; }
+        llvm::Value *codegen(CodeGenerator& generator) override;
+    private:
+        Kind kind;
+        std::unique_ptr<ExprAST> operand;
+        std::string className;
+};
+
 class IndexExprAST : public ExprAST {
     public:
         IndexExprAST(const std::string& name, std::unique_ptr<ExprAST> index)

@@ -32,6 +32,8 @@ std::unordered_map<std::string, Token> Lexer::keywords = {
     {"true", tok_true}, 
 	{"false", tok_false},
     {"null", tok_null},
+    {"as", tok_as},
+    {"instanceof", tok_instanceof},
     
     // Declaration keywords
     {"class", tok_class},

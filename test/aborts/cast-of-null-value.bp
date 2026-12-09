@@ -1,0 +1,13 @@
+// expect: Error: Cast of null to i64
+// stdout: 1
+
+class CastOfNullValue : Application {
+    static i32? nothing() {
+        return null;
+    }
+
+    public static void main(str[] args) {
+        DefaultLogger.log(1);
+        i64 value = (i64) nothing();
+    }
+}

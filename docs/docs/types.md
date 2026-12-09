@@ -761,6 +761,14 @@ class Example {
 
 A downcast `(Dog) animal` that fails is a contract violation, like a cast `(i8) 1000` that is out of range: the caller could have tested with `instanceof` or used `as`. There is no `ClassCastException`.
 
+Rules in detail:
+
+- **Null.** `x instanceof Dog` is false when `x` is null, so it also narrows a nullable `x` to non-null where it is true. `x as Dog` gives null for null. `(Dog) x` on a null `x` is a contract violation, and so is `(T) x` on any null `T?` value: `(i64) count` on an `i32?` asserts that `count` isn't null, then widens it.
+- **Needed tests only.** `instanceof`, `as` and a downcast test something only when the class is a subclass of the operand's class. For the operand's own class or a superclass, the answer is known, and the test is a compile error (use `!= null` for a nullable operand). So is a class unrelated to the operand's, which an object of it never is. `(Animal) dog` isn't needed, since a `Dog` already is an `Animal`. On a `Dog?` it is the null assertion.
+- **Syntax.** `(Name) x` is a cast when an operand follows the parentheses, as in `(Dog) animal` or `(Dog) (a ?? b)`. With an operator after them, as in `(a) - b`, the parentheses only group.
+
+So far, `instanceof` and `as` only test classes: not blueprints, primitive types or boxed values.
+
 ## Ranges and Iteration
 
 `for (x : xs)` loops and `forall x in xs` quantifiers work on any value that implements `Iterable<T>` from `std.core`:

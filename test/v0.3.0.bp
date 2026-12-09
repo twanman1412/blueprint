@@ -10,6 +10,9 @@
 //
 // Null safety: values are never null unless their type is nullable (T?);
 // such a value is used after a null test, or through `?.` and `??`.
+//
+// Casting: `instanceof` and `as` test an object's class at runtime, and a
+// downcast `(C) x` checks it; a failed cast aborts (see test/aborts).
 
 class Coin {
     public i32 value;
@@ -208,6 +211,79 @@ class Nulls {
     }
 }
 
+// Casting: shapes of several classes, used through their superclass.
+class Shape {
+    public str name;
+
+    public Shape(str name) {
+        this.name = name;
+    }
+}
+
+class Circle : Shape {
+    public i32 radius;
+
+    public Circle(i32 radius) {
+        super("circle");
+        this.radius = radius;
+    }
+}
+
+class Square : Shape {
+    public i32 side;
+
+    public Square(i32 side) {
+        super("square");
+        this.side = side;
+    }
+
+    public i32 area() {
+        return side * side;
+    }
+}
+
+class Cube : Square {
+    public Cube(i32 side) {
+        super(side);
+        name = "cube";
+    }
+}
+
+class Casts {
+    static i32 size(Shape? shape) {
+        if (shape instanceof Circle) {       // false for null; shape is a Shape inside
+            return ((Circle) shape).radius;
+        }
+        return (shape as Square)?.area() ?? 0;
+    }
+
+    static i32? counted() {
+        return 300;
+    }
+
+    public static void run() {
+        Shape circle = new Circle(3);
+        Shape cube = new Cube(2);
+        DefaultLogger.log(circle instanceof Circle); // true
+        DefaultLogger.log(cube instanceof Square);   // true: a Cube is a Square
+        DefaultLogger.log(cube instanceof Circle);   // false
+        DefaultLogger.log(size(circle));     // 3
+        DefaultLogger.log(size(cube));       // 4
+        DefaultLogger.log(size(null));       // 0
+
+        Square? square = circle as Square;   // null: the circle isn't a square
+        DefaultLogger.log(square == null);   // true
+        square = cube as Square;
+        DefaultLogger.log(square?.name ?? "none"); // cube
+        Square sure = (Square) square;       // asserts that square isn't null
+        DefaultLogger.log(sure.area());      // 4
+        Cube again = (Cube) sure;            // checked: sure is a Cube
+        DefaultLogger.log(again.side);       // 2
+
+        DefaultLogger.log((i64) counted());  // 300: asserts that the result isn't null
+    }
+}
+
 class ReferenceCounting : Application {
     public static void main(str[] args) {
         // variables: assigning releases the object a variable held
@@ -294,6 +370,7 @@ class ReferenceCounting : Application {
         DefaultLogger.log(6);                // 6
 
         Nulls.run();
+        Casts.run();
         // at the end of main: early, without its destructors (53, 52, 51), the second
         // cabinet (-60, 63, 53, 52, 51), then first (4); then the cycle collector
         // finds ring, linked to itself (33)

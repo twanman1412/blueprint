@@ -76,6 +76,10 @@ llvm::Value *MemberExprAST::codegen(CodeGenerator& generator) {
     return generator.visit(*this);
 }
 
+llvm::Value *TypeTestExprAST::codegen(CodeGenerator& generator) {
+    return generator.visit(*this);
+}
+
 llvm::Value *NullExprAST::codegen(CodeGenerator& generator) {
     return generator.visit(*this);
 }

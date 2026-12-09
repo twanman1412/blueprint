@@ -8,7 +8,10 @@ namespace {
 
 enum class Associativity { Left, Right, None };
 
-constexpr int kCoalesce = -1; // the `op` of `??`, which isn't a BinaryExprAST
+// The `op` of the operators that don't make a BinaryExprAST.
+constexpr int kCoalesce = -1;   // `??`: a CoalesceExprAST
+constexpr int kAs = -2;         // `as`: a TypeTestExprAST
+constexpr int kInstanceOf = -3; // `instanceof`: a TypeTestExprAST
 
 struct BinaryOperatorInfo {
     int op;      // BinaryExprAST::Operator
@@ -17,9 +20,10 @@ struct BinaryOperatorInfo {
 };
 
 // Binary operators by their level in the precedence table of syntax.md.
-// Missing levels belong to operators that don't exist yet (`as` at 3, `==>` /
-// `<==>` at 16) or that are only loop syntax so far (`..` at 10). `??` makes
-// a CoalesceExprAST rather than a BinaryExprAST.
+// Missing levels belong to operators that don't exist yet (`==>` / `<==>` at
+// 16) or that are only loop syntax so far (`..` at 10). `??`, `as` and
+// `instanceof` don't make a BinaryExprAST; the right operand of `as` and
+// `instanceof` is a class name.
 // "None" operators can't be chained: `a < b < c` is a compile error.
 const std::map<int16_t, BinaryOperatorInfo>& getBinaryOperators() {
     static const std::map<int16_t, BinaryOperatorInfo> operators = {
@@ -34,6 +38,8 @@ const std::map<int16_t, BinaryOperatorInfo>& getBinaryOperators() {
         {'^', {BinaryExprAST::BIT_XOR, 8, Associativity::Left}},
         {'|', {BinaryExprAST::BIT_OR, 9, Associativity::Left}},
         {tok_coalesce, {kCoalesce, 11, Associativity::Right}},
+        {tok_as, {kAs, 3, Associativity::Left}},
+        {tok_instanceof, {kInstanceOf, 12, Associativity::None}},
         {'<', {BinaryExprAST::LESS_THAN, 12, Associativity::None}},
         {tok_less_equal, {BinaryExprAST::LESS_EQUAL, 12, Associativity::None}},
         {'>', {BinaryExprAST::GREATER_THAN, 12, Associativity::None}},
@@ -200,7 +206,21 @@ std::unique_ptr<ExprAST> Parser::parseParenExpression() {
         return nullptr;
     }
 
-    lexer.getNextToken();
+    // `(ClassName) x`: a name in parentheses followed by the start of an
+    // operand, which can't follow a parenthesized expression. With a binary
+    // operator after it, as in `(a) - b`, it is an expression.
+    const int16_t next = lexer.getNextToken();
+    const bool operandFollows = next == tok_identifier || next == tok_this || next == tok_new || next == tok_super
+        || next == tok_null || next == '(' || next == '!' || next == '~' || next == tok_integer_literal
+        || next == tok_float_literal || next == tok_char_literal || next == tok_str_literal || next == tok_true
+        || next == tok_false;
+    if (const auto* name = dynamic_cast<const IdentifierExprAST*>(expr.get()); name && operandFollows) {
+        auto operand = parseUnaryExpression();
+        if (!operand) {
+            return nullptr;
+        }
+        return std::make_unique<CastExprAST>(std::make_unique<ClassTypeAST>(name->getName()), std::move(operand));
+    }
     return expr;
 }
 
@@ -217,6 +237,19 @@ std::unique_ptr<ExprAST> Parser::parseBinaryOpRHS(int maxLevel, std::unique_ptr<
         if (info->associativity == Associativity::None && info->level == chainedLevel) {
             std::cerr << "Error: Comparison operators can't be chained (like 'a < b < c'); use parentheses or '&&'." << std::endl;
             return nullptr;
+        }
+
+        if (info->op == kAs || info->op == kInstanceOf) {
+            const char* name = info->op == kAs ? "as" : "instanceof";
+            if (lexer.getNextToken() != tok_identifier) {
+                std::cerr << "Error: Expected a class name after '" << name << "'; so far only classes can be tested." << std::endl;
+                return nullptr;
+            }
+            lhs = std::make_unique<TypeTestExprAST>(info->op == kAs ? TypeTestExprAST::AS : TypeTestExprAST::INSTANCEOF,
+                                                    std::move(lhs), lexer.getIdentifierName());
+            lexer.getNextToken();
+            chainedLevel = info->associativity == Associativity::None ? info->level : -1;
+            continue;
         }
 
         lexer.getNextToken();
