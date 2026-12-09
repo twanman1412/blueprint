@@ -1320,9 +1320,17 @@ bool CodeGenerator::checkAccess(const ClassInfo& owner, Access access, const std
 // `objectAllowed`: see codegenObjectValue. An object field holds null until
 // it is assigned, which a method called by a field initializer or by the
 // constructor could see: reading it then aborts.
+//
+// A field initializer can only read the fields declared before its own
+// field, however it names them: `b`, `this.b` or `ClassName.b`.
 llvm::Value* CodeGenerator::loadField(const ClassInfo& owner, llvm::Value* object, const std::string& name,
                                       const ClassInfo::Field& field, bool objectAllowed) {
     const std::string fullName = owner.name + "." + name;
+    const bool ofObjectBeingInitialized = field.isStatic() || object == CurrentThis;
+    if (&owner == CurrentClass && ofObjectBeingInitialized && field.isStatic() == VisibleFieldsAreStatic
+        && field.index >= VisibleFieldCount) {
+        return logError(("Field '" + name + "' is read in a field initializer before it is initialized").c_str());
+    }
     if (field.objectClass && !objectAllowed) {
         return reportObjectValue("Field '" + fullName + "'", *field.objectClass);
     }
@@ -1366,9 +1374,6 @@ llvm::Value* CodeGenerator::loadVariable(const std::string& name, bool objectAll
     }
 
     if (const ClassInfo::Field* field = findField(name)) {
-        if (field->isStatic() == VisibleFieldsAreStatic && field->index >= VisibleFieldCount) {
-            return logError(("Field '" + name + "' is read in a field initializer before it is initialized").c_str());
-        }
         return loadField(*CurrentClass, CurrentThis, name, *field, objectAllowed);
     }
 
