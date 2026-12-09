@@ -26,6 +26,7 @@ A reference is held by a variable, a parameter, a field, or an expression whose 
 
 - **Variables and parameters** at the end of their scope: the end of their block, or a `return`, `break` or `continue` that leaves it.
 - **Fields** when they are assigned another object, and when their object is destroyed. A static field keeps its object until it is assigned again.
+- **Static fields** never let go of their object on their own: an object a static field still holds when the program ends is never destroyed, and its destructor doesn't run. Destructors are only guaranteed for objects whose last reference goes while the program runs; anything that must be flushed or closed before the program ends needs an explicit `close()` (see [Try-With-Resources](#try-with-resources-pattern)).
 - **Temporaries** as soon as the expression is done with them: `new Buffer(64).size()` destroys the buffer right after the call, and so does a call whose returned object nobody keeps.
 
 ### Reference Counting
