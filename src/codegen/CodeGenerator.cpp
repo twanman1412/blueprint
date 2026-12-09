@@ -3540,7 +3540,7 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
     // Object's typeName(): the name in slot 0 of the vtable of the object's
     // class.
     if (method == &Classes.at("Object").methods.at("typeName")[0]) {
-        llvm::Value* vtable = Builder.CreateLoad(Builder.getPtrTy(), object, "vtable");
+        llvm::Value* vtable = loadVtable(object);
         llvm::Value* name = Builder.CreateLoad(Builder.getPtrTy(), vtable, "typeName");
         setValuePrimitiveKind(name, PrimitiveTypeAST::STR);
         return name;
@@ -3552,7 +3552,7 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
     llvm::Value* callee = method->function;
     const bool throughSuper = dynamic_cast<SuperExprAST*>(node.getReceiver()) != nullptr;
     if (!isStatic && !throughSuper && !method->ast->getIsFinal() && !owner->isFinal) {
-        llvm::Value* vtable = Builder.CreateLoad(Builder.getPtrTy(), object, "vtable");
+        llvm::Value* vtable = loadVtable(object);
         llvm::Value* entry = Builder.CreateConstInBoundsGEP1_32(Builder.getPtrTy(), vtable, method->slot);
         callee = Builder.CreateLoad(Builder.getPtrTy(), entry, node.getName() + ".impl");
     }
@@ -3903,7 +3903,7 @@ llvm::Value* CodeGenerator::codegenNew(NewExprAST& node) {
     if (!constructor) {
         return nullptr;
     }
-    Builder.CreateStore(info.vtable, object); // the object's first field: see ClassInfo::vtableFunctions
+    initializeObjectHeader(info, object);
     if (info.zeroFields) {
         Builder.CreateCall(info.zeroFields, {object});
     }
@@ -3929,6 +3929,18 @@ const CodeGenerator::ClassInfo::Method* CodeGenerator::codegenConstructorArgumen
         return nullptr;
     }
     return constructor;
+}
+
+// The header of a new object of class `info`, Object's fields: the pointer
+// to the vtable of its class (see ClassInfo::vtableFunctions).
+void CodeGenerator::initializeObjectHeader(const ClassInfo& info, llvm::Value* object) {
+    Builder.CreateStore(info.vtable, Builder.CreateStructGEP(Classes.at("Object").type, object, 0, "vtable.ptr"));
+}
+
+// The vtable of the class of `object`, from its header.
+llvm::Value* CodeGenerator::loadVtable(llvm::Value* object) {
+    return Builder.CreateLoad(Builder.getPtrTy(), Builder.CreateStructGEP(Classes.at("Object").type, object, 0, "vtable.ptr"),
+                              "vtable");
 }
 
 // `this` outside the places an object can go so far.

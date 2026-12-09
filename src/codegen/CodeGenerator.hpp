@@ -283,6 +283,8 @@ private:
                                                       const std::vector<std::unique_ptr<ExprAST>>& args,
                                                       std::vector<llvm::Value*>& arguments);
     bool checkConvertible(const ClassInfo& actual, const ClassInfo& expected);
+    void initializeObjectHeader(const ClassInfo& info, llvm::Value* object);
+    llvm::Value* loadVtable(llvm::Value* object);
     llvm::Value* codegenObjectEquality(BinaryExprAST& node, const ClassInfo* leftClass, const ClassInfo* rightClass);
     static bool isSubclassOf(const ClassInfo* subclass, const ClassInfo& superclass);
     static bool sameType(const TypeAST* a, const TypeAST* b);
