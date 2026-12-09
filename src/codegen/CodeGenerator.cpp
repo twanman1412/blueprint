@@ -4096,22 +4096,26 @@ llvm::Value* CodeGenerator::codegenObjectOperand(ExprAST& expr, const ClassInfo&
 }
 
 // `Name.<drop>(this)`, which the last release of an object of the class runs:
-// releases the objects in the class's fields in reverse declaration order,
-// then those of its superclass's fields.
-bool CodeGenerator::codegenDropFunction(ClassAST& node, const ClassInfo& info) {
+// releases the objects in the object's fields in reverse declaration order.
+// The fields of a superclass come first in an object, so the class's own
+// fields go before those it inherits.
+bool CodeGenerator::codegenDropFunction(const ClassInfo& info) {
     llvm::Function* function = info.drop;
     function->getArg(0)->setName("this");
     Builder.SetInsertPoint(llvm::BasicBlock::Create(TheContext, "entry", function));
-    const auto& fields = node.getFields();
-    for (auto field = fields.rbegin(); field != fields.rend(); ++field) {
-        const ClassInfo::Field& layout = info.fields.at((*field)->getName());
-        if (layout.objectClass && !layout.isStatic()) {
-            llvm::Value* pointer = instanceFieldPointer(function->getArg(0), (*field)->getName(), layout);
-            emitRelease(Builder.CreateLoad(Builder.getPtrTy(), pointer, (*field)->getName() + ".val"));
+    std::vector<std::pair<std::string, const ClassInfo::Field*>> objectFields;
+    for (const ClassInfo* owner = &info; owner; owner = owner->superclass) {
+        for (const auto& [name, field] : owner->fields) {
+            if (field.objectClass && !field.isStatic()) {
+                objectFields.emplace_back(name, &field);
+            }
         }
     }
-    if (info.superclass->drop) {
-        Builder.CreateCall(info.superclass->drop, {function->getArg(0)});
+    std::sort(objectFields.begin(), objectFields.end(),
+              [](const auto& a, const auto& b) { return a.second->index > b.second->index; });
+    for (const auto& [name, field] : objectFields) {
+        llvm::Value* pointer = instanceFieldPointer(function->getArg(0), field->owner->name + "." + name, *field);
+        emitRelease(Builder.CreateLoad(Builder.getPtrTy(), pointer, name + ".val"));
     }
     Builder.CreateRetVoid();
     return !llvm::verifyFunction(*function, &llvm::errs());
@@ -5224,7 +5228,7 @@ llvm::Value* CodeGenerator::visit(ClassAST& node) {
     const ClassInfo& info = Classes.at(node.getName());
     ScopedValue<const ClassInfo*> classGuard(CurrentClass, &info);
 
-    if (!codegenZeroFields(node, info) || !codegenDropFunction(node, info) || !codegenFieldInitializers(node, info, true)) {
+    if (!codegenZeroFields(node, info) || !codegenDropFunction(info) || !codegenFieldInitializers(node, info, true)) {
         return nullptr;
     }
     llvm::Function* instanceInitializers = codegenFieldInitializers(node, info, false);

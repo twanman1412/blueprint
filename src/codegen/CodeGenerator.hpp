@@ -303,7 +303,7 @@ private:
     llvm::AllocaInst* createObjectVariable(const std::string& name);
     void releaseObjectScopes(size_t depth);
     void releaseObjectScope(const std::vector<llvm::AllocaInst*>& scope);
-    bool codegenDropFunction(ClassAST& node, const ClassInfo& info);
+    bool codegenDropFunction(const ClassInfo& info);
     llvm::Value* codegenObjectOperand(ExprAST& expr, const ClassInfo& expected, bool& owned);
     llvm::Value* codegenObjectEquality(BinaryExprAST& node, const ClassInfo* leftClass, const ClassInfo* rightClass);
     static bool isSubclassOf(const ClassInfo* subclass, const ClassInfo& superclass);
