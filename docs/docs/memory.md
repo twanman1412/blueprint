@@ -4,11 +4,37 @@ BluePrint manages memory automatically with **reference counting**, combined wit
 
 ## Reference-Counted Garbage Collection
 
-The runtime tracks how many references exist to each object. When the count reaches zero, the object is destroyed **immediately and deterministically**, at that point in the program. There is no tracing garbage collector and no unpredictable pause.
+The runtime tracks how many references exist to each object. When the count reaches zero, the object is destroyed **immediately and deterministically**, at that point in the program. There is no tracing garbage collector that walks every object: only the [cycle collector](#cycle-collection) pauses the program, to look at the objects that possible cycle roots reach.
 
 Reference counts are updated **atomically**, so objects can be shared between threads safely. Copying and dropping references is not a side effect in the sense of [`pure`](blueprints.md#pure-methods).
 
-Reference cycles (A refers to B, B refers to A) never reach zero on their own. A background **cycle collector** finds and frees unreachable cycles. Objects freed this way still have their destructors run, but at a later, unspecified moment. To keep destruction deterministic, break cycles with [weak references](#weak-references).
+Reference cycles (A refers to B, B refers to A) never reach zero on their own. A **cycle collector** finds and frees unreachable cycles. Objects freed this way still have their destructors run, but at a later, unspecified moment. To keep destruction deterministic, break cycles with [weak references](#weak-references).
+
+### Cycle Collection
+
+The cycle collector runs on the program's own thread, so destructors of collected objects run there too, between two steps of the program. A release that leaves an object with references may have cut the last reference from outside a cycle, so the runtime records the object as a possible root (objects of classes without object fields can't be part of a cycle and are never recorded). A collection looks at what the possible roots reach and frees the objects that only references among themselves keep alive. It runs:
+
+- when enough possible roots have been recorded (currently 10,000);
+- when the program calls `System.collectCycles()`;
+- once when `main` returns. Cycles that a static field still reaches stay, like every object a static field holds (see [When References Go](#when-references-go)).
+
+For each cycle it frees, every destructor runs before any field is released, so a destructor can still use the other objects of its cycle. The objects are then destroyed as usual: their fields are released, and their memory freed. A destructor that keeps a reference to its object aborts the program, as it does outside a cycle.
+
+```blueprint
+class Link {
+    public Link next;
+
+    public Link() {
+        next = this;           // a Link starts out in a cycle with itself
+    }
+}
+
+Link a = new Link();
+a.next = new Link();
+a.next.next = a;               // a -> b -> a
+a = new Link();                // the first two links only refer to each other now
+System.collectCycles();        // frees them
+```
 
 ### Destruction Process
 
@@ -319,7 +345,7 @@ WARNING: Cycle reclaimed by cycle collector: Parent@0x2a10 <-> Child@0x2a40
 ```blueprint
 // Compiler and runtime flags
 // --debug-memory            Log object creation and destruction
-// --cycle-collector=on|off  Enable the background cycle collector (default: on)
+// --cycle-collector=on|off  Enable the cycle collector (default: on)
 
 class MemoryConfiguration {
     public static void inspect() {

@@ -3518,6 +3518,20 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
     if (node.getName()[0] == '~') {
         return codegenDestructorCall(node, valueUsed);
     }
+    // System.collectCycles(): a cycle collection now.
+    if (const auto* system = dynamic_cast<const IdentifierExprAST*>(node.getReceiver());
+        system && system->getName() == "System" && !getNamedValue("System") && !Classes.count("System")) {
+        if (node.getName() != "collectCycles") {
+            return logError(("System has no method '" + node.getName() + "'; so far it only has collectCycles()").c_str());
+        }
+        if (!node.getArgs().empty()) {
+            return logError("System.collectCycles() takes no arguments");
+        }
+        if (valueUsed) {
+            return logError("System.collectCycles() returns void, so its call has no value");
+        }
+        return Builder.CreateCall(getCollectCyclesFunction());
+    }
     const ClassInfo* owner = CurrentClass;
     llvm::Value* object = CurrentThis;
     bool throughClass = false;
@@ -3994,12 +4008,14 @@ const CodeGenerator::ClassInfo::Method* CodeGenerator::codegenConstructorArgumen
 
 // The header of a new object of class `info`, Object's fields: the pointer
 // to the vtable of its class (see ClassInfo::vtableFunctions), and the
-// reference count, 1 for the reference `new` gives. An object of a class
-// with a destructor also starts Alive.
+// reference count, 1 for the reference `new` gives, and the cycle
+// collector's word (see CycleCollector.cpp). An object of a class with a
+// destructor also starts Alive.
 void CodeGenerator::initializeObjectHeader(const ClassInfo& info, llvm::Value* object) {
     llvm::StructType* header = Classes.at("Object").type;
     Builder.CreateStore(info.vtable, Builder.CreateStructGEP(header, object, 0, "vtable.ptr"));
     Builder.CreateStore(Builder.getInt64(1), Builder.CreateStructGEP(header, object, 1, "count.ptr"));
+    Builder.CreateStore(Builder.getInt64(initialCycleWord(info)), Builder.CreateStructGEP(header, object, 2, "cycle.ptr"));
     if (info.stateIndex >= 0) {
         Builder.CreateStore(Builder.getInt8(Alive), destructionStatePointer(info, object));
     }
@@ -4023,13 +4039,17 @@ llvm::Function* CodeGenerator::getRetainFunction() {
 
 // void bp.release(ptr object): one reference less to the object, if there is
 // one. The last one destroys it: its drop function releases its fields
-// (see codegenDropFunction), then its memory is freed.
+// (see codegenDropFunction), then its memory is freed, unless the cycle
+// collector's roots buffer holds it: the collector frees it then. Any other
+// release may have cut the last outside reference to a cycle, so it tells the
+// cycle collector.
 llvm::Function* CodeGenerator::getReleaseFunction() {
     auto* type = llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false);
     return getOrCreateRuntimeFunction("bp.release", type, [&](llvm::Function* function, llvm::IRBuilder<>& b) {
         llvm::Value* object = function->getArg(0);
         llvm::BasicBlock* countBlock = llvm::BasicBlock::Create(TheContext, "count", function);
         llvm::BasicBlock* destroyBlock = llvm::BasicBlock::Create(TheContext, "destroy", function);
+        llvm::BasicBlock* rootBlock = llvm::BasicBlock::Create(TheContext, "possible.root", function);
         llvm::BasicBlock* doneBlock = llvm::BasicBlock::Create(TheContext, "done", function);
         b.CreateCondBr(b.CreateIsNull(object), doneBlock, countBlock);
 
@@ -4038,7 +4058,11 @@ llvm::Function* CodeGenerator::getReleaseFunction() {
         llvm::Value* count = b.CreateStructGEP(header, object, 1, "count.ptr");
         llvm::Value* before = b.CreateAtomicRMW(llvm::AtomicRMWInst::Sub, count, b.getInt64(1), llvm::MaybeAlign(8),
                                                 llvm::AtomicOrdering::AcquireRelease);
-        b.CreateCondBr(b.CreateICmpEQ(before, b.getInt64(1)), destroyBlock, doneBlock);
+        b.CreateCondBr(b.CreateICmpEQ(before, b.getInt64(1)), destroyBlock, rootBlock);
+
+        b.SetInsertPoint(rootBlock);
+        b.CreateCall(getPossibleRootFunction(), {object});
+        b.CreateBr(doneBlock);
 
         // While the drop function runs, the destructors may retain and
         // release the object: the count stays 1, so that never destroys it
@@ -4046,6 +4070,8 @@ llvm::Function* CodeGenerator::getReleaseFunction() {
         // a reference to the object, which would outlive it.
         b.SetInsertPoint(destroyBlock);
         b.CreateStore(b.getInt64(1), count);
+        llvm::Value* cycle = b.CreateStructGEP(header, object, 2, "cycle.ptr");
+        b.CreateStore(b.CreateAnd(b.CreateLoad(b.getInt64Ty(), cycle), b.getInt64(~3ULL)), cycle); // black: see CycleCollector.cpp
         llvm::Value* vtable = b.CreateLoad(b.getPtrTy(), b.CreateStructGEP(header, object, 0, "vtable.ptr"), "vtable");
         llvm::Value* drop = b.CreateLoad(b.getPtrTy(), b.CreateConstInBoundsGEP1_32(b.getPtrTy(), vtable, DropSlot), "drop");
         b.CreateCall(llvm::FunctionType::get(b.getVoidTy(), {b.getPtrTy()}, false), drop, {object});
@@ -4060,6 +4086,11 @@ llvm::Function* CodeGenerator::getReleaseFunction() {
         b.CreateUnreachable();
 
         b.SetInsertPoint(freeBlock);
+        b.CreateStore(b.getInt64(0), count);
+        llvm::BasicBlock* releaseMemoryBlock = llvm::BasicBlock::Create(TheContext, "free.memory", function);
+        llvm::Value* buffered = b.CreateAnd(b.CreateLoad(b.getInt64Ty(), cycle), b.getInt64(4));
+        b.CreateCondBr(b.CreateICmpNE(buffered, b.getInt64(0)), doneBlock, releaseMemoryBlock);
+        b.SetInsertPoint(releaseMemoryBlock);
         b.CreateCall(getFreeFunction(), {object});
         b.CreateBr(doneBlock);
 
@@ -4879,6 +4910,9 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
     info.drop = llvm::Function::Create(llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false),
                                        llvm::Function::ExternalLinkage, info.name + ".<drop>", TheModule.get());
     info.vtableFunctions[DropSlot] = info.drop;
+    info.children = llvm::Function::Create(llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false),
+                                           llvm::Function::InternalLinkage, info.name + ".<children>", TheModule.get());
+    info.vtableFunctions[ChildrenSlot] = info.children;
     info.stateIndex = info.superclass->stateIndex;
     if (node.getDestructor()) {
         auto* type = llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false);
@@ -5325,6 +5359,11 @@ bool CodeGenerator::codegenApplicationEntry(const std::vector<std::unique_ptr<Cl
     args = builder.CreateInsertValue(args, count, 0);
     args = builder.CreateInsertValue(args, elements, 1, "args");
     builder.CreateCall(main->function, {args});
+    // Cycles that only main's variables reached are garbage now; objects that
+    // static fields hold stay (see the memory docs).
+    if (TheModule->getFunction("bp.release")) {
+        builder.CreateCall(getCollectCyclesFunction());
+    }
     builder.CreateRetVoid();
     return !llvm::verifyFunction(*entry, &llvm::errs());
 }
@@ -5334,13 +5373,16 @@ bool CodeGenerator::codegenProgram(std::vector<std::unique_ptr<ClassAST>>& class
     // its constructor does nothing. It holds the pointer to the vtable.
     ClassInfo& object = Classes["Object"];
     object.name = "Object";
-    object.type = llvm::StructType::create(TheContext, {Builder.getPtrTy(), Builder.getInt64Ty()}, "class.Object");
+    // The header of every object: the vtable pointer, the reference count and
+    // the cycle collector's word (see initializeObjectHeader).
+    object.type = llvm::StructType::create(TheContext, {Builder.getPtrTy(), Builder.getInt64Ty(), Builder.getInt64Ty()},
+                                           "class.Object");
     object.constructors.push_back({nullptr, nullptr, &object});
     TypeNameMethod = std::make_unique<MethodImplAST>(Access::Public, std::make_unique<PrimitiveTypeAST>(PrimitiveTypeAST::STR),
                                                      "typeName", std::vector<std::unique_ptr<TypedIdentifierAST>>{},
                                                      std::vector<std::unique_ptr<StmtAST>>{}, false, true);
     object.methods["typeName"].push_back({nullptr, TypeNameMethod.get(), &object, NameSlot});
-    object.vtableFunctions.resize(DestroySlot + 1);
+    object.vtableFunctions.resize(ChildrenSlot + 1);
     object.vtableFunctions[NameSlot] = llvm::cast<llvm::Constant>(createStrLiteral("Object"));
     // Object has no fields to release, so its drop function does nothing.
     llvm::Function* objectDrop = llvm::Function::Create(llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false),
@@ -5348,6 +5390,7 @@ bool CodeGenerator::codegenProgram(std::vector<std::unique_ptr<ClassAST>>& class
     llvm::IRBuilder<>(llvm::BasicBlock::Create(TheContext, "entry", objectDrop)).CreateRetVoid();
     object.vtableFunctions[DropSlot] = objectDrop;
     object.vtableFunctions[DestroySlot] = objectDrop; // nor destructors to run
+    object.vtableFunctions[ChildrenSlot] = objectDrop; // nor objects to visit
     createVtable(object);
 
     // Every class exists before any member is declared, so members can have
@@ -5390,7 +5433,8 @@ llvm::Value* CodeGenerator::visit(ClassAST& node) {
     const ClassInfo& info = Classes.at(node.getName());
     ScopedValue<const ClassInfo*> classGuard(CurrentClass, &info);
 
-    if (!codegenZeroFields(node, info) || !codegenDropFunction(info) || !codegenFieldInitializers(node, info, true)) {
+    if (!codegenZeroFields(node, info) || !codegenDropFunction(info) || !codegenChildrenFunction(info)
+        || !codegenFieldInitializers(node, info, true)) {
         return nullptr;
     }
     llvm::Function* instanceInitializers = codegenFieldInitializers(node, info, false);

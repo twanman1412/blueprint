@@ -106,6 +106,7 @@ private:
         NameSlot = 0, // the class's name, the str that Object's typeName() returns
         DropSlot = 1, // `Name.<drop>(this)`, which destroys an object of the class
         DestroySlot = 2, // `Name.<destroy>(this)`, which runs its destructors: see codegenDestructorCall
+        ChildrenSlot = 3, // `Name.<children>(this)`, for the cycle collector: see codegenChildrenFunction
     };
     // The destruction state of an object of a class with a destructor.
     enum DestructionState : uint8_t { Alive = 0, Destroying = 1, Destroyed = 2 };
@@ -176,6 +177,8 @@ private:
         llvm::GlobalVariable* vtable = nullptr;
         // `Name.<drop>(this)`, in its vtable slot: see codegenDropFunction.
         llvm::Function* drop = nullptr;
+        // `Name.<children>(this)`, in its vtable slot: see codegenChildrenFunction.
+        llvm::Function* children = nullptr;
         // `Name.~Name(this)`, the class's own destructor, and its declaration;
         // null without one.
         llvm::Function* destructor = nullptr;
@@ -328,6 +331,12 @@ private:
     llvm::Value* codegenObjectOperand(ExprAST& expr, const ClassInfo& expected, bool& owned);
     void emitDestructorChain(const ClassInfo& info, llvm::Value* object);
     bool codegenDestroyFunction(const ClassInfo& info);
+    // The cycle collector: see CycleCollector.cpp.
+    void buildCycleCollector();
+    llvm::Function* getPossibleRootFunction();
+    llvm::Function* getCollectCyclesFunction();
+    uint64_t initialCycleWord(const ClassInfo& info);
+    bool codegenChildrenFunction(const ClassInfo& info);
     std::vector<std::pair<std::string, const ClassInfo::Field*>> objectFieldsInReleaseOrder(const ClassInfo& info);
     llvm::Value* destructionStatePointer(const ClassInfo& info, llvm::Value* object);
     llvm::Value* codegenDestructorCall(CallExprAST& node, bool valueUsed);

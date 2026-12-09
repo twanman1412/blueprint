@@ -2,10 +2,11 @@
 //
 // Reference counting: every object counts the references to it, and the last
 // one to go destroys it: its destructors run, then the objects in its fields
-// are released. Destructors show when objects go; run this program under
-// valgrind as well: no object may be lost or freed twice. Only main's
-// empty argument array (0 bytes) and Registry.latest, a static field that
-// keeps its object until the program ends, remain at exit.
+// are released. Objects in reference cycles go when the cycle collector finds
+// them. Destructors show when objects go; run this program under valgrind as
+// well: no object may be lost or freed twice. Only main's empty argument
+// array (0 bytes) and Registry.latest, a static field that keeps its object
+// until the program ends, remain at exit.
 
 class Coin {
     public i32 value;
@@ -94,6 +95,22 @@ class Cabinet : Shelf {
     }
 }
 
+// Cycles: a Link starts out linked to itself, so only the cycle collector
+// frees it. Its destructor still sees the link it points to.
+class Link {
+    public i32 id;
+    public Link next;
+
+    public Link(i32 id) {
+        this.id = id;
+        next = this;
+    }
+
+    public ~Link() {
+        DefaultLogger.log(id * 10 + next.id);
+    }
+}
+
 class Registry {
     public static Coin latest = new Coin(0);
 }
@@ -173,8 +190,18 @@ class ReferenceCounting : Application {
         Shelf sameShelf = early;
         sameShelf.~Shelf();                  // -60, 63: the destructors of the object's class
         DefaultLogger.log(1);                // 1; calling a method on early now aborts (see test/aborts)
+
+        // cycles go when the cycle collector finds them
+        Link ring = new Link(1);
+        ring.next = new Link(2);             // the new link starts out linked to itself
+        ring.next.next = ring;               // 1 -> 2 -> 1
+        ring = new Link(3);                  // nothing outside the first ring refers to it now
+        DefaultLogger.log(5);                // 5
+        System.collectCycles();              // 12, 21: every destructor runs before any link goes
+        DefaultLogger.log(6);                // 6
         // at the end of main: early, without its destructors (53, 52, 51), the second
-        // cabinet (-60, 63, 53, 52, 51), then first (4)
+        // cabinet (-60, 63, 53, 52, 51), then first (4); then the cycle collector
+        // finds ring, linked to itself (33)
     }
 
     static i32 swap(Coin x, Coin y) {

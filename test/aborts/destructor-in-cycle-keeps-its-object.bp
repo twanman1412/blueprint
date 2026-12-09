@@ -1,0 +1,32 @@
+// expect: Error: A destructor kept a reference to its object, which outlives it
+// stdout: 1
+
+class Lingering {
+    public Lingering self;
+
+    public Lingering() {
+        self = this; // a cycle, which only the cycle collector frees
+    }
+
+    public ~Lingering() {
+        Keeper.kept = this;
+    }
+}
+
+class Keeper {
+    public static Lingering kept = make();
+
+    static Lingering make() {
+        Lingering lingering = new Lingering();
+        return lingering;
+    }
+}
+
+class DestructorInCycleKeepsItsObject : Application {
+    public static void main(str[] args) {
+        Lingering lingering = new Lingering();
+        lingering = Keeper.kept;
+        DefaultLogger.log(1);
+        System.collectCycles(); // finds the first one, whose destructor stores itself
+    }
+}
