@@ -47,7 +47,7 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 - [x] **Destructors:** `~Name()` syntax in classes, automatic invocation, subclass-before-superclass order.
 - [x] **Explicit Destructor Calls:** `obj.~Name()` runs the destructor once; objects of classes with a destructor carry a "destroyed" flag, and later method calls abort (a contract violation from v1.2).
 - [x] **Cycle Collector:** Reclamation of unreachable reference cycles by trial deletion, on the program's thread: when enough possible roots are recorded, on `System.collectCycles()`, and when `main` returns.
-- [x] **Null Safety:** Non-null by default; nullable types (`T?`), narrowing of locals, parameters and `final` fields after null tests, lifted `==` on nullable values, safe navigation (`?.`) and fallback (`??`).
+- [x] **Null Safety:** Non-null by default; nullable types (`T?`), narrowing of locals and parameters after null tests (of `final` fields once they exist), lifted `==` on nullable values, safe navigation (`?.`) and fallback (`??`).
 - [x] **Casting:** `instanceof` checks, safe casting (`as`), checked downcasts and `(T)` on a `T?` value; a failed cast aborts.
 
 ### v0.4.0: Generics & Inference
