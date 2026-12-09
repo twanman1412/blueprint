@@ -39,7 +39,7 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 - [x] **References:** `this` keyword and reference handling.
 - [x] **Inheritance:** Single class inheritance with the superclass first in the `:` list, implicit `Object` root class (built in until it moves to `std.core` in v1.1), `super(...)` calls, and `abstract` classes (no abstract methods).
 - [x] **Virtual Dispatch:** All instance methods are virtual; `final` methods and classes.
-- [x] **Overloading:** Several methods with one name; exact match, then the most specific overload that one lossless widening per argument reaches, otherwise an ambiguity error. No default parameters, named arguments or varargs.
+- [x] **Overloading:** Several methods with one name; exact match, then the most specific overload that one lossless widening per argument reaches, otherwise an ambiguity error. No default parameters, named arguments or varargs. Limit until v0.4's static types: overloads with the same number of parameters must all return the same class, or all a primitive type, because the code generator needs a call's result kind before it has typed the arguments.
 - [ ] **Reference Equality:** `==` on objects compares identity (it becomes `Object`'s `Eq<self>` in v1.5); `typeName()`.
 
 ### v0.3.0: Memory & Safety
@@ -55,6 +55,7 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 - [ ] **Generic Methods:** Type parameters at the method level, with type-argument inference from the arguments.
 - [ ] **Generic Arrays:** `T[]`, `new T?[n]` and the fill form for type parameters; arrays and generics are invariant; nullable type arguments (`Box<str?>`).
 - [ ] **Inference:** `var` for local variable type deduction, and the diamond form `new Box<>()`.
+- [ ] **Static Types:** A type-checking pass that infers the type of every expression, and the type its context expects, before code generation. Overload resolution then uses these inferred argument types instead of generating the arguments first, which lifts the v0.2 limit: overloads with the same number of parameters may return different kinds of results (`Wallet find(i32 id)` next to `i32 find(str name)`).
 - [ ] **Weak References:** `WeakReference<T>` for breaking cycles by hand (moved from v0.3: it needs generics).
 
 ---

@@ -283,6 +283,20 @@ class Example {
 
 A class may declare several methods with the same name if their parameter types differ. A call picks the candidate that matches exactly. Otherwise, among the candidates that need at most one lossless widening per argument, it picks the most specific one: the one whose parameter types each widen to those of every other candidate, so `f(i32)` beats `f(f64)` for an `i16` argument. Without a single most specific candidate the call is an ambiguity error, never a silent choice. A literal argument takes the parameter's type if its value fits. Return types never distinguish overloads (except for [`cast`](operators.md#conversions-on-your-own-types)). There are no default parameter values, named arguments or varargs.
 
+Overloads may return different types, as long as their parameter types differ:
+
+```blueprint
+class Shop {
+    public Wallet find(i32 id) { ... }      // an object
+    public i32 find(str name) { ... }       // a number
+}
+
+i32 coins = shop.find(7).coins;             // find(i32): the argument types choose
+i32 count = shop.find("Ann");               // find(str)
+```
+
+> **Implementation status:** until the compiler infers the types of expressions before generating code (planned for v0.4), overloads with the same number of parameters must all return objects of the same class, or all return primitive types. `Shop` above is rejected for now.
+
 > **Operators are not overloaded by name.** To give a type `+`, `==` or `[]`, implement the matching operation blueprint (`Sum<T>`, `Eq<T>`, `Index<K, V>`) and its static method. See [Operations](operators.md).
 
 ### Explicit Overload Sets in Blueprints
