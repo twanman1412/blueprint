@@ -373,6 +373,18 @@ class Classes : Application {
         DefaultLogger.log(new Temperature(-4.5).celsius);       // -4.500000
         DefaultLogger.log(new Temperature(true, 212.0).celsius); // 100.000000
 
+        // reference equality: == and != tell whether two references are the same object
+        Square same = square;
+        Shape asShape = square;
+        DefaultLogger.log(same == square);    // true
+        DefaultLogger.log(asShape == square); // true: a Shape and a Square can be the same object
+        DefaultLogger.log(new Square(5) != square); // true: an equal object, but another one
+        DefaultLogger.log(anything == cube);  // true
+        // square == ann doesn't compile: a Square and a Person are never the same object
+        DefaultLogger.log(shape.typeName());  // Cube: the class of the object, not of the variable
+        DefaultLogger.log(anything.typeName()); // Cube
+        DefaultLogger.log(new Object().typeName()); // Object
+
         // the command-line arguments, without the program name
         DefaultLogger.log(args.length);       // 0 when run without arguments
         for (str argument : args) {

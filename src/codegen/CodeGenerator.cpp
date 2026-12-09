@@ -1444,7 +1444,8 @@ llvm::Value* CodeGenerator::loadField(const ClassInfo& owner, llvm::Value* objec
 // Reports that an object is used where only primitive values can go.
 llvm::Value* CodeGenerator::reportObjectValue(const std::string& what, const ClassInfo& objectClass) {
     return logError((what + " is an object of class '" + objectClass.name + "', which can't be used here: so far objects "
-                     "can only be stored, passed, returned, and used through their fields and methods").c_str());
+                     "can only be stored, passed, returned, compared with == and !=, and used through their fields and "
+                     "methods").c_str());
 }
 
 // The value of a local variable or parameter, or else of a field of the
@@ -2396,6 +2397,13 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
     const int op = node.getOp();
     if (op == BinaryExprAST::LOGICAL_AND || op == BinaryExprAST::LOGICAL_OR) {
         return codegenShortCircuit(node);
+    }
+    if (op == BinaryExprAST::EQUAL || op == BinaryExprAST::NOT_EQUAL) {
+        const ClassInfo* leftClass = objectClassOf(*node.getLHS());
+        const ClassInfo* rightClass = objectClassOf(*node.getRHS());
+        if (leftClass || rightClass) {
+            return codegenObjectEquality(node, leftClass, rightClass);
+        }
     }
 
     // Literals and operators only: evaluated exactly, now.
@@ -3529,6 +3537,15 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
     }
     arguments.insert(arguments.end(), argumentValues.begin(), argumentValues.end());
 
+    // Object's typeName(): the name in slot 0 of the vtable of the object's
+    // class.
+    if (method == &Classes.at("Object").methods.at("typeName")[0]) {
+        llvm::Value* vtable = Builder.CreateLoad(Builder.getPtrTy(), object, "vtable");
+        llvm::Value* name = Builder.CreateLoad(Builder.getPtrTy(), vtable, "typeName");
+        setValuePrimitiveKind(name, PrimitiveTypeAST::STR);
+        return name;
+    }
+
     // An instance method runs the implementation of the object's class, from
     // its vtable. A final method, a method of a final class, and a method
     // called through `super` have only one.
@@ -3975,6 +3992,30 @@ llvm::Value* CodeGenerator::codegenObjectValue(ExprAST& expr, const ClassInfo& e
         return field ? loadField(*owner, object, member->getMember(), *field, true) : nullptr;
     }
     return codegenCall(static_cast<CallExprAST&>(expr), true, true); // objectClassOf knows no other expressions
+}
+
+// `a == b` and `a != b` on objects: whether they are the same object. Each
+// class must be the other's or a subclass of it, or the result would always
+// be false.
+llvm::Value* CodeGenerator::codegenObjectEquality(BinaryExprAST& node, const ClassInfo* leftClass, const ClassInfo* rightClass) {
+    if (!leftClass || !rightClass) {
+        const ClassInfo& objectClass = leftClass ? *leftClass : *rightClass;
+        return logError(("Cannot compare an object of class '" + objectClass.name
+                         + "' with a value that isn't an object").c_str());
+    }
+    if (!isSubclassOf(leftClass, *rightClass) && !isSubclassOf(rightClass, *leftClass)) {
+        return logError(("Cannot compare objects of classes '" + leftClass->name + "' and '" + rightClass->name
+                         + "': neither is a subclass of the other, so they are never the same object").c_str());
+    }
+    llvm::Value* left = codegenObjectValue(*node.getLHS(), *leftClass);
+    llvm::Value* right = left ? codegenObjectValue(*node.getRHS(), *rightClass) : nullptr;
+    if (!right) {
+        return nullptr;
+    }
+    llvm::Value* result = node.getOp() == BinaryExprAST::EQUAL ? Builder.CreateICmpEQ(left, right, "same")
+                                                                 : Builder.CreateICmpNE(left, right, "different");
+    setValuePrimitiveKind(result, PrimitiveTypeAST::BOOL);
+    return result;
 }
 
 // Whether an object of class `actual` can go where one of class `expected`
@@ -4458,6 +4499,7 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
     // places in an object of this class.
     std::vector<llvm::Type*> fieldTypes = info.superclass->type->elements().vec();
     info.vtableFunctions = info.superclass->vtableFunctions; // overrides replace their entries
+    info.vtableFunctions[0] = llvm::cast<llvm::Constant>(createStrLiteral(info.name));
     unsigned staticFieldCount = 0;
     for (const auto& field : node.getFields()) {
         if (!checkTypeExists(field->getType(), "field '" + info.name + "." + field->getName() + "'")) {
@@ -4899,6 +4941,11 @@ bool CodeGenerator::codegenProgram(std::vector<std::unique_ptr<ClassAST>>& class
     object.name = "Object";
     object.type = llvm::StructType::create(TheContext, {Builder.getPtrTy()}, "class.Object");
     object.constructors.push_back({nullptr, nullptr, &object});
+    TypeNameMethod = std::make_unique<MethodImplAST>(Access::Public, std::make_unique<PrimitiveTypeAST>(PrimitiveTypeAST::STR),
+                                                     "typeName", std::vector<std::unique_ptr<TypedIdentifierAST>>{},
+                                                     std::vector<std::unique_ptr<StmtAST>>{}, false, true);
+    object.methods["typeName"].push_back({nullptr, TypeNameMethod.get(), &object, 0});
+    object.vtableFunctions.push_back(llvm::cast<llvm::Constant>(createStrLiteral("Object")));
     createVtable(object);
 
     // Every class exists before any member is declared, so members can have

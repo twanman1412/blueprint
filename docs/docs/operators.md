@@ -266,6 +266,8 @@ bool viaObject = o1 == o2;                // false: static type Object -> refere
 
 The last line follows from [static dispatch](#inheritance-and-static-dispatch): through a variable of static type `Object`, `==` means identity.
 
+Two references can only be compared when one's class is the other's or a subclass of it. Otherwise they can never be the same object, so `square == person` is a compile error; compare `(Object) square == (Object) person` if that is really meant. `typeName()` gives the name of the class of the object itself, not of the reference: `((Shape) new Cube()).typeName()` is `"Cube"`.
+
 ### Indexing
 
 | Operator | Blueprint | Method |

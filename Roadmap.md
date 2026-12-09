@@ -40,7 +40,7 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 - [x] **Inheritance:** Single class inheritance with the superclass first in the `:` list, implicit `Object` root class (built in until it moves to `std.core` in v1.1), `super(...)` calls, and `abstract` classes (no abstract methods).
 - [x] **Virtual Dispatch:** All instance methods are virtual; `final` methods and classes.
 - [x] **Overloading:** Several methods with one name; exact match, then the most specific overload that one lossless widening per argument reaches, otherwise an ambiguity error. No default parameters, named arguments or varargs. Limit until v0.4's static types: overloads with the same number of parameters must all return the same class, or all a primitive type, because the code generator needs a call's result kind before it has typed the arguments.
-- [ ] **Reference Equality:** `==` on objects compares identity (it becomes `Object`'s `Eq<self>` in v1.5); `typeName()`.
+- [x] **Reference Equality:** `==` on objects compares identity (it becomes `Object`'s `Eq<self>` in v1.5); `typeName()` on objects (primitive values get it with Typed Primitives in v1.5).
 
 ### v0.3.0: Memory & Safety
 - [ ] **Reference Counting:** Atomic retain/release, with immediate destruction at count zero; fields are released in reverse declaration order.

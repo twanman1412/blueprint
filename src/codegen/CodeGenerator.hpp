@@ -154,7 +154,8 @@ private:
         llvm::Function* staticInitializer = nullptr;
         // The implementation of every instance method, by slot, in
         // `Name.<vtable>`; every object starts with a pointer to the vtable
-        // of its class. See codegenCall.
+        // of its class. See codegenCall. Slot 0 holds the class's name, the
+        // str that Object's typeName() returns.
         std::vector<llvm::Constant*> vtableFunctions;
         llvm::GlobalVariable* vtable = nullptr;
         // `Name.<zero>(this)`: see codegenZeroFields. Null for Object.
@@ -170,6 +171,8 @@ private:
         std::vector<Method> constructors;
     };
     std::map<std::string, ClassInfo> Classes;
+    // `public final str typeName()` of Object: see codegenTypeName.
+    std::unique_ptr<MethodImplAST> TypeNameMethod;
 
     // The class whose methods are being generated, and the object they run on
     // (null in static methods and static field initializers).
@@ -280,6 +283,7 @@ private:
                                                       const std::vector<std::unique_ptr<ExprAST>>& args,
                                                       std::vector<llvm::Value*>& arguments);
     bool checkConvertible(const ClassInfo& actual, const ClassInfo& expected);
+    llvm::Value* codegenObjectEquality(BinaryExprAST& node, const ClassInfo* leftClass, const ClassInfo* rightClass);
     static bool isSubclassOf(const ClassInfo* subclass, const ClassInfo& superclass);
     static bool sameType(const TypeAST* a, const TypeAST* b);
     bool checkOverride(const ClassInfo& info, const MethodImplAST& method, const ClassInfo::Method& inherited);
