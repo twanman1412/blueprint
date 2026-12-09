@@ -5257,6 +5257,7 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
     std::vector<llvm::Type*> fieldTypes = info.superclass->type->elements().vec();
     info.vtableFunctions = info.superclass->vtableFunctions; // overrides replace their entries
     info.vtableFunctions[NameSlot] = llvm::cast<llvm::Constant>(createStrLiteral(info.name));
+    info.vtableFunctions[SuperSlot] = info.superclass->vtable;
     info.drop = llvm::Function::Create(llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false),
                                        llvm::Function::ExternalLinkage, info.name + ".<drop>", TheModule.get());
     info.vtableFunctions[DropSlot] = info.drop;
@@ -5742,7 +5743,7 @@ bool CodeGenerator::codegenProgram(std::vector<std::unique_ptr<ClassAST>>& class
                                                      "typeName", std::vector<std::unique_ptr<TypedIdentifierAST>>{},
                                                      std::vector<std::unique_ptr<StmtAST>>{}, false, true);
     object.methods["typeName"].push_back({nullptr, TypeNameMethod.get(), &object, NameSlot});
-    object.vtableFunctions.resize(ChildrenSlot + 1);
+    object.vtableFunctions.resize(SuperSlot + 1);
     object.vtableFunctions[NameSlot] = llvm::cast<llvm::Constant>(createStrLiteral("Object"));
     // Object has no fields to release, so its drop function does nothing.
     llvm::Function* objectDrop = llvm::Function::Create(llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false),
@@ -5751,6 +5752,7 @@ bool CodeGenerator::codegenProgram(std::vector<std::unique_ptr<ClassAST>>& class
     object.vtableFunctions[DropSlot] = objectDrop;
     object.vtableFunctions[DestroySlot] = objectDrop; // nor destructors to run
     object.vtableFunctions[ChildrenSlot] = objectDrop; // nor objects to visit
+    object.vtableFunctions[SuperSlot] = llvm::ConstantPointerNull::get(Builder.getPtrTy());
     createVtable(object);
 
     // Every class exists before any member is declared, so members can have

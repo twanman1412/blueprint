@@ -115,6 +115,7 @@ private:
         DropSlot = 1, // `Name.<drop>(this)`, which destroys an object of the class
         DestroySlot = 2, // `Name.<destroy>(this)`, which runs its destructors: see codegenDestructorCall
         ChildrenSlot = 3, // `Name.<children>(this)`, for the cycle collector: see codegenChildrenFunction
+        SuperSlot = 4, // the vtable of the superclass, null for Object's: tells which classes an object belongs to
     };
     // The destruction state of an object of a class with a destructor.
     enum DestructionState : uint8_t { Alive = 0, Destroying = 1, Destroyed = 2 };
