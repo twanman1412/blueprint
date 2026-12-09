@@ -3641,6 +3641,9 @@ llvm::Value* CodeGenerator::codegenNew(NewExprAST& node) {
     if (!codegenArguments("The constructor of class '" + info.name + "'", params, node.getArgs(), arguments)) {
         return nullptr;
     }
+    if (info.zeroFields) {
+        Builder.CreateCall(info.zeroFields, {object});
+    }
     if (info.constructor.function) {
         Builder.CreateCall(info.constructor.function, arguments);
     }
@@ -4153,6 +4156,8 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
     info.type = llvm::StructType::create(TheContext, fieldTypes, "class." + info.name);
     info.staticInitializer = llvm::Function::Create(llvm::FunctionType::get(Builder.getVoidTy(), false),
                                                     llvm::Function::ExternalLinkage, info.name + ".<clinit>", TheModule.get());
+    info.zeroFields = llvm::Function::Create(llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false),
+                                             llvm::Function::ExternalLinkage, info.name + ".<zero>", TheModule.get());
 
     for (const auto& method : node.getMethodImpls()) {
         const std::string methodName = info.name + "." + method->getName();
@@ -4318,11 +4323,32 @@ bool CodeGenerator::codegenSuperConstructorCall(const ClassInfo& info, const Sup
     return true;
 }
 
+// `Name.<zero>(this)`, which `new` runs before any constructor: stores the
+// zero value of every instance field, the inherited ones included (an object
+// field's is null: see loadField). So no constructor, initializer or method
+// they call ever reads uninitialized memory.
+bool CodeGenerator::codegenZeroFields(ClassAST& node, const ClassInfo& info) {
+    llvm::Function* function = info.zeroFields;
+    function->getArg(0)->setName("this");
+    Builder.SetInsertPoint(llvm::BasicBlock::Create(TheContext, "entry", function));
+    if (info.superclass->zeroFields) {
+        Builder.CreateCall(info.superclass->zeroFields, {function->getArg(0)});
+    }
+    for (const auto& field : node.getFields()) {
+        const ClassInfo::Field& layout = info.fields.at(field->getName());
+        if (!layout.isStatic()) {
+            llvm::Constant* zero = layout.objectClass ? llvm::ConstantPointerNull::get(Builder.getPtrTy()) : getZeroValue(layout.kind);
+            Builder.CreateStore(zero, instanceFieldPointer(function->getArg(0), field->getName(), layout));
+        }
+    }
+    Builder.CreateRetVoid();
+    return !llvm::verifyFunction(*function, &llvm::errs());
+}
+
 // The field initializers of a class. For instance fields, `Name.<init>(this)`
-// stores every field's zero value, then runs the initializers in declaration
-// order; starting from zero values means a method called by an initializer
-// never reads uninitialized memory. For static fields, `Name.<clinit>()` runs
-// the initializers of the static fields, which start at their zero value.
+// runs the initializers in declaration order, on fields that start at their
+// zero value (see codegenZeroFields). For static fields, `Name.<clinit>()`
+// runs the initializers of the static fields, which start at their zero value.
 llvm::Function* CodeGenerator::codegenFieldInitializers(ClassAST& node, const ClassInfo& info, bool isStatic) {
     llvm::Function* function = info.staticInitializer;
     if (!isStatic) {
@@ -4339,16 +4365,6 @@ llvm::Function* CodeGenerator::codegenFieldInitializers(ClassAST& node, const Cl
     ScopedValue<llvm::Value*> thisGuard(CurrentThis, isStatic ? nullptr : function->getArg(0));
     ScopedValue<size_t> visibleGuard(VisibleFieldCount, 0);
     ScopedValue<bool> visibleStaticGuard(VisibleFieldsAreStatic, isStatic);
-
-    if (!isStatic) {
-        for (const auto& field : node.getFields()) {
-            const ClassInfo::Field& layout = info.fields.at(field->getName());
-            if (!layout.isStatic()) {
-                llvm::Constant* zero = layout.objectClass ? llvm::ConstantPointerNull::get(Builder.getPtrTy()) : getZeroValue(layout.kind);
-                Builder.CreateStore(zero, fieldPointer(field->getName(), layout));
-            }
-        }
-    }
 
     for (const auto& field : node.getFields()) {
         const ClassInfo::Field& layout = info.fields.at(field->getName());
@@ -4519,7 +4535,7 @@ llvm::Value* CodeGenerator::visit(ClassAST& node) {
     const ClassInfo& info = Classes.at(node.getName());
     ScopedValue<const ClassInfo*> classGuard(CurrentClass, &info);
 
-    if (!codegenFieldInitializers(node, info, true)) {
+    if (!codegenZeroFields(node, info) || !codegenFieldInitializers(node, info, true)) {
         return nullptr;
     }
     llvm::Function* instanceInitializers = codegenFieldInitializers(node, info, false);

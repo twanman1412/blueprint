@@ -147,6 +147,8 @@ private:
         // null until declareClassMembers has run.
         llvm::StructType* type = nullptr;
         llvm::Function* staticInitializer = nullptr;
+        // `Name.<zero>(this)`: see codegenZeroFields. Null for Object.
+        llvm::Function* zeroFields = nullptr;
         // The members the class declares itself; see lookupField and
         // lookupMethod for inherited ones.
         std::map<std::string, Field> fields;
@@ -229,6 +231,7 @@ private:
     llvm::Value* codegenArrayDeclaration(VarDeclStmtAST& node, const ArrayTypeAST& arrayType);
     bool declareClassMembers(ClassAST& node, ClassInfo& info);
     llvm::Function* codegenFieldInitializers(ClassAST& node, const ClassInfo& info, bool isStatic);
+    bool codegenZeroFields(ClassAST& node, const ClassInfo& info);
     bool codegenApplicationEntry(const std::vector<std::unique_ptr<ClassAST>>& classes);
     llvm::Constant* getZeroValue(PrimitiveTypeAST::PrimitiveKind kind);
     const ClassInfo::Field* findField(const std::string& name) const;
