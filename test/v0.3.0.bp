@@ -1,0 +1,146 @@
+// v0.3.0: Memory & Safety.
+//
+// Reference counting: every object counts the references to it, and the last
+// one to go destroys it, releasing the objects in its fields. The output
+// below doesn't show when objects go (destructors will), so run this program
+// under valgrind as well: no object may be lost or freed twice. Only main's
+// empty argument array (0 bytes) and Registry.latest, a static field that
+// keeps its object until the program ends, remain at exit.
+
+class Coin {
+    public i32 value;
+
+    public Coin(i32 value) {
+        this.value = value;
+    }
+
+    public Coin same() {
+        return this;                         // the caller gets a reference of its own
+    }
+
+    public Coin doubled() {
+        return new Coin(value * 2);
+    }
+}
+
+class Purse {
+    public Coin first;
+    public Coin second;
+
+    public Purse(Coin first, Coin second) {  // parameters hold references until the constructor ends
+        this.first = first;
+        this.second = second;
+    }
+
+    public Coin larger() {
+        if (first.value > second.value) {
+            return first;
+        }
+        return second;
+    }
+}
+
+// Destroying a Vault releases its own field, then those of Purse.
+class Vault : Purse {
+    public Coin spare = new Coin(100);
+
+    public Vault() {
+        super(new Coin(1), new Coin(2));
+    }
+}
+
+class Registry {
+    public static Coin latest = new Coin(0);
+}
+
+class ReferenceCounting : Application {
+    public static void main(str[] args) {
+        // variables: assigning releases the object a variable held
+        Coin a = new Coin(1);
+        Coin b = a;                          // two references to one coin
+        a = new Coin(2);                     // the first coin still has b
+        b = a;                               // now the first coin goes
+        DefaultLogger.log(b.value);          // 2
+
+        // objects that only an expression holds go when it is done with them
+        DefaultLogger.log(new Coin(3).value);              // 3
+        DefaultLogger.log(new Coin(4).same().doubled().value); // 8
+        new Coin(5).doubled();               // a result nobody keeps
+        DefaultLogger.log(a.doubled() == a); // false
+        DefaultLogger.log(new Coin(6).typeName()); // Coin
+
+        // fields: assigning releases the old object, destroying releases them all
+        Purse purse = new Purse(new Coin(10), new Coin(20));
+        purse.first = purse.second;          // the coin of 10 goes
+        purse.second = new Coin(30);
+        DefaultLogger.log(purse.larger().value);  // 30
+        Purse kept = purse;
+        purse = new Purse(a, a);
+        DefaultLogger.log(kept.first.value + purse.second.value); // 22
+
+        Vault vault = new Vault();
+        DefaultLogger.log(vault.first.value + vault.second.value + vault.spare.value); // 103
+        Purse asPurse = vault;
+        vault = new Vault();
+        DefaultLogger.log(asPurse.larger().value); // 2
+
+        // parameters, returns and jumps release what they leave behind
+        DefaultLogger.log(swap(new Coin(7), new Coin(8)));  // 8
+        DefaultLogger.log(early(true));      // 2
+        DefaultLogger.log(early(false));     // 4
+        DefaultLogger.log(loop());           // 2
+
+        for (i32 i = 0; i < 3; i = i + 1) {
+            switch (i) {
+                case 0:
+                    Coin skipped = new Coin(1);  // later iterations jump past this declaration
+                    DefaultLogger.log(skipped.value); // 1
+                    break;
+                case 1:
+                    DefaultLogger.log(-1);   // -1
+                    break;
+                default:
+                    Coin other = new Coin(2);
+                    DefaultLogger.log(other.value); // 2
+            }
+        }
+
+        // a static field keeps its object until it is assigned again
+        Registry.latest = new Coin(40);
+        Registry.latest = new Coin(41);
+        DefaultLogger.log(Registry.latest.value); // 41
+    }
+
+    static i32 swap(Coin x, Coin y) {
+        x = y;                               // releases the coin passed as x
+        Coin z = x;
+        return z.value;
+    }
+
+    static i32 early(bool leave) {
+        Coin outer = new Coin(1);
+        {
+            Coin inner = new Coin(2);
+            if (leave) {
+                return inner.value;          // releases inner and outer
+            }
+        }
+        Coin last = new Coin(3);
+        return outer.value + last.value;
+    }
+
+    static i32 loop() {
+        i32 total = 0;
+        for (i32 i = 0; i < 5; i = i + 1) {
+            Coin coin = new Coin(i);
+            if (i == 1) {
+                continue;                    // releases coin
+            }
+            if (i == 3) {
+                break;                       // releases coin
+            }
+            total = total + coin.value;
+        }
+        return total;
+    }
+}

@@ -104,7 +104,14 @@ private:
     struct JumpTargets {
         llvm::BasicBlock* breakBlock;
         llvm::BasicBlock* continueBlock;
+        // How many object scopes enclose the loop or switch: a jump out of
+        // it releases the objects of the scopes inside.
+        size_t objectScopeDepth;
     };
+    // The local variables and parameters holding objects, by scope, in the
+    // function being generated: leaving a scope releases them (see
+    // releaseObjectScopes).
+    std::vector<std::vector<llvm::AllocaInst*>> ObjectScopes;
     std::vector<JumpTargets> JumpTargetStack;
 
     // Restores the variable maps when it goes out of scope, so variables
@@ -155,9 +162,11 @@ private:
         // The implementation of every instance method, by slot, in
         // `Name.<vtable>`; every object starts with a pointer to the vtable
         // of its class. See codegenCall. Slot 0 holds the class's name, the
-        // str that Object's typeName() returns.
+        // str that Object's typeName() returns, and slot 1 its drop function.
         std::vector<llvm::Constant*> vtableFunctions;
         llvm::GlobalVariable* vtable = nullptr;
+        // `Name.<drop>(this)`, in vtable slot 1: see codegenDropFunction.
+        llvm::Function* drop = nullptr;
         // `Name.<zero>(this)`: see codegenZeroFields. Null for Object.
         llvm::Function* zeroFields = nullptr;
         // The members the class declares itself, with the overloads of each
@@ -285,6 +294,17 @@ private:
     bool checkConvertible(const ClassInfo& actual, const ClassInfo& expected);
     void initializeObjectHeader(const ClassInfo& info, llvm::Value* object);
     llvm::Value* loadVtable(llvm::Value* object);
+    llvm::Function* getRetainFunction();
+    llvm::Function* getReleaseFunction();
+    llvm::FunctionCallee getFreeFunction();
+    void emitRetain(llvm::Value* object);
+    void emitRelease(llvm::Value* object);
+    void storeObject(llvm::Value* place, llvm::Value* object);
+    llvm::AllocaInst* createObjectVariable(const std::string& name);
+    void releaseObjectScopes(size_t depth);
+    void releaseObjectScope(const std::vector<llvm::AllocaInst*>& scope);
+    bool codegenDropFunction(ClassAST& node, const ClassInfo& info);
+    llvm::Value* codegenObjectOperand(ExprAST& expr, const ClassInfo& expected, bool& owned);
     llvm::Value* codegenObjectEquality(BinaryExprAST& node, const ClassInfo* leftClass, const ClassInfo* rightClass);
     static bool isSubclassOf(const ClassInfo* subclass, const ClassInfo& superclass);
     static bool sameType(const TypeAST* a, const TypeAST* b);
@@ -299,7 +319,7 @@ private:
     llvm::Value* codegenObjectValue(ExprAST& expr, const ClassInfo& expected);
     const ClassInfo* objectClassOf(ExprAST& expr);
     bool memberOwnerOf(ExprAST& operand, const ClassInfo*& owner, bool& isClassName);
-    bool codegenMemberOwner(ExprAST& operand, const ClassInfo*& owner, llvm::Value*& object);
+    bool codegenMemberOwner(ExprAST& operand, const ClassInfo*& owner, llvm::Value*& object, bool& owned);
     llvm::Value* reportObjectValue(const std::string& what, const ClassInfo& objectClass);
     const ClassInfo* classOfType(const TypeAST* type) const;
     bool checkTypeExists(const TypeAST* type, const std::string& where);

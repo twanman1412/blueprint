@@ -155,6 +155,7 @@ public:
     // function body starts with none of the enclosing ones.
     explicit VariableScopeGuard(CodeGenerator& generator, bool startEmpty = false)
         : generator(generator),
+          startEmpty(startEmpty),
           namedValues(generator.NamedValues),
           namedPrimitiveKinds(generator.NamedPrimitiveKinds),
           namedArrayElementKinds(generator.NamedArrayElementKinds),
@@ -168,10 +169,24 @@ public:
             generator.NamedArrayTypes.clear();
             generator.NamedRuntimeArrayElementKinds.clear();
             generator.NamedClasses.clear();
+            objectScopes = std::move(generator.ObjectScopes);
+            generator.ObjectScopes.clear();
         }
+        generator.ObjectScopes.emplace_back();
     }
 
+    // Leaving the scope releases its objects, unless the code ending it
+    // already jumped away (and released them; see releaseObjectScopes). A
+    // function body releases its own before it returns.
     ~VariableScopeGuard() {
+        if (startEmpty) {
+            generator.ObjectScopes = std::move(objectScopes);
+        } else {
+            if (generator.Builder.GetInsertBlock() && !generator.isCurrentBlockTerminated()) {
+                generator.releaseObjectScope(generator.ObjectScopes.back());
+            }
+            generator.ObjectScopes.pop_back();
+        }
         generator.NamedValues = std::move(namedValues);
         generator.NamedPrimitiveKinds = std::move(namedPrimitiveKinds);
         generator.NamedArrayElementKinds = std::move(namedArrayElementKinds);
@@ -185,6 +200,8 @@ public:
 
 private:
     CodeGenerator& generator;
+    bool startEmpty;
+    std::vector<std::vector<llvm::AllocaInst*>> objectScopes;
     std::map<std::string, llvm::AllocaInst*> namedValues;
     std::map<std::string, PrimitiveTypeAST::PrimitiveKind> namedPrimitiveKinds;
     std::map<std::string, PrimitiveTypeAST::PrimitiveKind> namedArrayElementKinds;
@@ -2664,8 +2681,8 @@ llvm::Value* CodeGenerator::visit(VarDeclStmtAST& node) {
         if (!object) {
             return nullptr;
         }
-        llvm::AllocaInst* variableAlloca = createEntryBlockAlloca(CurrentFunction, Builder.getPtrTy(), node.getName());
-        Builder.CreateStore(object, variableAlloca);
+        llvm::AllocaInst* variableAlloca = createObjectVariable(node.getName());
+        storeObject(variableAlloca, object);
         setNamedValue(node.getName(), variableAlloca);
         NamedClasses[node.getName()] = objectClass->first;
         return object;
@@ -2714,12 +2731,15 @@ llvm::Value* CodeGenerator::visit(AssignmentStmtAST& node) {
     llvm::Value* target = nullptr;
     const ClassInfo* targetClass = nullptr; // the class of the object a place for objects holds
     PrimitiveTypeAST::PrimitiveKind variableKind = PrimitiveTypeAST::VOID;
+    llvm::Value* ownedOwner = nullptr; // released once the value is stored
     if (ExprAST* operand = node.getObject()) {
         const ClassInfo* owner = nullptr;
         llvm::Value* object = nullptr;
-        if (!codegenMemberOwner(*operand, owner, object)) {
+        bool owned = false;
+        if (!codegenMemberOwner(*operand, owner, object, owned)) {
             return nullptr;
         }
+        ownedOwner = owned ? object : nullptr;
         const ClassInfo::Field* field = object ? findInstanceField(*owner, name) : findStaticField(owner->name, name);
         if (!field) {
             return nullptr;
@@ -2760,7 +2780,14 @@ llvm::Value* CodeGenerator::visit(AssignmentStmtAST& node) {
         return nullptr;
     }
 
-    Builder.CreateStore(assignedValue, target);
+    if (targetClass) {
+        storeObject(target, assignedValue);
+    } else {
+        Builder.CreateStore(assignedValue, target);
+    }
+    if (ownedOwner) {
+        emitRelease(ownedOwner);
+    }
     return assignedValue;
 }
 
@@ -2975,7 +3002,7 @@ llvm::Value* CodeGenerator::codegenCondition(ExprAST& condition, const char* con
 }
 
 bool CodeGenerator::codegenLoopBody(StmtAST& body, llvm::BasicBlock* breakBlock, llvm::BasicBlock* continueBlock) {
-    ScopedPush<JumpTargets> targets(JumpTargetStack, JumpTargets{breakBlock, continueBlock});
+    ScopedPush<JumpTargets> targets(JumpTargetStack, JumpTargets{breakBlock, continueBlock, ObjectScopes.size()});
     return codegenInScope(body);
 }
 
@@ -3393,7 +3420,7 @@ llvm::Value* CodeGenerator::visit(SwitchStmtAST& node) {
 
     // Emit the sections in source order; one without `break` falls through.
     // The sections share one scope, which ends with the switch.
-    ScopedPush<JumpTargets> targets(JumpTargetStack, JumpTargets{endBlock, nullptr});
+    ScopedPush<JumpTargets> targets(JumpTargetStack, JumpTargets{endBlock, nullptr, ObjectScopes.size()});
     VariableScopeGuard scope(*this);
     for (size_t i = 0; i < sections.size(); i++) {
         Builder.SetInsertPoint(sectionBlocks[i]);
@@ -3419,12 +3446,14 @@ llvm::Value* CodeGenerator::visit(BreakStmtAST&) {
     if (JumpTargetStack.empty()) {
         return logError("'break' outside of a loop or switch");
     }
+    releaseObjectScopes(JumpTargetStack.back().objectScopeDepth);
     return Builder.CreateBr(JumpTargetStack.back().breakBlock);
 }
 
 llvm::Value* CodeGenerator::visit(ContinueStmtAST&) {
     for (auto it = JumpTargetStack.rbegin(); it != JumpTargetStack.rend(); ++it) {
         if (it->continueBlock) {
+            releaseObjectScopes(it->objectScopeDepth);
             return Builder.CreateBr(it->continueBlock);
         }
     }
@@ -3438,7 +3467,11 @@ llvm::Value* CodeGenerator::visit(ReturnStmtAST& node) {
             return logError(("A method returning " + CurrentReturnClass->name + " must return a value").c_str());
         }
         llvm::Value* object = codegenObjectValue(*node.getValue(), *CurrentReturnClass);
-        return object ? Builder.CreateRet(object) : nullptr;
+        if (!object) {
+            return nullptr;
+        }
+        releaseObjectScopes(0);
+        return Builder.CreateRet(object); // the caller owns the result
     }
     if (!CurrentReturnKind) {
         return logError("'return' outside of a method");
@@ -3448,6 +3481,7 @@ llvm::Value* CodeGenerator::visit(ReturnStmtAST& node) {
         if (node.getValue()) {
             return logError("A void method can't return a value");
         }
+        releaseObjectScopes(0);
         return Builder.CreateRetVoid();
     }
     if (!node.getValue()) {
@@ -3462,6 +3496,7 @@ llvm::Value* CodeGenerator::visit(ReturnStmtAST& node) {
     if (!value) {
         return nullptr;
     }
+    releaseObjectScopes(0);
     return Builder.CreateRet(value);
 }
 
@@ -3483,8 +3518,9 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
     const ClassInfo* owner = CurrentClass;
     llvm::Value* object = CurrentThis;
     bool throughClass = false;
+    bool ownsObject = false; // a receiver that only this call holds, released after it
     if (ExprAST* receiver = node.getReceiver()) {
-        if (!codegenMemberOwner(*receiver, owner, object)) {
+        if (!codegenMemberOwner(*receiver, owner, object, ownsObject)) {
             return nullptr;
         }
         throughClass = object == nullptr;
@@ -3543,6 +3579,9 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
         llvm::Value* vtable = loadVtable(object);
         llvm::Value* name = Builder.CreateLoad(Builder.getPtrTy(), vtable, "typeName");
         setValuePrimitiveKind(name, PrimitiveTypeAST::STR);
+        if (ownsObject) {
+            emitRelease(object);
+        }
         return name;
     }
 
@@ -3557,6 +3596,12 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
         callee = Builder.CreateLoad(Builder.getPtrTy(), entry, node.getName() + ".impl");
     }
     llvm::CallInst* call = Builder.CreateCall(method->function->getFunctionType(), callee, arguments);
+    if (ownsObject) {
+        emitRelease(object);
+    }
+    if (returnClass && !valueUsed) {
+        emitRelease(call); // a discarded result: the call returned the caller's reference
+    }
     if (!returnsVoid) {
         call->setName(node.getName() + ".result");
         if (!returnClass) {
@@ -3823,6 +3868,7 @@ llvm::Value* CodeGenerator::codegenMethodBody(MethodImplAST& node, llvm::Functio
             NamedRuntimeArrayElementKinds[parameter->getName()] = getPrimitiveType(arrayType->getElementType())->getKind();
         } else if (const ClassInfo* parameterClass = classOfType(parameter->getType())) {
             NamedClasses[parameter->getName()] = parameterClass->name;
+            ObjectScopes.back().push_back(parameterAlloca); // the caller passes its reference: see codegenArguments
         } else {
             setNamedPrimitiveKind(parameter->getName(), getPrimitiveType(parameter->getType())->getKind());
         }
@@ -3854,6 +3900,7 @@ llvm::Value* CodeGenerator::codegenMethodBody(MethodImplAST& node, llvm::Functio
     if (!isCurrentBlockTerminated()) {
         llvm::BasicBlock* block = Builder.GetInsertBlock();
         if (returnKind == PrimitiveTypeAST::VOID) {
+            releaseObjectScopes(0);
             Builder.CreateRetVoid();
         } else if (!isReachableFromEntry(block)) {
             Builder.CreateUnreachable(); // every path returned before it got here
@@ -3932,9 +3979,142 @@ const CodeGenerator::ClassInfo::Method* CodeGenerator::codegenConstructorArgumen
 }
 
 // The header of a new object of class `info`, Object's fields: the pointer
-// to the vtable of its class (see ClassInfo::vtableFunctions).
+// to the vtable of its class (see ClassInfo::vtableFunctions), and the
+// reference count, 1 for the reference `new` gives.
 void CodeGenerator::initializeObjectHeader(const ClassInfo& info, llvm::Value* object) {
-    Builder.CreateStore(info.vtable, Builder.CreateStructGEP(Classes.at("Object").type, object, 0, "vtable.ptr"));
+    llvm::StructType* header = Classes.at("Object").type;
+    Builder.CreateStore(info.vtable, Builder.CreateStructGEP(header, object, 0, "vtable.ptr"));
+    Builder.CreateStore(Builder.getInt64(1), Builder.CreateStructGEP(header, object, 1, "count.ptr"));
+}
+
+// void bp.retain(ptr object): one more reference to the object.
+llvm::Function* CodeGenerator::getRetainFunction() {
+    auto* type = llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false);
+    return getOrCreateRuntimeFunction("bp.retain", type, [&](llvm::Function* function, llvm::IRBuilder<>& b) {
+        llvm::Value* count = b.CreateStructGEP(Classes.at("Object").type, function->getArg(0), 1, "count.ptr");
+        b.CreateAtomicRMW(llvm::AtomicRMWInst::Add, count, b.getInt64(1), llvm::MaybeAlign(8), llvm::AtomicOrdering::Monotonic);
+        b.CreateRetVoid();
+    });
+}
+
+// void bp.release(ptr object): one reference less to the object, if there is
+// one. The last one destroys it: its drop function releases its fields
+// (see codegenDropFunction), then its memory is freed.
+llvm::Function* CodeGenerator::getReleaseFunction() {
+    auto* type = llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false);
+    return getOrCreateRuntimeFunction("bp.release", type, [&](llvm::Function* function, llvm::IRBuilder<>& b) {
+        llvm::Value* object = function->getArg(0);
+        llvm::BasicBlock* countBlock = llvm::BasicBlock::Create(TheContext, "count", function);
+        llvm::BasicBlock* destroyBlock = llvm::BasicBlock::Create(TheContext, "destroy", function);
+        llvm::BasicBlock* doneBlock = llvm::BasicBlock::Create(TheContext, "done", function);
+        b.CreateCondBr(b.CreateIsNull(object), doneBlock, countBlock);
+
+        b.SetInsertPoint(countBlock);
+        llvm::StructType* header = Classes.at("Object").type;
+        llvm::Value* count = b.CreateStructGEP(header, object, 1, "count.ptr");
+        llvm::Value* before = b.CreateAtomicRMW(llvm::AtomicRMWInst::Sub, count, b.getInt64(1), llvm::MaybeAlign(8),
+                                                llvm::AtomicOrdering::AcquireRelease);
+        b.CreateCondBr(b.CreateICmpEQ(before, b.getInt64(1)), destroyBlock, doneBlock);
+
+        b.SetInsertPoint(destroyBlock);
+        llvm::Value* vtable = b.CreateLoad(b.getPtrTy(), b.CreateStructGEP(header, object, 0, "vtable.ptr"), "vtable");
+        llvm::Value* drop = b.CreateLoad(b.getPtrTy(), b.CreateConstInBoundsGEP1_32(b.getPtrTy(), vtable, 1), "drop");
+        b.CreateCall(llvm::FunctionType::get(b.getVoidTy(), {b.getPtrTy()}, false), drop, {object});
+        b.CreateCall(getFreeFunction(), {object});
+        b.CreateBr(doneBlock);
+
+        b.SetInsertPoint(doneBlock);
+        b.CreateRetVoid();
+    });
+}
+
+llvm::FunctionCallee CodeGenerator::getFreeFunction() {
+    return TheModule->getOrInsertFunction("free", llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false));
+}
+
+void CodeGenerator::emitRetain(llvm::Value* object) {
+    Builder.CreateCall(getRetainFunction(), {object});
+}
+
+void CodeGenerator::emitRelease(llvm::Value* object) {
+    Builder.CreateCall(getReleaseFunction(), {object});
+}
+
+// Stores `object`, a reference of its own (see codegenObjectValue), into a
+// variable or field, and releases the object the place held before, if any.
+void CodeGenerator::storeObject(llvm::Value* place, llvm::Value* object) {
+    llvm::Value* previous = Builder.CreateLoad(Builder.getPtrTy(), place, "previous");
+    Builder.CreateStore(object, place);
+    emitRelease(previous);
+}
+
+// A local variable for an object, in the current scope: it is null until it
+// is assigned and after its scope ends, so a path that skips its declaration
+// (a switch section) never releases an object it doesn't hold.
+llvm::AllocaInst* CodeGenerator::createObjectVariable(const std::string& name) {
+    llvm::AllocaInst* variable = createEntryBlockAlloca(CurrentFunction, Builder.getPtrTy(), name);
+    llvm::IRBuilder<> entry(variable->getParent(), std::next(variable->getIterator()));
+    entry.CreateStore(llvm::ConstantPointerNull::get(Builder.getPtrTy()), variable);
+    ObjectScopes.back().push_back(variable);
+    return variable;
+}
+
+// Releases the objects of a scope's variables, latest first, and clears them.
+void CodeGenerator::releaseObjectScope(const std::vector<llvm::AllocaInst*>& scope) {
+    for (auto variable = scope.rbegin(); variable != scope.rend(); ++variable) {
+        emitRelease(Builder.CreateLoad(Builder.getPtrTy(), *variable, (*variable)->getName() + ".val"));
+        Builder.CreateStore(llvm::ConstantPointerNull::get(Builder.getPtrTy()), *variable);
+    }
+}
+
+// Before a jump out of scopes: releases the objects of every scope deeper
+// than `depth`, innermost first; 0 for a return.
+void CodeGenerator::releaseObjectScopes(size_t depth) {
+    for (size_t scope = ObjectScopes.size(); scope > depth; --scope) {
+        releaseObjectScope(ObjectScopes[scope - 1]);
+    }
+}
+
+// Generates `expr` as the object a member is used through, or an operand of
+// `==`. A local variable and `this` are only borrowed: nothing can change
+// them while the member is used. Anything else is a reference of its own,
+// with `owned`, which the caller releases after using it.
+llvm::Value* CodeGenerator::codegenObjectOperand(ExprAST& expr, const ClassInfo& expected, bool& owned) {
+    owned = false;
+    const auto* identifier = dynamic_cast<const IdentifierExprAST*>(&expr);
+    const bool borrowed = (dynamic_cast<ThisExprAST*>(&expr) && CurrentThis)
+        || (identifier && getNamedValue(identifier->getName()) && findObjectVariable(identifier->getName()));
+    if (borrowed) {
+        const ClassInfo* actual = objectClassOf(expr);
+        if (!actual || !checkConvertible(*actual, expected)) {
+            return nullptr;
+        }
+        return identifier ? loadVariable(identifier->getName(), true) : CurrentThis;
+    }
+    owned = true;
+    return codegenObjectValue(expr, expected);
+}
+
+// `Name.<drop>(this)`, which the last release of an object of the class runs:
+// releases the objects in the class's fields in reverse declaration order,
+// then those of its superclass's fields.
+bool CodeGenerator::codegenDropFunction(ClassAST& node, const ClassInfo& info) {
+    llvm::Function* function = info.drop;
+    function->getArg(0)->setName("this");
+    Builder.SetInsertPoint(llvm::BasicBlock::Create(TheContext, "entry", function));
+    const auto& fields = node.getFields();
+    for (auto field = fields.rbegin(); field != fields.rend(); ++field) {
+        const ClassInfo::Field& layout = info.fields.at((*field)->getName());
+        if (layout.objectClass && !layout.isStatic()) {
+            llvm::Value* pointer = instanceFieldPointer(function->getArg(0), (*field)->getName(), layout);
+            emitRelease(Builder.CreateLoad(Builder.getPtrTy(), pointer, (*field)->getName() + ".val"));
+        }
+    }
+    if (info.superclass->drop) {
+        Builder.CreateCall(info.superclass->drop, {function->getArg(0)});
+    }
+    Builder.CreateRetVoid();
+    return !llvm::verifyFunction(*function, &llvm::errs());
 }
 
 // The vtable of the class of `object`, from its header.
@@ -3967,6 +4147,10 @@ llvm::Value* CodeGenerator::visit(SuperCallStmtAST&) {
 // variable, field, parameter or return value of that class, or the object a
 // member is used through. See checkConvertible. Objects are only
 // generated here, so the code for primitive values never sees one.
+//
+// The result is a reference of its own: `new` and calls make one, and the
+// object of a variable, field or `this` is retained. Whoever uses it stores
+// it (see storeObject), passes it on, or releases it.
 llvm::Value* CodeGenerator::codegenObjectValue(ExprAST& expr, const ClassInfo& expected) {
     if (auto* newExpr = dynamic_cast<NewExprAST*>(&expr)) {
         auto created = Classes.find(newExpr->getClassName());
@@ -3988,20 +4172,33 @@ llvm::Value* CodeGenerator::codegenObjectValue(ExprAST& expr, const ClassInfo& e
     }
 
     if (dynamic_cast<ThisExprAST*>(&expr)) {
+        emitRetain(CurrentThis);
         return CurrentThis;
     }
     if (const auto* identifier = dynamic_cast<const IdentifierExprAST*>(&expr)) {
-        return loadVariable(identifier->getName(), true);
+        llvm::Value* object = loadVariable(identifier->getName(), true);
+        if (object) {
+            emitRetain(object);
+        }
+        return object;
     }
     if (auto* member = dynamic_cast<MemberExprAST*>(&expr)) {
         const ClassInfo* owner = nullptr;
         llvm::Value* object = nullptr;
-        if (!codegenMemberOwner(*member->getOperand(), owner, object)) {
+        bool owned = false;
+        if (!codegenMemberOwner(*member->getOperand(), owner, object, owned)) {
             return nullptr;
         }
         const ClassInfo::Field* field = object ? findInstanceField(*owner, member->getMember())
                                                : findStaticField(owner->name, member->getMember());
-        return field ? loadField(*owner, object, member->getMember(), *field, true) : nullptr;
+        llvm::Value* value = field ? loadField(*owner, object, member->getMember(), *field, true) : nullptr;
+        if (value) {
+            emitRetain(value); // before the owner goes, which may release the field
+        }
+        if (owned) {
+            emitRelease(object);
+        }
+        return value;
     }
     return codegenCall(static_cast<CallExprAST&>(expr), true, true); // objectClassOf knows no other expressions
 }
@@ -4019,14 +4216,21 @@ llvm::Value* CodeGenerator::codegenObjectEquality(BinaryExprAST& node, const Cla
         return logError(("Cannot compare objects of classes '" + leftClass->name + "' and '" + rightClass->name
                          + "': neither is a subclass of the other, so they are never the same object").c_str());
     }
-    llvm::Value* left = codegenObjectValue(*node.getLHS(), *leftClass);
-    llvm::Value* right = left ? codegenObjectValue(*node.getRHS(), *rightClass) : nullptr;
+    bool leftOwned = false;
+    bool rightOwned = false;
+    llvm::Value* left = codegenObjectOperand(*node.getLHS(), *leftClass, leftOwned);
+    llvm::Value* right = left ? codegenObjectOperand(*node.getRHS(), *rightClass, rightOwned) : nullptr;
     if (!right) {
         return nullptr;
     }
     llvm::Value* result = node.getOp() == BinaryExprAST::EQUAL ? Builder.CreateICmpEQ(left, right, "same")
                                                                  : Builder.CreateICmpNE(left, right, "different");
     setValuePrimitiveKind(result, PrimitiveTypeAST::BOOL);
+    for (auto [operand, owned] : {std::pair{left, leftOwned}, std::pair{right, rightOwned}}) {
+        if (owned) {
+            emitRelease(operand);
+        }
+    }
     return result;
 }
 
@@ -4114,9 +4318,12 @@ bool CodeGenerator::memberOwnerOf(ExprAST& operand, const ClassInfo*& owner, boo
 }
 
 // For `operand.member`: the class whose member it is, and the object it is
-// used through, generated here; null when `operand` names the class. Reports
-// an error if `operand` is neither an object nor a class.
-bool CodeGenerator::codegenMemberOwner(ExprAST& operand, const ClassInfo*& owner, llvm::Value*& object) {
+// used through, generated here; null when `operand` names the class. With
+// `owned`, the object is a reference of its own, which the caller releases
+// after using the member (see codegenObjectOperand). Reports an error if
+// `operand` is neither an object nor a class.
+bool CodeGenerator::codegenMemberOwner(ExprAST& operand, const ClassInfo*& owner, llvm::Value*& object, bool& owned) {
+    owned = false;
     if (dynamic_cast<SuperExprAST*>(&operand)) {
         if (!CurrentThis) {
             logError(InSuperArguments ? "The arguments of super(...) can't use 'super': the object isn't set up yet"
@@ -4142,7 +4349,7 @@ bool CodeGenerator::codegenMemberOwner(ExprAST& operand, const ClassInfo*& owner
     }
     object = nullptr;
     if (!isClassName) {
-        object = codegenObjectValue(operand, *owner);
+        object = codegenObjectOperand(operand, *owner, owned);
         return object != nullptr;
     }
     return true;
@@ -4187,12 +4394,17 @@ llvm::Value* CodeGenerator::visit(MemberExprAST& node) {
     bool isClassName = false;
     if (memberOwnerOf(*node.getOperand(), owner, isClassName)) {
         llvm::Value* object = nullptr;
-        if (!isClassName && !(object = codegenObjectValue(*node.getOperand(), *owner))) {
+        bool owned = false;
+        if (!isClassName && !(object = codegenObjectOperand(*node.getOperand(), *owner, owned))) {
             return nullptr;
         }
         const ClassInfo::Field* field = isClassName ? findStaticField(owner->name, node.getMember())
                                                     : findInstanceField(*owner, node.getMember());
-        return field ? loadField(*owner, object, node.getMember(), *field) : nullptr;
+        llvm::Value* value = field ? loadField(*owner, object, node.getMember(), *field) : nullptr;
+        if (owned) {
+            emitRelease(object);
+        }
+        return value;
     }
 
     const auto* identifier = dynamic_cast<const IdentifierExprAST*>(node.getOperand());
@@ -4512,6 +4724,9 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
     std::vector<llvm::Type*> fieldTypes = info.superclass->type->elements().vec();
     info.vtableFunctions = info.superclass->vtableFunctions; // overrides replace their entries
     info.vtableFunctions[0] = llvm::cast<llvm::Constant>(createStrLiteral(info.name));
+    info.drop = llvm::Function::Create(llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false),
+                                       llvm::Function::ExternalLinkage, info.name + ".<drop>", TheModule.get());
+    info.vtableFunctions[1] = info.drop;
     unsigned staticFieldCount = 0;
     for (const auto& field : node.getFields()) {
         if (!checkTypeExists(field->getType(), "field '" + info.name + "." + field->getName() + "'")) {
@@ -4844,7 +5059,11 @@ llvm::Function* CodeGenerator::codegenFieldInitializers(ClassAST& node, const Cl
         if (!value) {
             return nullptr;
         }
-        Builder.CreateStore(value, fieldPointer(field->getName(), layout));
+        if (layout.objectClass) {
+            storeObject(fieldPointer(field->getName(), layout), value);
+        } else {
+            Builder.CreateStore(value, fieldPointer(field->getName(), layout));
+        }
     }
 
     Builder.CreateRetVoid();
@@ -4951,13 +5170,18 @@ bool CodeGenerator::codegenProgram(std::vector<std::unique_ptr<ClassAST>>& class
     // its constructor does nothing. It holds the pointer to the vtable.
     ClassInfo& object = Classes["Object"];
     object.name = "Object";
-    object.type = llvm::StructType::create(TheContext, {Builder.getPtrTy()}, "class.Object");
+    object.type = llvm::StructType::create(TheContext, {Builder.getPtrTy(), Builder.getInt64Ty()}, "class.Object");
     object.constructors.push_back({nullptr, nullptr, &object});
     TypeNameMethod = std::make_unique<MethodImplAST>(Access::Public, std::make_unique<PrimitiveTypeAST>(PrimitiveTypeAST::STR),
                                                      "typeName", std::vector<std::unique_ptr<TypedIdentifierAST>>{},
                                                      std::vector<std::unique_ptr<StmtAST>>{}, false, true);
     object.methods["typeName"].push_back({nullptr, TypeNameMethod.get(), &object, 0});
     object.vtableFunctions.push_back(llvm::cast<llvm::Constant>(createStrLiteral("Object")));
+    // Object has no fields to release, so its drop function does nothing.
+    llvm::Function* objectDrop = llvm::Function::Create(llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false),
+                                                        llvm::Function::InternalLinkage, "Object.<drop>", TheModule.get());
+    llvm::IRBuilder<>(llvm::BasicBlock::Create(TheContext, "entry", objectDrop)).CreateRetVoid();
+    object.vtableFunctions.push_back(objectDrop);
     createVtable(object);
 
     // Every class exists before any member is declared, so members can have
@@ -5000,7 +5224,7 @@ llvm::Value* CodeGenerator::visit(ClassAST& node) {
     const ClassInfo& info = Classes.at(node.getName());
     ScopedValue<const ClassInfo*> classGuard(CurrentClass, &info);
 
-    if (!codegenZeroFields(node, info) || !codegenFieldInitializers(node, info, true)) {
+    if (!codegenZeroFields(node, info) || !codegenDropFunction(node, info) || !codegenFieldInitializers(node, info, true)) {
         return nullptr;
     }
     llvm::Function* instanceInitializers = codegenFieldInitializers(node, info, false);

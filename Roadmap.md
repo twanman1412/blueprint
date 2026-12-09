@@ -43,7 +43,7 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 - [x] **Reference Equality:** `==` on objects compares identity (it becomes `Object`'s `Eq<self>` in v1.5); `typeName()` on objects (primitive values get it with Typed Primitives in v1.5).
 
 ### v0.3.0: Memory & Safety
-- [ ] **Reference Counting:** Atomic retain/release, with immediate destruction at count zero; fields are released in reverse declaration order.
+- [x] **Reference Counting:** Atomic retain/release, with immediate destruction at count zero; fields are released in reverse declaration order.
 - [ ] **Destructors:** `~Name()` syntax in classes, automatic invocation, subclass-before-superclass order.
 - [ ] **Explicit Destructor Calls:** `obj.~Name()` runs the destructor once; objects of classes with a destructor carry a "destroyed" flag, and later method calls abort (a contract violation from v1.2).
 - [ ] **Cycle Collector:** Background reclamation of unreachable reference cycles.

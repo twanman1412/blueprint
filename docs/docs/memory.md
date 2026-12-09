@@ -18,7 +18,15 @@ When an object's reference count reaches zero, BluePrint follows this destructio
 2. **Release the references held by its fields** (in reverse declaration order). Each referenced object's count drops, and those that reach zero are destroyed in turn
 3. **Deallocate the object's memory**
 
-This ensures proper cleanup order and prevents resource leaks.
+This ensures proper cleanup order and prevents resource leaks. In a subclass, the fields it declares are released before those it inherits.
+
+### When References Go
+
+A reference is held by a variable, a parameter, a field, or an expression whose value is still being used. Each one goes at a fixed point:
+
+- **Variables and parameters** at the end of their scope: the end of their block, or a `return`, `break` or `continue` that leaves it.
+- **Fields** when they are assigned another object, and when their object is destroyed. A static field keeps its object until it is assigned again.
+- **Temporaries** as soon as the expression is done with them: `new Buffer(64).size()` destroys the buffer right after the call, and so does a call whose returned object nobody keeps.
 
 ### Reference Counting
 
