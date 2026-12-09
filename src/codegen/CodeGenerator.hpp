@@ -38,6 +38,8 @@ public:
     llvm::Value* visit(CallExprAST& node);
     llvm::Value* visit(NewExprAST& node);
     llvm::Value* visit(ThisExprAST& node);
+    llvm::Value* visit(SuperExprAST& node);
+    llvm::Value* visit(SuperCallStmtAST& node);
 
     // Visitor methods for statement AST nodes
     llvm::Value* visit(VarDeclStmtAST& node);
@@ -123,23 +125,34 @@ private:
             // The class of the object the field holds; null for a primitive
             // field, whose `kind` is then its type.
             const ClassInfo* objectClass = nullptr;
+            const ClassInfo* owner = nullptr; // the class that declares it
             bool isStatic() const { return global != nullptr; }
         };
         struct Method {
-            llvm::Function* function = nullptr;
+            llvm::Function* function = nullptr; // null for Object's constructor, which does nothing
             const MethodImplAST* ast = nullptr; // null for an implicit constructor
+            const ClassInfo* owner = nullptr; // the class that declares it
             bool isStatic() const { return ast->getIsStatic(); }
             // An implicit constructor is public.
             Access access() const { return ast ? ast->getAccess() : Access::Public; }
         };
         std::string name;
         bool isApplication = false;
+        bool isAbstract = false;
+        // Every class but Object has one: Object when it lists none. Its
+        // fields come first in `type`, so an object of this class is also
+        // one of the superclass.
+        const ClassInfo* superclass = nullptr;
+        // The fields and the object's layout, including inherited fields;
+        // null until declareClassMembers has run.
         llvm::StructType* type = nullptr;
         llvm::Function* staticInitializer = nullptr;
+        // The members the class declares itself; see lookupField and
+        // lookupMethod for inherited ones.
         std::map<std::string, Field> fields;
         std::map<std::string, Method> methods;
-        // `Name.<new>(this, params)`: runs the field initializers, then the
-        // constructor's body.
+        // `Name.<new>(this, params)`: runs the superclass's constructor, the
+        // field initializers, then the constructor's body.
         Method constructor;
     };
     std::map<std::string, ClassInfo> Classes;
@@ -157,6 +170,9 @@ private:
     // are initialized, of the instance fields otherwise.
     size_t VisibleFieldCount = SIZE_MAX;
     bool VisibleFieldsAreStatic = false;
+    // While the arguments of super(...) are generated: they can't use the
+    // object, which isn't set up yet.
+    bool InSuperArguments = false;
 
     // Helper function for logging errors
     llvm::Value* logError(const char* str);
@@ -236,7 +252,12 @@ private:
     const ClassInfo::Field* lookupField(const ClassInfo& owner, const std::string& name) const;
     const ClassInfo::Method* lookupMethod(const ClassInfo& owner, const std::string& name) const;
     bool checkConvertible(const ClassInfo& actual, const ClassInfo& expected);
-    llvm::Value* instanceFieldPointer(const ClassInfo& owner, llvm::Value* object, const std::string& name,
+    static bool isSubclassOf(const ClassInfo* subclass, const ClassInfo& superclass);
+    std::string codeWithoutObject() const;
+    bool resolveSupertypes(ClassAST& node, ClassInfo& info);
+    bool declareClassAndSuperclasses(ClassInfo& info, std::map<std::string, ClassAST*>& declarations);
+    bool codegenSuperConstructorCall(const ClassInfo& info, const SuperCallStmtAST* call);
+    llvm::Value* instanceFieldPointer(llvm::Value* object, const std::string& name,
                                       const ClassInfo::Field& field);
     llvm::Value* codegenObjectValue(ExprAST& expr, const ClassInfo& expected);
     const ClassInfo* objectClassOf(ExprAST& expr);

@@ -36,6 +36,8 @@ std::unordered_map<std::string, Token> Lexer::keywords = {
     {"class", tok_class},
     {"new",   tok_new},
     {"this",  tok_this},
+    {"super", tok_super},
+    {"abstract", tok_abstract},
     
     // Control flow
     {"if", tok_if}, 

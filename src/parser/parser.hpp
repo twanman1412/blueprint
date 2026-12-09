@@ -55,6 +55,7 @@ class Parser {
 		std::unique_ptr<StmtAST> parseSimpleStatementRest(std::unique_ptr<ExprAST> expr);
 		std::unique_ptr<StmtAST> parseSimpleStatementEnd(std::unique_ptr<ExprAST> expr);
 		std::unique_ptr<CallExprAST> parseCallRest(std::unique_ptr<ExprAST> receiver, const std::string& name);
+		std::unique_ptr<ExprAST> parseSuperRest();
 		bool parseArguments(const std::string& callee, std::vector<std::unique_ptr<ExprAST>>& args);
 		std::unique_ptr<StmtAST> parseReturnStatement();
 		std::unique_ptr<TypeAST> parseVariableType();

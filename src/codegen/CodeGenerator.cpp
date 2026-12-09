@@ -1234,17 +1234,43 @@ const CodeGenerator::ClassInfo::Field* CodeGenerator::findField(const std::strin
     return lookupField(*CurrentClass, name);
 }
 
-// The field `name` of class `owner`, or null if it has none. Reports nothing:
-// see findInstanceField and findStaticField.
+// The field `name` of class `owner`, declared there or inherited, or null if
+// it has none. Reports nothing: see findInstanceField and findStaticField.
 const CodeGenerator::ClassInfo::Field* CodeGenerator::lookupField(const ClassInfo& owner, const std::string& name) const {
-    auto field = owner.fields.find(name);
-    return field == owner.fields.end() ? nullptr : &field->second;
+    for (const ClassInfo* info = &owner; info; info = info->superclass) {
+        auto field = info->fields.find(name);
+        if (field != info->fields.end()) {
+            return &field->second;
+        }
+    }
+    return nullptr;
 }
 
-// The method `name` of class `owner`, or null if it has none.
+// The method `name` of class `owner`, declared there or inherited, or null if
+// it has none.
 const CodeGenerator::ClassInfo::Method* CodeGenerator::lookupMethod(const ClassInfo& owner, const std::string& name) const {
-    auto method = owner.methods.find(name);
-    return method == owner.methods.end() ? nullptr : &method->second;
+    for (const ClassInfo* info = &owner; info; info = info->superclass) {
+        auto method = info->methods.find(name);
+        if (method != info->methods.end()) {
+            return &method->second;
+        }
+    }
+    return nullptr;
+}
+
+// Whether `subclass` is `superclass` or inherits from it.
+bool CodeGenerator::isSubclassOf(const ClassInfo* subclass, const ClassInfo& superclass) {
+    for (; subclass; subclass = subclass->superclass) {
+        if (subclass == &superclass) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The code being generated, when it has no object: for error messages.
+std::string CodeGenerator::codeWithoutObject() const {
+    return InSuperArguments ? "the arguments of super(...)" : "a static method or static field initializer";
 }
 
 // The static field `ClassName.name`; reports an error and returns null if
@@ -1261,10 +1287,10 @@ const CodeGenerator::ClassInfo::Field* CodeGenerator::findStaticField(const std:
         return nullptr;
     }
     if (!field->isStatic()) {
-        logError(("Field '" + className + "." + name + "' is not static, so it needs an object").c_str());
+        logError(("Field '" + field->owner->name + "." + name + "' is not static, so it needs an object").c_str());
         return nullptr;
     }
-    if (!checkAccess(owner->second, field->access, "Field '" + className + "." + name + "'")) {
+    if (!checkAccess(*field->owner, field->access, "Field '" + field->owner->name + "." + name + "'")) {
         return nullptr;
     }
     return field;
@@ -1277,15 +1303,15 @@ llvm::Value* CodeGenerator::fieldPointer(const std::string& name, const ClassInf
         return field.global;
     }
     if (!CurrentThis) {
-        return logError(("Field '" + name + "' is not static, so a static method or static field initializer can't use it").c_str());
+        return logError(("Field '" + name + "' is not static, so " + codeWithoutObject() + " can't use it").c_str());
     }
-    return instanceFieldPointer(*CurrentClass, CurrentThis, name, field);
+    return instanceFieldPointer(CurrentThis, name, field);
 }
 
-// Where the instance field `field` of `object`, of class `owner`, is stored.
-llvm::Value* CodeGenerator::instanceFieldPointer(const ClassInfo& owner, llvm::Value* object, const std::string& name,
-                                                 const ClassInfo::Field& field) {
-    return Builder.CreateStructGEP(owner.type, object, field.index, name + ".ptr");
+// Where the instance field `field` of `object` is stored. The fields of the
+// class that declares it start every subclass's object the same way.
+llvm::Value* CodeGenerator::instanceFieldPointer(llvm::Value* object, const std::string& name, const ClassInfo::Field& field) {
+    return Builder.CreateStructGEP(field.owner->type, object, field.index, name + ".ptr");
 }
 
 // The instance field `name` of class `owner`; reports an error and returns
@@ -1296,12 +1322,12 @@ const CodeGenerator::ClassInfo::Field* CodeGenerator::findInstanceField(const Cl
         logError(("Class '" + owner.name + "' has no field '" + name + "'").c_str());
         return nullptr;
     }
+    const std::string fullName = field->owner->name + "." + name;
     if (field->isStatic()) {
-        logError(("Field '" + owner.name + "." + name + "' is static, so it is used through its class: "
-                  + owner.name + "." + name).c_str());
+        logError(("Field '" + fullName + "' is static, so it is used through its class: " + fullName).c_str());
         return nullptr;
     }
-    if (!checkAccess(owner, field->access, "Field '" + owner.name + "." + name + "'")) {
+    if (!checkAccess(*field->owner, field->access, "Field '" + fullName + "'")) {
         return nullptr;
     }
     return field;
@@ -1315,11 +1341,11 @@ const CodeGenerator::ClassInfo* CodeGenerator::findObjectVariable(const std::str
 }
 
 // Whether the code being generated can use a member of class `owner` with
-// `access`; reports an error if not. `member` describes it, as "Field 'C.x'".
-// Without inheritance, a protected member is only usable in its own class,
-// like a private one.
+// `access`; reports an error if not. `owner` is the class that declares the
+// member, and `member` describes it, as "Field 'C.x'".
 bool CodeGenerator::checkAccess(const ClassInfo& owner, Access access, const std::string& member) {
-    if (access == Access::Public || CurrentClass == &owner) {
+    if (access == Access::Public || CurrentClass == &owner
+        || (access == Access::Protected && isSubclassOf(CurrentClass, owner))) {
         return true;
     }
     logError((member + " is " + (access == Access::Private ? "private, so only class '" + owner.name + "' can use it"
@@ -1337,9 +1363,9 @@ bool CodeGenerator::checkAccess(const ClassInfo& owner, Access access, const std
 // field, however it names them: `b`, `this.b` or `ClassName.b`.
 llvm::Value* CodeGenerator::loadField(const ClassInfo& owner, llvm::Value* object, const std::string& name,
                                       const ClassInfo::Field& field, bool objectAllowed) {
-    const std::string fullName = owner.name + "." + name;
+    const std::string fullName = field.owner->name + "." + name;
     const bool ofObjectBeingInitialized = field.isStatic() || object == CurrentThis;
-    if (&owner == CurrentClass && ofObjectBeingInitialized && field.isStatic() == VisibleFieldsAreStatic
+    if (field.owner == CurrentClass && ofObjectBeingInitialized && field.isStatic() == VisibleFieldsAreStatic
         && field.index >= VisibleFieldCount) {
         return logError(("Field '" + name + "' is read in a field initializer before it is initialized").c_str());
     }
@@ -1349,9 +1375,9 @@ llvm::Value* CodeGenerator::loadField(const ClassInfo& owner, llvm::Value* objec
     llvm::Value* pointer = field.global;
     if (!field.isStatic()) {
         if (!object) {
-            return logError(("Field '" + name + "' is not static, so a static method or static field initializer can't use it").c_str());
+            return logError(("Field '" + name + "' is not static, so " + codeWithoutObject() + " can't use it").c_str());
         }
-        pointer = instanceFieldPointer(owner, object, name, field);
+        pointer = instanceFieldPointer(object, name, field);
     }
     if (field.objectClass) {
         llvm::Value* reference = Builder.CreateLoad(Builder.getPtrTy(), pointer, name + ".val");
@@ -1386,6 +1412,9 @@ llvm::Value* CodeGenerator::loadVariable(const std::string& name, bool objectAll
     }
 
     if (const ClassInfo::Field* field = findField(name)) {
+        if (!checkAccess(*field->owner, field->access, "Field '" + field->owner->name + "." + name + "'")) {
+            return nullptr;
+        }
         return loadField(*CurrentClass, CurrentThis, name, *field, objectAllowed);
     }
 
@@ -2631,7 +2660,7 @@ llvm::Value* CodeGenerator::visit(AssignmentStmtAST& node) {
         if (!field) {
             return nullptr;
         }
-        target = object ? instanceFieldPointer(*owner, object, owner->name + "." + name, *field) : field->global;
+        target = object ? instanceFieldPointer(object, field->owner->name + "." + name, *field) : field->global;
         targetClass = field->objectClass;
         variableKind = field->kind;
     } else if (llvm::AllocaInst* variable = getNamedValue(name)) {
@@ -2641,6 +2670,9 @@ llvm::Value* CodeGenerator::visit(AssignmentStmtAST& node) {
             return logError("Assignment to a variable that is not a primitive value");
         }
     } else if (const ClassInfo::Field* field = findField(name)) {
+        if (!checkAccess(*field->owner, field->access, "Field '" + field->owner->name + "." + name + "'")) {
+            return nullptr;
+        }
         target = fieldPointer(name, *field);
         if (!target) {
             return nullptr;
@@ -3401,8 +3433,8 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
         return logError(("Class '" + owner->name + "' has no method '" + node.getName() + "'").c_str());
     }
 
-    const std::string methodName = owner->name + "." + node.getName();
-    if (!checkAccess(*owner, method->access(), "Method '" + methodName + "'")) {
+    const std::string methodName = method->owner->name + "." + node.getName();
+    if (!checkAccess(*method->owner, method->access(), "Method '" + methodName + "'")) {
         return nullptr;
     }
     const bool isStatic = method->isStatic();
@@ -3414,7 +3446,7 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
         return logError(("Method '" + methodName + "' is not static, so it needs an object").c_str());
     }
     if (!isStatic && !object) {
-        return logError(("Method '" + methodName + "' is not static, so a static method or static field initializer can't call it").c_str());
+        return logError(("Method '" + methodName + "' is not static, so " + codeWithoutObject() + " can't call it").c_str());
     }
 
     const MethodImplAST& declaration = *method->ast;
@@ -3533,11 +3565,20 @@ llvm::Value* CodeGenerator::codegenMethodBody(MethodImplAST& node, llvm::Functio
         }
         ++argumentIterator;
     }
+    // A constructor starts with the superclass's constructor, then the field
+    // initializers.
+    size_t firstStatement = 0;
     if (fieldInitializer) {
+        const auto* superCall = node.getBody().empty() ? nullptr : dynamic_cast<const SuperCallStmtAST*>(node.getBody()[0].get());
+        firstStatement = superCall ? 1 : 0;
+        if (!codegenSuperConstructorCall(*CurrentClass, superCall)) {
+            return nullptr;
+        }
         Builder.CreateCall(fieldInitializer, {CurrentThis});
     }
 
-    for (const auto& statement : node.getBody()) {
+    for (size_t i = firstStatement; i < node.getBody().size(); ++i) {
+        const auto& statement = node.getBody()[i];
         if (!statement->codegen(*this) && !isCurrentBlockTerminated()) {
             return nullptr;
         }
@@ -3581,6 +3622,9 @@ llvm::Value* CodeGenerator::codegenNew(NewExprAST& node) {
         return logError(("Unknown class '" + node.getClassName() + "'").c_str());
     }
     const ClassInfo& info = objectClass->second;
+    if (info.isAbstract) {
+        return logError(("Class '" + info.name + "' is abstract, so it can't be created with new").c_str());
+    }
     if (!checkAccess(info, info.constructor.access(), "The constructor of class '" + info.name + "'")) {
         return nullptr;
     }
@@ -3597,16 +3641,30 @@ llvm::Value* CodeGenerator::codegenNew(NewExprAST& node) {
     if (!codegenArguments("The constructor of class '" + info.name + "'", params, node.getArgs(), arguments)) {
         return nullptr;
     }
-    Builder.CreateCall(info.constructor.function, arguments);
+    if (info.constructor.function) {
+        Builder.CreateCall(info.constructor.function, arguments);
+    }
     return object;
 }
 
 // `this` outside the places an object can go so far.
 llvm::Value* CodeGenerator::visit(ThisExprAST&) {
     if (!CurrentThis) {
-        return logError("'this' only exists in instance methods, constructors and instance field initializers");
+        return logError(InSuperArguments ? "The arguments of super(...) can't use 'this': the object isn't set up yet"
+                                         : "'this' only exists in instance methods, constructors and instance field initializers");
     }
     return reportObjectValue("'this'", *CurrentClass);
+}
+
+// `super` other than as the receiver of a call, which the parser prevents.
+llvm::Value* CodeGenerator::visit(SuperExprAST&) {
+    return logError("'super' can only call a method of the superclass: super.method(...)");
+}
+
+// `super(args);` anywhere but at the start of a constructor, where
+// codegenMethodBody generates it.
+llvm::Value* CodeGenerator::visit(SuperCallStmtAST&) {
+    return logError("super(...) can only be the first statement of a constructor");
 }
 
 // Generates `expr` for a place that holds an object of class `expected`: a
@@ -3622,7 +3680,7 @@ llvm::Value* CodeGenerator::codegenObjectValue(ExprAST& expr, const ClassInfo& e
         return codegenNew(*newExpr);
     }
     if (dynamic_cast<ThisExprAST*>(&expr) && !CurrentThis) {
-        return logError("'this' only exists in instance methods, constructors and instance field initializers");
+        return visit(static_cast<ThisExprAST&>(expr)); // reports where 'this' doesn't exist
     }
 
     const ClassInfo* actual = objectClassOf(expr);
@@ -3653,9 +3711,9 @@ llvm::Value* CodeGenerator::codegenObjectValue(ExprAST& expr, const ClassInfo& e
 }
 
 // Whether an object of class `actual` can go where one of class `expected`
-// is needed; reports an error if not. Classes must match exactly.
+// is needed: the same class or a superclass. Reports an error if not.
 bool CodeGenerator::checkConvertible(const ClassInfo& actual, const ClassInfo& expected) {
-    if (&actual == &expected) {
+    if (isSubclassOf(&actual, expected)) {
         return true;
     }
     logError(("Cannot convert " + actual.name + " to " + expected.name).c_str());
@@ -3708,6 +3766,11 @@ const CodeGenerator::ClassInfo* CodeGenerator::objectClassOf(ExprAST& expr) {
 // of it. A variable or field hides a class of the same name. Generates no
 // code; false if `operand` is neither.
 bool CodeGenerator::memberOwnerOf(ExprAST& operand, const ClassInfo*& owner, bool& isClassName) {
+    if (dynamic_cast<SuperExprAST*>(&operand)) {
+        owner = CurrentClass ? CurrentClass->superclass : nullptr;
+        isClassName = false;
+        return owner != nullptr;
+    }
     if (const auto* identifier = dynamic_cast<const IdentifierExprAST*>(&operand)) {
         if (!getNamedValue(identifier->getName()) && !findField(identifier->getName())) {
             auto named = Classes.find(identifier->getName());
@@ -3728,6 +3791,16 @@ bool CodeGenerator::memberOwnerOf(ExprAST& operand, const ClassInfo*& owner, boo
 // used through, generated here; null when `operand` names the class. Reports
 // an error if `operand` is neither an object nor a class.
 bool CodeGenerator::codegenMemberOwner(ExprAST& operand, const ClassInfo*& owner, llvm::Value*& object) {
+    if (dynamic_cast<SuperExprAST*>(&operand)) {
+        if (!CurrentThis) {
+            logError(InSuperArguments ? "The arguments of super(...) can't use 'super': the object isn't set up yet"
+                                      : "'super' only exists in instance methods, constructors and instance field initializers");
+            return false;
+        }
+        owner = CurrentClass->superclass;
+        object = CurrentThis;
+        return true;
+    }
     bool isClassName = false;
     if (!memberOwnerOf(operand, owner, isClassName)) {
         if (const auto* identifier = dynamic_cast<const IdentifierExprAST*>(&operand)) {
@@ -3995,11 +4068,60 @@ llvm::Constant* CodeGenerator::getZeroValue(PrimitiveTypeAST::PrimitiveKind kind
 // initializer, so that method bodies and field initializers can refer to any
 // member of any class. Static fields are globals that start at their zero
 // value.
-bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
-    info.isApplication = std::find(node.getBlueprintNames().begin(), node.getBlueprintNames().end(), "Application")
-        != node.getBlueprintNames().end();
+// Reads the ':' list of a class: a superclass, which must come first (Object
+// without one), and the blueprint Application, the only blueprint so far.
+// A class can't inherit from itself, directly or through other classes.
+bool CodeGenerator::resolveSupertypes(ClassAST& node, ClassInfo& info) {
+    info.isAbstract = node.getIsAbstract();
+    info.superclass = &Classes.at("Object");
+    const std::vector<std::string>& names = node.getSupertypeNames();
+    for (size_t i = 0; i < names.size(); ++i) {
+        if (names[i] == "Application") {
+            info.isApplication = true;
+            continue;
+        }
+        auto superclass = Classes.find(names[i]);
+        if (superclass == Classes.end()) {
+            logError(("Unknown class or blueprint '" + names[i] + "' in the ':' list of class '" + info.name + "'").c_str());
+            return false;
+        }
+        if (info.superclass != &Classes.at("Object")) {
+            logError(("Class '" + info.name + "' lists two classes, '" + info.superclass->name + "' and '" + names[i]
+                      + "': a class has at most one superclass").c_str());
+            return false;
+        }
+        if (i != 0) {
+            logError(("Class '" + names[i] + "' must come first in the ':' list of class '" + info.name
+                      + "': a class has at most one superclass, which comes first").c_str());
+            return false;
+        }
+        info.superclass = &superclass->second;
+    }
 
-    std::vector<llvm::Type*> fieldTypes;
+    for (const ClassInfo* ancestor = info.superclass; ancestor; ancestor = ancestor->superclass) {
+        if (ancestor == &info) {
+            logError(("Class '" + info.name + "' inherits from itself").c_str());
+            return false;
+        }
+    }
+    return true;
+}
+
+// Declares the members of a class after those of its superclasses, whose
+// fields start its objects.
+bool CodeGenerator::declareClassAndSuperclasses(ClassInfo& info, std::map<std::string, ClassAST*>& declarations) {
+    if (info.type) {
+        return true; // already declared, or Object
+    }
+    ClassInfo& superclass = Classes.at(info.superclass->name);
+    return declareClassAndSuperclasses(superclass, declarations)
+        && declareClassMembers(*declarations.at(info.name), info);
+}
+
+bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
+    // The superclass's fields come first, so its code finds them at the same
+    // places in an object of this class.
+    std::vector<llvm::Type*> fieldTypes = info.superclass->type->elements().vec();
     unsigned staticFieldCount = 0;
     for (const auto& field : node.getFields()) {
         if (!checkTypeExists(field->getType(), "field '" + info.name + "." + field->getName() + "'")) {
@@ -4013,13 +4135,18 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
             logError(("Field '" + field->getName() + "' is declared twice in class '" + info.name + "'").c_str());
             return false;
         }
+        if (const ClassInfo::Field* inherited = lookupField(*info.superclass, field->getName())) {
+            logError(("Class '" + info.name + "' declares field '" + field->getName() + "', but it already inherits field '"
+                      + inherited->owner->name + "." + field->getName() + "'").c_str());
+            return false;
+        }
         if (field->getIsStatic()) {
             llvm::Constant* zero = objectClass ? llvm::Constant::getNullValue(type) : getZeroValue(kind);
             auto* global = new llvm::GlobalVariable(*TheModule, type, false, llvm::GlobalValue::InternalLinkage,
                                                     zero, info.name + "." + field->getName());
-            info.fields[field->getName()] = {staticFieldCount++, kind, global, field->getAccess(), objectClass};
+            info.fields[field->getName()] = {staticFieldCount++, kind, global, field->getAccess(), objectClass, &info};
         } else {
-            info.fields[field->getName()] = {static_cast<unsigned>(fieldTypes.size()), kind, nullptr, field->getAccess(), objectClass};
+            info.fields[field->getName()] = {static_cast<unsigned>(fieldTypes.size()), kind, nullptr, field->getAccess(), objectClass, &info};
             fieldTypes.push_back(type);
         }
     }
@@ -4032,6 +4159,11 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
         if (info.methods.count(method->getName())) {
             logError(("Method '" + method->getName() + "' is declared twice in class '" + info.name
                       + "'; overloading isn't supported yet").c_str());
+            return false;
+        }
+        if (const ClassInfo::Method* inherited = lookupMethod(*info.superclass, method->getName())) {
+            logError(("Class '" + info.name + "' declares method '" + method->getName() + "', but it already inherits method '"
+                      + inherited->owner->name + "." + method->getName() + "'; overriding isn't supported yet").c_str());
             return false;
         }
 
@@ -4072,7 +4204,7 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
         llvm::FunctionType* functionType = llvm::FunctionType::get(returnType, parameterTypes, false);
         llvm::Function* function = llvm::Function::Create(functionType, llvm::Function::ExternalLinkage,
                                                           methodName, TheModule.get());
-        info.methods[method->getName()] = {function, method.get()};
+        info.methods[method->getName()] = {function, method.get(), &info};
     }
     return declareConstructor(node, info);
 }
@@ -4096,7 +4228,7 @@ bool CodeGenerator::declareConstructor(ClassAST& node, ClassInfo& info) {
     }
     llvm::FunctionType* functionType = llvm::FunctionType::get(Builder.getVoidTy(), parameterTypes, false);
     info.constructor = {llvm::Function::Create(functionType, llvm::Function::ExternalLinkage, info.name + ".<new>", TheModule.get()),
-                        constructor};
+                        constructor, &info};
     return true;
 }
 
@@ -4140,10 +4272,50 @@ bool CodeGenerator::codegenConstructor(ClassAST& node, const ClassInfo& info, ll
     }
     llvm::Function* function = info.constructor.function;
     function->getArg(0)->setName("this");
-    llvm::IRBuilder<> builder(llvm::BasicBlock::Create(TheContext, "entry", function));
-    builder.CreateCall(fieldInitializer, {function->getArg(0)});
-    builder.CreateRetVoid();
+    Builder.SetInsertPoint(llvm::BasicBlock::Create(TheContext, "entry", function));
+    ScopedValue<llvm::Function*> functionGuard(CurrentFunction, function);
+    ScopedValue<llvm::Value*> thisGuard(CurrentThis, function->getArg(0));
+    if (!codegenSuperConstructorCall(info, nullptr)) {
+        return false;
+    }
+    Builder.CreateCall(fieldInitializer, {CurrentThis});
+    Builder.CreateRetVoid();
     return !llvm::verifyFunction(*function, &llvm::errs());
+}
+
+// The start of the constructor of `info`: the superclass's constructor, with
+// the arguments of `call` (a constructor's first statement, `super(args);`),
+// or without arguments when there is no such call. The arguments can't use
+// the object, whose fields aren't set up yet.
+bool CodeGenerator::codegenSuperConstructorCall(const ClassInfo& info, const SuperCallStmtAST* call) {
+    const ClassInfo& superclass = *info.superclass;
+    const std::string callee = "The constructor of class '" + superclass.name + "'";
+    if (!checkAccess(superclass, superclass.constructor.access(), callee)) {
+        return false;
+    }
+    static const std::vector<std::unique_ptr<TypedIdentifierAST>> noParams;
+    static const std::vector<std::unique_ptr<ExprAST>> noArgs;
+    const auto& params = superclass.constructor.ast ? superclass.constructor.ast->getParams() : noParams;
+    if (!call && !params.empty()) {
+        const std::string start = info.constructor.ast ? "The constructor of class '" + info.name + "' must start with super(...)"
+                                                       : "Class '" + info.name + "' needs a constructor that starts with super(...)";
+        logError((start + ": the constructor of class '" + superclass.name + "' takes " + std::to_string(params.size())
+                  + " argument(s)").c_str());
+        return false;
+    }
+
+    std::vector<llvm::Value*> arguments = {CurrentThis};
+    {
+        ScopedValue<llvm::Value*> thisGuard(CurrentThis, nullptr);
+        ScopedValue<bool> superGuard(InSuperArguments, true);
+        if (!codegenArguments(callee, params, call ? call->getArgs() : noArgs, arguments)) {
+            return false;
+        }
+    }
+    if (superclass.constructor.function) {
+        Builder.CreateCall(superclass.constructor.function, arguments);
+    }
+    return true;
 }
 
 // The field initializers of a class. For instance fields, `Name.<init>(this)`
@@ -4301,17 +4473,34 @@ bool CodeGenerator::codegenApplicationEntry(const std::vector<std::unique_ptr<Cl
 }
 
 bool CodeGenerator::codegenProgram(std::vector<std::unique_ptr<ClassAST>>& classes) {
+    // Object, the root of every class, is built in: it has no members, and
+    // its constructor does nothing.
+    ClassInfo& object = Classes["Object"];
+    object.name = "Object";
+    object.type = llvm::StructType::create(TheContext, {}, "class.Object");
+
     // Every class exists before any member is declared, so members can have
     // the type of any class.
+    std::map<std::string, ClassAST*> declarations;
     for (const auto& classAST : classes) {
+        if (classAST->getName() == "Object") {
+            logError("Class 'Object' is built in, so it can't be declared");
+            return false;
+        }
         if (Classes.count(classAST->getName())) {
             logError(("Class '" + classAST->getName() + "' is declared twice").c_str());
             return false;
         }
         Classes[classAST->getName()].name = classAST->getName();
+        declarations[classAST->getName()] = classAST.get();
     }
     for (const auto& classAST : classes) {
-        if (!declareClassMembers(*classAST, Classes.at(classAST->getName()))) {
+        if (!resolveSupertypes(*classAST, Classes.at(classAST->getName()))) {
+            return false;
+        }
+    }
+    for (const auto& classAST : classes) {
+        if (!declareClassAndSuperclasses(Classes.at(classAST->getName()), declarations)) {
             return false;
         }
     }

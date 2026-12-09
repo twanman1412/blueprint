@@ -150,6 +150,23 @@ std::unique_ptr<StmtAST> Parser::parseStatement() {
         return parseSimpleStatementEnd(parsePostfixExpression(parsePrimaryExpression()));
     }
 
+    // super(args); or super.method(args)...;
+    if (currentToken == tok_super) {
+        if (lexer.getNextToken() != '(') {
+            return parseSimpleStatementEnd(parsePostfixExpression(parseSuperRest()));
+        }
+        std::vector<std::unique_ptr<ExprAST>> args;
+        if (!parseArguments("super", args)) {
+            return nullptr;
+        }
+        if (lexer.getCurrentToken() != ';') {
+            std::cerr << "Error: Expected ';' after super(...)." << std::endl;
+            return nullptr;
+        }
+        lexer.getNextToken();
+        return std::make_unique<SuperCallStmtAST>(std::move(args));
+    }
+
     std::cerr << "Error: Unknown statement starting token." << std::endl;
     return nullptr;
 }

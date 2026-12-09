@@ -28,6 +28,12 @@ std::unique_ptr<ExprAST> Parser::parsePrimaryExpression() {
 		case tok_this:
 			lexer.getNextToken();
 			return std::make_unique<ThisExprAST>();
+		case tok_super:
+			if (lexer.getNextToken() == '(') {
+				std::cerr << "Error: super(...) can only be the first statement of a constructor." << std::endl;
+				return nullptr;
+			}
+			return parseSuperRest();
 		case tok_str_literal:
 			return parseStrValue();
 		case tok_new:
@@ -60,6 +66,20 @@ std::unique_ptr<ExprAST> Parser::parseIdentifierRest(const std::string& name) {
 		return std::make_unique<IndexExprAST>(name, std::move(indexExpr));
 	}
 	return std::make_unique<IdentifierExprAST>(name);
+}
+
+// The rest of `super.method(args)`, starting at the '.' after `super`.
+std::unique_ptr<ExprAST> Parser::parseSuperRest() {
+	if (lexer.getCurrentToken() != '.' || lexer.getNextToken() != tok_identifier) {
+		std::cerr << "Error: Expected '.method(...)' after 'super'." << std::endl;
+		return nullptr;
+	}
+	const std::string method = lexer.getIdentifierName();
+	if (lexer.getNextToken() != '(') {
+		std::cerr << "Error: Expected '(' after 'super." << method << "': super only calls methods of the superclass." << std::endl;
+		return nullptr;
+	}
+	return parseCallRest(std::make_unique<SuperExprAST>(), method);
 }
 
 std::unique_ptr<IntegerExprAST> Parser::parseIntegerValue() {

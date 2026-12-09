@@ -275,6 +275,20 @@ class CallStmtAST : public StmtAST {
         std::unique_ptr<CallExprAST> call;
 };
 
+// `super(args);`: runs the superclass's constructor. Only the first statement
+// of a constructor.
+class SuperCallStmtAST : public StmtAST {
+    public:
+        SuperCallStmtAST(std::vector<std::unique_ptr<ExprAST>> args);
+        ~SuperCallStmtAST() override;
+
+        const std::vector<std::unique_ptr<ExprAST>> &getArgs() const { return args; }
+        llvm::Value *codegen(CodeGenerator& generator) override;
+
+    private:
+        std::vector<std::unique_ptr<ExprAST>> args;
+};
+
 class BreakStmtAST : public StmtAST {
     public:
         llvm::Value *codegen(CodeGenerator& generator) override;

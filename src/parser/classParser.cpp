@@ -4,10 +4,14 @@
 #include "parser.hpp"
 #include "../lexer/tokens.hpp"
 
-// class Name [: Application] { <fields, methods and a constructor> }
+// [abstract] class Name [: Superclass, Application] { <fields, methods and a constructor> }
 std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 	Parser::logln("Parsing Class Definition...");
 
+	const bool isAbstract = lexer.getCurrentToken() == tok_abstract;
+	if (isAbstract) {
+		lexer.getNextToken();
+	}
 	if (lexer.getCurrentToken() != tok_class) {
 		std::cerr << "Error: Expected 'class' keyword." << std::endl;
 		return nullptr;
@@ -19,9 +23,8 @@ std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 	}
 	const std::string className = lexer.getIdentifierName();
 
-	// The ':' list. Application is the only name it can hold until
-	// inheritance and blueprints exist.
-	std::vector<std::string> blueprintNames;
+	// The ':' list. The code generator checks what its names are.
+	std::vector<std::string> supertypeNames;
 	int16_t currentToken = lexer.getNextToken();
 	if (currentToken == ':') {
 		do {
@@ -29,13 +32,7 @@ std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 				std::cerr << "Error: Expected a class or blueprint name in the ':' list of class '" << className << "'." << std::endl;
 				return nullptr;
 			}
-			const std::string name = lexer.getIdentifierName();
-			if (name != "Application") {
-				std::cerr << "Error: Unknown class or blueprint '" << name << "' in the ':' list of class '" << className
-				          << "'; only Application exists so far." << std::endl;
-				return nullptr;
-			}
-			blueprintNames.push_back(name);
+			supertypeNames.push_back(lexer.getIdentifierName());
 			currentToken = lexer.getNextToken();
 		} while (currentToken == ',');
 	}
@@ -61,7 +58,7 @@ std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 
 	// The current token stays on the closing '}': the top-level loop moves past it.
 	return std::make_unique<ClassAST>(className, std::move(fields), std::move(methodImpls), std::move(constructor),
-	                                  std::move(blueprintNames));
+	                                  std::move(supertypeNames), isAbstract);
 }
 
 // One member: `[public] [static] T name(params) { body }`, a field

@@ -95,6 +95,13 @@ class ThisExprAST : public ExprAST {
         llvm::Value *codegen(CodeGenerator& generator) override;
 };
 
+// `super` in `super.method(args)`: the current object, with the method looked
+// up from the superclass and called without dispatch. Only a call's receiver.
+class SuperExprAST : public ExprAST {
+    public:
+        llvm::Value *codegen(CodeGenerator& generator) override;
+};
+
 // `new ClassName(args)`: a new object, set up by the class's constructor.
 class NewExprAST : public ExprAST {
     public:

@@ -101,6 +101,49 @@ class Person {
     }
 }
 
+// Inheritance: a class extends at most one class (Object when it lists none),
+// which comes first in its ':' list.
+abstract class Shape {                       // abstract: only subclasses can be created
+    public str name;
+    protected i32 sides;
+    public static i32 created;
+
+    protected Shape(str name, i32 sides) {   // protected: subclasses can call it
+        this.name = name;
+        this.sides = sides;
+        created = created + 1;
+    }
+
+    public i32 getSides() {
+        return sides;
+    }
+}
+
+class Square : Shape {
+    public i32 size;
+    i32 corners = sides;                     // the superclass's constructor has run first
+
+    public Square(i32 size) {
+        super("square", 4);                  // the first statement of a constructor
+        this.size = size;
+    }
+
+    public i32 outline() {
+        return size * sides + corners - super.getSides(); // inherited fields and methods
+    }
+}
+
+// Superclasses can be declared after their subclasses.
+class Cube : Square {
+    public Cube() {
+        super(3);
+    }
+
+    public i32 volume() {
+        return size * size * size;
+    }
+}
+
 // Declared after its use in Classes: classes can refer to each other in any order.
 class MathUtil {
     public static i32 calls;
@@ -240,6 +283,18 @@ class Classes : Application {
         DefaultLogger.log(ann.wallet.coins);  // 100
         DefaultLogger.log(shared.coins);      // 6: the old wallet is unchanged
         DefaultLogger.log(Person.nobody.friend.name);           // nobody
+
+        // inheritance: a subclass object can go where its superclass is expected
+        Square square = new Square(5);
+        DefaultLogger.log(square.name);       // square: an inherited field
+        DefaultLogger.log(square.outline());  // 20
+        Shape shape = new Cube();
+        DefaultLogger.log(shape.getSides());  // 4: an inherited method
+        Cube cube = new Cube();
+        DefaultLogger.log(cube.volume());     // 27
+        DefaultLogger.log(cube.outline());    // 12
+        Object anything = cube;               // every class is an Object
+        DefaultLogger.log(Cube.created);      // 3: static fields are inherited too
 
         // the command-line arguments, without the program name
         DefaultLogger.log(args.length);       // 0 when run without arguments

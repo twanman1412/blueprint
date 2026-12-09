@@ -12,8 +12,7 @@
 class CodeGenerator;
 
 // Where a member can be used from: private members only in their own class,
-// protected ones also in its subclasses (once inheritance exists), public
-// ones everywhere. A member without an access modifier is private.
+// protected ones also in its subclasses, public ones everywhere. A member without an access modifier is private.
 enum class Access {
 	Private,
 	Protected,
@@ -73,21 +72,25 @@ class MethodImplAST {
 
 // A class. Its constructor is a void method named after the class; without
 // one (null), the class has an implicit constructor without parameters.
+// `supertypeNames` is its ':' list: the superclass, if any, comes first.
+// An abstract class can't be created with `new`.
 class ClassAST : public ProgramAST {
 	public:
 		ClassAST(const std::string &name,
 				std::vector<std::unique_ptr<FieldDeclAST>> fields,
 				std::vector<std::unique_ptr<MethodImplAST>> methodImpls,
 				std::unique_ptr<MethodImplAST> constructor,
-				std::vector<std::string> blueprintNames = {})
+				std::vector<std::string> supertypeNames = {},
+				bool isAbstract = false)
 			: name(name), fields(std::move(fields)), methodImpls(std::move(methodImpls)), constructor(std::move(constructor)),
-			  blueprintNames(std::move(blueprintNames)) {}
+			  supertypeNames(std::move(supertypeNames)), isAbstract(isAbstract) {}
 
 		const std::string &getName() const { return name; }
 		const std::vector<std::unique_ptr<FieldDeclAST>> &getFields() const { return fields; }
 		const std::vector<std::unique_ptr<MethodImplAST>> &getMethodImpls() const { return methodImpls; }
 		MethodImplAST *getConstructor() const { return constructor.get(); }
-		const std::vector<std::string> &getBlueprintNames() const { return blueprintNames; }
+		const std::vector<std::string> &getSupertypeNames() const { return supertypeNames; }
+		bool getIsAbstract() const { return isAbstract; }
 		llvm::Value *codegen(CodeGenerator& generator) override;
 
 	private:
@@ -95,6 +98,7 @@ class ClassAST : public ProgramAST {
 		std::vector<std::unique_ptr<FieldDeclAST>> fields;
 		std::vector<std::unique_ptr<MethodImplAST>> methodImpls;
 		std::unique_ptr<MethodImplAST> constructor;
-		std::vector<std::string> blueprintNames;
+		std::vector<std::string> supertypeNames;
+		bool isAbstract;
 };
 

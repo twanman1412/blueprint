@@ -299,9 +299,11 @@ class ClassName : SuperClass, BlueprintName1, BlueprintName2 {
 }
 ```
 
-A class extends at most one other class (implicitly `Object`) and can implement any number of blueprints. The superclass, if any, must come **first** in the `:` list. A class that leaves a blueprint method unimplemented must be declared `abstract`, and cannot be instantiated. There are no `abstract` methods: the unimplemented methods are the ones its blueprints specify.
+A class extends at most one other class (implicitly `Object`) and can implement any number of blueprints. The superclass, if any, must come **first** in the `:` list. A class that leaves a blueprint method unimplemented must be declared `abstract`, and cannot be instantiated. Any other class can be declared `abstract` too, so that only its subclasses are created. There are no `abstract` methods: the unimplemented methods are the ones its blueprints specify.
 
-- **Visibility.** Members without an access modifier are `private`. Methods that implement a blueprint method are `public`, like the blueprint method.
+- **Visibility.** Members without an access modifier are `private`. `protected` members can also be used in subclasses. Methods that implement a blueprint method are `public`, like the blueprint method.
+- **Constructors.** A constructor first runs the superclass's constructor: `super(args);` as its first statement, or else the superclass's constructor without arguments, which it must then have. The arguments of `super(...)` can't use `this`, because the object isn't set up yet. The field initializers run next, then the rest of the body. A class without a constructor has an implicit one without parameters, which works the same way.
+- **Inherited members.** A subclass inherits every field and method, static ones included, but private members can only be used by the class that declares them. A subclass can't declare a field with the name of an inherited one. `super.method(args)` calls the superclass's method, without dispatch.
 - **Dispatch.** All instance methods are virtual: a call through a `Shape` reference runs the override of the object's class. A `final` method cannot be overridden and a `final` class cannot be extended. An override of a `pure` method must itself be `pure`.
 - **Overloading.** A class may have several methods with the same name and different parameter types. A call picks an exact match first, then a match that needs one lossless widening per argument. If more than one candidate remains, the call is ambiguous and a compile error. A literal argument takes the parameter's type if it fits.
 - **Parameters.** There are no default parameter values, named arguments or varargs. Pass an array instead of varargs: `ArrayList.of({1, 2, 3})`.

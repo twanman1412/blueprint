@@ -64,6 +64,10 @@ llvm::Value *ThisExprAST::codegen(CodeGenerator& generator) {
     return generator.visit(*this);
 }
 
+llvm::Value *SuperExprAST::codegen(CodeGenerator& generator) {
+    return generator.visit(*this);
+}
+
 llvm::Value *NewExprAST::codegen(CodeGenerator& generator) {
     return generator.visit(*this);
 }

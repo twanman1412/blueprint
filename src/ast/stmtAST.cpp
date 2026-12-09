@@ -73,3 +73,10 @@ CallStmtAST::~CallStmtAST() = default;
 llvm::Value *CallStmtAST::codegen(CodeGenerator& generator) {
     return generator.visit(*this);
 }
+
+SuperCallStmtAST::SuperCallStmtAST(std::vector<std::unique_ptr<ExprAST>> args) : args(std::move(args)) {}
+SuperCallStmtAST::~SuperCallStmtAST() = default;
+
+llvm::Value *SuperCallStmtAST::codegen(CodeGenerator& generator) {
+    return generator.visit(*this);
+}
