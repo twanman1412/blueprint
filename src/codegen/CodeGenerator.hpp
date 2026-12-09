@@ -111,6 +111,15 @@ private:
     // The destruction state of an object of a class with a destructor.
     enum DestructionState : uint8_t { Alive = 0, Destroying = 1, Destroyed = 2 };
 
+    struct ClassInfo;
+    // What the declared type of a variable, field, parameter or method result
+    // is: an object of `objectClass`, or else a primitive value of `kind`
+    // (VOID for a method without a result).
+    struct ValueType {
+        const ClassInfo* objectClass = nullptr;
+        PrimitiveTypeAST::PrimitiveKind kind = PrimitiveTypeAST::VOID;
+    };
+
     struct JumpTargets {
         llvm::BasicBlock* breakBlock;
         llvm::BasicBlock* continueBlock;
@@ -357,6 +366,7 @@ private:
     bool codegenMemberOwner(ExprAST& operand, const ClassInfo*& owner, llvm::Value*& object, bool& owned);
     llvm::Value* reportObjectValue(const std::string& what, const ClassInfo& objectClass);
     const ClassInfo* classOfType(const TypeAST* type) const;
+    ValueType valueTypeOf(const TypeAST* type) const;
     bool checkTypeExists(const TypeAST* type, const std::string& where);
     llvm::Value* codegenNew(NewExprAST& node);
     llvm::Value* codegenWithExpectedType(ExprAST& expr, PrimitiveTypeAST::PrimitiveKind kind);

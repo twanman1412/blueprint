@@ -3574,9 +3574,9 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
         return logError(("Method '" + methodName + "' is not static, so " + codeWithoutObject() + " can't call it").c_str());
     }
 
-    const MethodImplAST& declaration = *method->ast;
-    const ClassInfo* returnClass = classOfType(declaration.getReturnType());
-    const bool returnsVoid = !returnClass && getPrimitiveType(declaration.getReturnType())->getKind() == PrimitiveTypeAST::VOID;
+    const ValueType result = valueTypeOf(method->ast->getReturnType());
+    const ClassInfo* returnClass = result.objectClass;
+    const bool returnsVoid = !returnClass && result.kind == PrimitiveTypeAST::VOID;
     if (valueUsed && returnsVoid) {
         return logError(("Method '" + methodName + "' returns void, so its call has no value").c_str());
     }
@@ -3633,7 +3633,7 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
     if (!returnsVoid) {
         call->setName(node.getName() + ".result");
         if (!returnClass) {
-            setValuePrimitiveKind(call, getPrimitiveType(declaration.getReturnType())->getKind());
+            setValuePrimitiveKind(call, result.kind);
         }
     }
     return call;
@@ -3865,10 +3865,11 @@ llvm::Value* CodeGenerator::visit(MethodImplAST& node) {
 // parameter of an instance method is the object it runs on. A constructor
 // passes its class's `fieldInitializer`, which runs before the body.
 llvm::Value* CodeGenerator::codegenMethodBody(MethodImplAST& node, llvm::Function* function, llvm::Function* fieldInitializer) {
-    const ClassInfo* returnClass = classOfType(node.getReturnType());
+    const ValueType result = valueTypeOf(node.getReturnType());
+    const ClassInfo* returnClass = result.objectClass;
     std::optional<PrimitiveTypeAST::PrimitiveKind> returnKind;
     if (!returnClass) {
-        returnKind = getPrimitiveType(node.getReturnType())->getKind();
+        returnKind = result.kind;
     }
 
     llvm::BasicBlock* entryBlock = llvm::BasicBlock::Create(TheContext, "entry", function);
@@ -4538,6 +4539,18 @@ bool CodeGenerator::codegenMemberOwner(ExprAST& operand, const ClassInfo*& owner
     return true;
 }
 
+// What a declared type of a value means: see ValueType. Not for arrays.
+CodeGenerator::ValueType CodeGenerator::valueTypeOf(const TypeAST* type) const {
+    ValueType valueType;
+    if ((valueType.objectClass = classOfType(type))) {
+        return valueType;
+    }
+    if (const PrimitiveTypeAST* primitiveType = getPrimitiveType(type)) {
+        valueType.kind = primitiveType->getKind();
+    }
+    return valueType;
+}
+
 // The class a type names, or null for any other type.
 const CodeGenerator::ClassInfo* CodeGenerator::classOfType(const TypeAST* type) const {
     const auto* classType = dynamic_cast<const ClassTypeAST*>(type);
@@ -4931,8 +4944,9 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
             return false;
         }
         // An object field starts as null: see loadField.
-        const ClassInfo* objectClass = classOfType(field->getType());
-        const PrimitiveTypeAST::PrimitiveKind kind = objectClass ? PrimitiveTypeAST::VOID : getPrimitiveType(field->getType())->getKind();
+        const ValueType fieldType = valueTypeOf(field->getType());
+        const ClassInfo* objectClass = fieldType.objectClass;
+        const PrimitiveTypeAST::PrimitiveKind kind = fieldType.kind;
         llvm::Type* type = getLLVMType(field->getType());
         if (info.fields.count(field->getName())) {
             logError(("Field '" + field->getName() + "' is declared twice in class '" + info.name + "'").c_str());
