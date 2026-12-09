@@ -194,6 +194,7 @@ private:
     std::pair<llvm::Value*, llvm::Value*> encodeChar(llvm::Value* character);
     llvm::Value* convertToStr(llvm::Value* value);
     bool codegenLoopBody(StmtAST& body, llvm::BasicBlock* breakBlock, llvm::BasicBlock* continueBlock);
+    bool codegenInScope(StmtAST& statement);
     llvm::Value* codegenCountingLoop(const std::string& name,
                                      llvm::Type* variableType,
                                      PrimitiveTypeAST::PrimitiveKind variableKind,

@@ -2627,7 +2627,9 @@ llvm::Value* CodeGenerator::visit(AssignmentStmtAST& node) {
     return assignedValue;
 }
 
+// A block ends the scope of the variables declared in it.
 llvm::Value* CodeGenerator::visit(BlockStmtAST& node) {
+    VariableScopeGuard scope(*this);
     llvm::Value* lastValue = llvm::ConstantInt::getTrue(TheContext); // an empty block succeeds
     for (const auto& statement : node.getStatements()) {
         lastValue = statement->codegen(*this);
@@ -2797,8 +2799,9 @@ llvm::Value* CodeGenerator::visit(IfStmtAST& node) {
 
     Builder.CreateCondBr(conditionValue, thenBlock, elseBlock ? elseBlock : mergeBlock);
 
+    // Each branch is a scope of its own, even without braces.
     Builder.SetInsertPoint(thenBlock);
-    if (!node.getThenStmt()->codegen(*this) && !isCurrentBlockTerminated()) {
+    if (!codegenInScope(*node.getThenStmt())) {
         return nullptr;
     }
     if (!isCurrentBlockTerminated()) {
@@ -2807,7 +2810,7 @@ llvm::Value* CodeGenerator::visit(IfStmtAST& node) {
 
     if (node.getElseStmt()) {
         Builder.SetInsertPoint(elseBlock);
-        if (!node.getElseStmt()->codegen(*this) && !isCurrentBlockTerminated()) {
+        if (!codegenInScope(*node.getElseStmt())) {
             return nullptr;
         }
         if (!isCurrentBlockTerminated()) {
@@ -2836,7 +2839,15 @@ llvm::Value* CodeGenerator::codegenCondition(ExprAST& condition, const char* con
 
 bool CodeGenerator::codegenLoopBody(StmtAST& body, llvm::BasicBlock* breakBlock, llvm::BasicBlock* continueBlock) {
     ScopedPush<JumpTargets> targets(JumpTargetStack, JumpTargets{breakBlock, continueBlock});
-    return body.codegen(*this) || isCurrentBlockTerminated();
+    return codegenInScope(body);
+}
+
+// Generates `statement` in a scope of its own, so variables it declares (even
+// without braces, as in `if (c) i32 x = 1;`) end with it. Returns false on an
+// error.
+bool CodeGenerator::codegenInScope(StmtAST& statement) {
+    VariableScopeGuard scope(*this);
+    return statement.codegen(*this) || isCurrentBlockTerminated();
 }
 
 llvm::Value* CodeGenerator::visit(WhileStmtAST& node) {
@@ -3244,7 +3255,9 @@ llvm::Value* CodeGenerator::visit(SwitchStmtAST& node) {
     }
 
     // Emit the sections in source order; one without `break` falls through.
+    // The sections share one scope, which ends with the switch.
     ScopedPush<JumpTargets> targets(JumpTargetStack, JumpTargets{endBlock, nullptr});
+    VariableScopeGuard scope(*this);
     for (size_t i = 0; i < sections.size(); i++) {
         Builder.SetInsertPoint(sectionBlocks[i]);
         for (const auto& statement : sections[i].statements) {

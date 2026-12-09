@@ -21,5 +21,19 @@ class DemoApplication : Application {
         } else {
             DefaultLogger.log(false);
         }
+
+        // A variable lives until the end of its block, so sibling blocks can
+        // each declare their own.
+        if (cond) {
+            i32 inner = 1;
+            DefaultLogger.log(inner);   // 1: cond is true
+        } else {
+            char inner = 'n';
+            DefaultLogger.log(inner);
+        }
+        {
+            bool inner = true;
+            DefaultLogger.log(inner);   // true
+        }
     }
 }

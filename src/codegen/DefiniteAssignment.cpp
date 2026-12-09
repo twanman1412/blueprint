@@ -40,8 +40,8 @@ public:
 
     // Follows `statement` from `in`. `locals` are the variables in scope,
     // which hide fields; a declaration adds to them. As in the code generator,
-    // only loops end the scope of the variables declared in them: a variable
-    // declared in a block, branch or switch section stays visible after it.
+    // blocks, branches, loop bodies and switch bodies end the scope of the
+    // variables declared in them.
     Flow run(const StmtAST& statement, const Flow& in, std::set<std::string>& locals) {
         if (!in.reachable) {
             return in;
@@ -59,11 +59,12 @@ public:
             return out;
         }
         if (const auto* block = dynamic_cast<const BlockStmtAST*>(&statement)) {
-            return runSequence(block->getStatements(), in, locals);
+            std::set<std::string> blockLocals = locals;
+            return runSequence(block->getStatements(), in, blockLocals);
         }
         if (const auto* ifStatement = dynamic_cast<const IfStmtAST*>(&statement)) {
-            const Flow thenFlow = run(*ifStatement->getThenStmt(), in, locals);
-            const Flow elseFlow = ifStatement->getElseStmt() ? run(*ifStatement->getElseStmt(), in, locals) : in;
+            const Flow thenFlow = runInScope(*ifStatement->getThenStmt(), in, locals);
+            const Flow elseFlow = ifStatement->getElseStmt() ? runInScope(*ifStatement->getElseStmt(), in, locals) : in;
             return merge(thenFlow, elseFlow);
         }
         if (const auto* whileStatement = dynamic_cast<const WhileStmtAST*>(&statement)) {
@@ -138,6 +139,12 @@ private:
     std::vector<std::vector<Flow>*> breakTargets;
     std::vector<std::vector<Flow>*> continueTargets;
 
+    // A statement in a scope of its own, like a branch or a loop body.
+    Flow runInScope(const StmtAST& statement, const Flow& in, const std::set<std::string>& locals) {
+        std::set<std::string> scopeLocals = locals;
+        return run(statement, in, scopeLocals);
+    }
+
     // A loop leaves with the flow of a skipped body (unless the body always
     // runs first, as in a do-while) or of a `break`. Its variables end with it.
     Flow runLoop(const StmtAST& body, const Flow& in, const std::set<std::string>& locals, bool bodyRunsFirst) {
@@ -145,8 +152,7 @@ private:
         std::vector<Flow> continues;
         breakTargets.push_back(&breaks);
         continueTargets.push_back(&continues);
-        std::set<std::string> bodyLocals = locals;
-        Flow bodyEnd = run(body, in, bodyLocals);
+        Flow bodyEnd = runInScope(body, in, locals);
         breakTargets.pop_back();
         continueTargets.pop_back();
 
@@ -165,7 +171,8 @@ private:
 
     // Each section is entered from its labels or by falling through from the
     // section before it. Without a default, no section may run.
-    Flow runSwitch(const SwitchStmtAST& node, const Flow& in, std::set<std::string>& locals) {
+    Flow runSwitch(const SwitchStmtAST& node, const Flow& in, const std::set<std::string>& outerLocals) {
+        std::set<std::string> locals = outerLocals; // the sections share one scope
         std::vector<Flow> breaks;
         breakTargets.push_back(&breaks);
         Flow fallThrough = unreachable();
