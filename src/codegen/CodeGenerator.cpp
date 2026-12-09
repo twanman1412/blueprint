@@ -3855,8 +3855,11 @@ llvm::Value* CodeGenerator::codegenMethodBody(MethodImplAST& node, llvm::Functio
 
 // `new ClassName(args)` outside the places an object can go so far.
 llvm::Value* CodeGenerator::visit(NewExprAST& node) {
-    return logError(("'new " + node.getClassName() + "(...)' can only initialize or be assigned to a variable of class '"
-                     + node.getClassName() + "' so far").c_str());
+    auto objectClass = Classes.find(node.getClassName());
+    if (objectClass == Classes.end()) {
+        return logError(("Unknown class '" + node.getClassName() + "'").c_str());
+    }
+    return reportObjectValue("'new " + node.getClassName() + "(...)'", objectClass->second);
 }
 
 // `new ClassName(args)`: allocates the object, then runs the constructor on
