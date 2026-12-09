@@ -233,6 +233,9 @@ private:
     const ClassInfo* findObjectVariable(const std::string& name) const;
     bool checkAccess(const ClassInfo& owner, Access access, const std::string& member);
     const ClassInfo::Field* findInstanceField(const ClassInfo& owner, const std::string& name);
+    const ClassInfo::Field* lookupField(const ClassInfo& owner, const std::string& name) const;
+    const ClassInfo::Method* lookupMethod(const ClassInfo& owner, const std::string& name) const;
+    bool checkConvertible(const ClassInfo& actual, const ClassInfo& expected);
     llvm::Value* instanceFieldPointer(const ClassInfo& owner, llvm::Value* object, const std::string& name,
                                       const ClassInfo::Field& field);
     llvm::Value* codegenObjectValue(ExprAST& expr, const ClassInfo& expected);

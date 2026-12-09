@@ -1231,8 +1231,20 @@ const CodeGenerator::ClassInfo::Field* CodeGenerator::findField(const std::strin
     if (!CurrentClass) {
         return nullptr;
     }
-    auto it = CurrentClass->fields.find(name);
-    return it == CurrentClass->fields.end() ? nullptr : &it->second;
+    return lookupField(*CurrentClass, name);
+}
+
+// The field `name` of class `owner`, or null if it has none. Reports nothing:
+// see findInstanceField and findStaticField.
+const CodeGenerator::ClassInfo::Field* CodeGenerator::lookupField(const ClassInfo& owner, const std::string& name) const {
+    auto field = owner.fields.find(name);
+    return field == owner.fields.end() ? nullptr : &field->second;
+}
+
+// The method `name` of class `owner`, or null if it has none.
+const CodeGenerator::ClassInfo::Method* CodeGenerator::lookupMethod(const ClassInfo& owner, const std::string& name) const {
+    auto method = owner.methods.find(name);
+    return method == owner.methods.end() ? nullptr : &method->second;
 }
 
 // The static field `ClassName.name`; reports an error and returns null if
@@ -1243,19 +1255,19 @@ const CodeGenerator::ClassInfo::Field* CodeGenerator::findStaticField(const std:
         logError(("Unknown class '" + className + "'").c_str());
         return nullptr;
     }
-    auto field = owner->second.fields.find(name);
-    if (field == owner->second.fields.end()) {
+    const ClassInfo::Field* field = lookupField(owner->second, name);
+    if (!field) {
         logError(("Class '" + className + "' has no field '" + name + "'").c_str());
         return nullptr;
     }
-    if (!field->second.isStatic()) {
+    if (!field->isStatic()) {
         logError(("Field '" + className + "." + name + "' is not static, so it needs an object").c_str());
         return nullptr;
     }
-    if (!checkAccess(owner->second, field->second.access, "Field '" + className + "." + name + "'")) {
+    if (!checkAccess(owner->second, field->access, "Field '" + className + "." + name + "'")) {
         return nullptr;
     }
-    return &field->second;
+    return field;
 }
 
 // Where a field of the current object, or a static field, is stored. An
@@ -1279,20 +1291,20 @@ llvm::Value* CodeGenerator::instanceFieldPointer(const ClassInfo& owner, llvm::V
 // The instance field `name` of class `owner`; reports an error and returns
 // null if it has no such field, or only a static one.
 const CodeGenerator::ClassInfo::Field* CodeGenerator::findInstanceField(const ClassInfo& owner, const std::string& name) {
-    auto field = owner.fields.find(name);
-    if (field == owner.fields.end()) {
+    const ClassInfo::Field* field = lookupField(owner, name);
+    if (!field) {
         logError(("Class '" + owner.name + "' has no field '" + name + "'").c_str());
         return nullptr;
     }
-    if (field->second.isStatic()) {
+    if (field->isStatic()) {
         logError(("Field '" + owner.name + "." + name + "' is static, so it is used through its class: "
                   + owner.name + "." + name).c_str());
         return nullptr;
     }
-    if (!checkAccess(owner, field->second.access, "Field '" + owner.name + "." + name + "'")) {
+    if (!checkAccess(owner, field->access, "Field '" + owner.name + "." + name + "'")) {
         return nullptr;
     }
-    return &field->second;
+    return field;
 }
 
 // The class of the object a local variable or parameter holds, or null if it
@@ -3384,16 +3396,16 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
     if (!owner) {
         return logError(("Call of '" + node.getName() + "' outside of a class").c_str());
     }
-    auto method = owner->methods.find(node.getName());
-    if (method == owner->methods.end()) {
+    const ClassInfo::Method* method = lookupMethod(*owner, node.getName());
+    if (!method) {
         return logError(("Class '" + owner->name + "' has no method '" + node.getName() + "'").c_str());
     }
 
     const std::string methodName = owner->name + "." + node.getName();
-    if (!checkAccess(*owner, method->second.access(), "Method '" + methodName + "'")) {
+    if (!checkAccess(*owner, method->access(), "Method '" + methodName + "'")) {
         return nullptr;
     }
-    const bool isStatic = method->second.isStatic();
+    const bool isStatic = method->isStatic();
     if (isStatic && node.getReceiver() && !throughClass) {
         return logError(("Method '" + methodName + "' is static, so it is called through its class: "
                          + methodName + "(...)").c_str());
@@ -3405,7 +3417,7 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
         return logError(("Method '" + methodName + "' is not static, so a static method or static field initializer can't call it").c_str());
     }
 
-    const MethodImplAST& declaration = *method->second.ast;
+    const MethodImplAST& declaration = *method->ast;
     const ClassInfo* returnClass = classOfType(declaration.getReturnType());
     const bool returnsVoid = !returnClass && getPrimitiveType(declaration.getReturnType())->getKind() == PrimitiveTypeAST::VOID;
     if (valueUsed && returnsVoid) {
@@ -3423,7 +3435,7 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
         return nullptr;
     }
 
-    llvm::CallInst* call = Builder.CreateCall(method->second.function, arguments);
+    llvm::CallInst* call = Builder.CreateCall(method->function, arguments);
     if (!returnsVoid) {
         call->setName(node.getName() + ".result");
         if (!returnClass) {
@@ -3599,12 +3611,13 @@ llvm::Value* CodeGenerator::visit(ThisExprAST&) {
 
 // Generates `expr` for a place that holds an object of class `expected`: a
 // variable, field, parameter or return value of that class, or the object a
-// member is used through. Classes must match exactly. Objects are only
+// member is used through. See checkConvertible. Objects are only
 // generated here, so the code for primitive values never sees one.
 llvm::Value* CodeGenerator::codegenObjectValue(ExprAST& expr, const ClassInfo& expected) {
     if (auto* newExpr = dynamic_cast<NewExprAST*>(&expr)) {
-        if (Classes.count(newExpr->getClassName()) && newExpr->getClassName() != expected.name) {
-            return logError(("Cannot convert " + newExpr->getClassName() + " to " + expected.name).c_str());
+        auto created = Classes.find(newExpr->getClassName());
+        if (created != Classes.end() && !checkConvertible(created->second, expected)) {
+            return nullptr;
         }
         return codegenNew(*newExpr);
     }
@@ -3616,8 +3629,8 @@ llvm::Value* CodeGenerator::codegenObjectValue(ExprAST& expr, const ClassInfo& e
     if (!actual) {
         return logError(("Expected an object of class '" + expected.name + "'").c_str());
     }
-    if (actual != &expected) {
-        return logError(("Cannot convert " + actual->name + " to " + expected.name).c_str());
+    if (!checkConvertible(*actual, expected)) {
+        return nullptr;
     }
 
     if (dynamic_cast<ThisExprAST*>(&expr)) {
@@ -3637,6 +3650,16 @@ llvm::Value* CodeGenerator::codegenObjectValue(ExprAST& expr, const ClassInfo& e
         return field ? loadField(*owner, object, member->getMember(), *field, true) : nullptr;
     }
     return codegenCall(static_cast<CallExprAST&>(expr), true, true); // objectClassOf knows no other expressions
+}
+
+// Whether an object of class `actual` can go where one of class `expected`
+// is needed; reports an error if not. Classes must match exactly.
+bool CodeGenerator::checkConvertible(const ClassInfo& actual, const ClassInfo& expected) {
+    if (&actual == &expected) {
+        return true;
+    }
+    logError(("Cannot convert " + actual.name + " to " + expected.name).c_str());
+    return false;
 }
 
 // The class of the object `expr` evaluates to, or null if it isn't an object
@@ -3664,8 +3687,8 @@ const CodeGenerator::ClassInfo* CodeGenerator::objectClassOf(ExprAST& expr) {
         if (!memberOwnerOf(*member->getOperand(), owner, isClassName)) {
             return nullptr;
         }
-        auto field = owner->fields.find(member->getMember());
-        return field == owner->fields.end() ? nullptr : field->second.objectClass;
+        const ClassInfo::Field* field = lookupField(*owner, member->getMember());
+        return field ? field->objectClass : nullptr;
     }
     if (auto* call = dynamic_cast<CallExprAST*>(&expr)) {
         if (call->getReceiver() && !memberOwnerOf(*call->getReceiver(), owner, isClassName)) {
@@ -3674,8 +3697,8 @@ const CodeGenerator::ClassInfo* CodeGenerator::objectClassOf(ExprAST& expr) {
         if (!owner) {
             return nullptr;
         }
-        auto method = owner->methods.find(call->getName());
-        return method == owner->methods.end() ? nullptr : classOfType(method->second.ast->getReturnType());
+        const ClassInfo::Method* method = lookupMethod(*owner, call->getName());
+        return method ? classOfType(method->ast->getReturnType()) : nullptr;
     }
     return nullptr;
 }
