@@ -105,8 +105,8 @@ std::unique_ptr<ExprAST> Parser::parseUnaryExpression() {
     return parsePostfixExpression(parsePrimaryExpression());
 }
 
-// Member access after a primary expression: `e.member`, or a static call
-// `ClassName.method(args)`. The code generator decides what a member means.
+// Member access after a primary expression: `e.member`, or a call
+// `e.method(args)`. The code generator decides what a member means.
 std::unique_ptr<ExprAST> Parser::parsePostfixExpression(std::unique_ptr<ExprAST> expr) {
     while (expr && lexer.getCurrentToken() == '.') {
         if (lexer.getNextToken() != tok_identifier) {
@@ -116,12 +116,7 @@ std::unique_ptr<ExprAST> Parser::parsePostfixExpression(std::unique_ptr<ExprAST>
         const std::string member = lexer.getIdentifierName();
 
         if (lexer.getNextToken() == '(') {
-            const auto* qualifier = dynamic_cast<const IdentifierExprAST*>(expr.get());
-            if (!qualifier) {
-                std::cerr << "Error: Only static methods can be called with '.' so far, as ClassName." << member << "(...)." << std::endl;
-                return nullptr;
-            }
-            expr = parseCallRest(qualifier->getName(), member);
+            expr = parseCallRest(std::move(expr), member);
             continue;
         }
         expr = std::make_unique<MemberExprAST>(std::move(expr), member);

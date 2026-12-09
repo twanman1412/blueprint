@@ -37,6 +37,7 @@ public:
     llvm::Value* visit(CastExprAST& node);
     llvm::Value* visit(CallExprAST& node);
     llvm::Value* visit(NewExprAST& node);
+    llvm::Value* visit(ThisExprAST& node);
 
     // Visitor methods for statement AST nodes
     llvm::Value* visit(VarDeclStmtAST& node);
@@ -119,6 +120,9 @@ private:
             PrimitiveTypeAST::PrimitiveKind kind;
             llvm::GlobalVariable* global = nullptr; // set for a static field
             Access access = Access::Private;
+            // The class of the object the field holds; null for a primitive
+            // field, whose `kind` is then its type.
+            const ClassInfo* objectClass = nullptr;
             bool isStatic() const { return global != nullptr; }
         };
         struct Method {
@@ -144,8 +148,10 @@ private:
     // (null in static methods and static field initializers).
     const ClassInfo* CurrentClass = nullptr;
     llvm::Value* CurrentThis = nullptr;
-    // The return type of the method being generated; empty outside methods.
+    // The return type of the method being generated: a primitive type, or the
+    // class of the object it returns. Both are empty outside methods.
     std::optional<PrimitiveTypeAST::PrimitiveKind> CurrentReturnKind;
+    const ClassInfo* CurrentReturnClass = nullptr;
     // While field initializers run, only the fields declared before the one
     // being initialized can be read: of the static fields while static ones
     // are initialized, of the instance fields otherwise.
@@ -212,22 +218,30 @@ private:
     const ClassInfo::Field* findField(const std::string& name) const;
     const ClassInfo::Field* findStaticField(const std::string& className, const std::string& name);
     llvm::Value* fieldPointer(const std::string& name, const ClassInfo::Field& field);
-    llvm::Value* loadField(const std::string& name, const ClassInfo::Field& field);
-    llvm::Value* loadVariable(const std::string& name);
+    llvm::Value* loadField(const ClassInfo& owner, llvm::Value* object, const std::string& name,
+                           const ClassInfo::Field& field, bool objectAllowed = false);
+    llvm::Value* loadVariable(const std::string& name, bool objectAllowed = false);
     llvm::StructType* getRuntimeArrayType();
     llvm::Value* runtimeArrayElementPointer(const std::string& name, ExprAST& index);
-    llvm::Value* codegenCall(CallExprAST& node, bool valueUsed);
+    llvm::Value* codegenCall(CallExprAST& node, bool valueUsed, bool objectAllowed = false);
     bool codegenArguments(const std::string& callee, const std::vector<std::unique_ptr<TypedIdentifierAST>>& params,
                           const std::vector<std::unique_ptr<ExprAST>>& args, std::vector<llvm::Value*>& arguments);
     llvm::Value* codegenMethodBody(MethodImplAST& node, llvm::Function* function, llvm::Function* fieldInitializer = nullptr);
     bool declareConstructor(ClassAST& node, ClassInfo& info);
     bool codegenConstructor(ClassAST& node, const ClassInfo& info, llvm::Function* fieldInitializer);
+    std::string describeNoZeroValue(const ClassInfo::Field& field) const;
     const ClassInfo* findObjectVariable(const std::string& name) const;
     bool checkAccess(const ClassInfo& owner, Access access, const std::string& member);
     const ClassInfo::Field* findInstanceField(const ClassInfo& owner, const std::string& name);
     llvm::Value* instanceFieldPointer(const ClassInfo& owner, llvm::Value* object, const std::string& name,
                                       const ClassInfo::Field& field);
     llvm::Value* codegenObjectValue(ExprAST& expr, const ClassInfo& expected);
+    const ClassInfo* objectClassOf(ExprAST& expr);
+    bool memberOwnerOf(ExprAST& operand, const ClassInfo*& owner, bool& isClassName);
+    bool codegenMemberOwner(ExprAST& operand, const ClassInfo*& owner, llvm::Value*& object);
+    llvm::Value* reportObjectValue(const std::string& what, const ClassInfo& objectClass);
+    const ClassInfo* classOfType(const TypeAST* type) const;
+    bool checkTypeExists(const TypeAST* type, const std::string& where);
     llvm::Value* codegenNew(NewExprAST& node);
     llvm::Value* codegenWithExpectedType(ExprAST& expr, PrimitiveTypeAST::PrimitiveKind kind);
     PrimitiveTypeAST::PrimitiveKind inferPrimitiveKind(llvm::Value* value) const;

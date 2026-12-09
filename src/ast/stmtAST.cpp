@@ -7,6 +7,10 @@ llvm::Value *VarDeclStmtAST::codegen(CodeGenerator& generator) {
     return generator.visit(*this);
 }
 
+AssignmentStmtAST::AssignmentStmtAST(std::unique_ptr<ExprAST> object, const std::string &name, std::unique_ptr<ExprAST> value)
+    : object(std::move(object)), name(name), value(std::move(value)) {}
+AssignmentStmtAST::~AssignmentStmtAST() = default;
+
 llvm::Value *AssignmentStmtAST::codegen(CodeGenerator& generator) {
     return generator.visit(*this);
 }

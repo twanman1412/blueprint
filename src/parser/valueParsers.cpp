@@ -23,22 +23,11 @@ std::unique_ptr<ExprAST> Parser::parsePrimaryExpression() {
 			{
 				std::string name = lexer.getIdentifierName();
 				lexer.getNextToken();
-				if (lexer.getCurrentToken() == '(') {
-					return parseCallRest("", name);
-				}
-				if (lexer.getCurrentToken() == '[') {
-					lexer.getNextToken();
-					auto indexExpr = parseExpression();
-					if (!indexExpr) return nullptr;
-					if (lexer.getCurrentToken() != ']') {
-						std::cerr << "Error: Expected ']' after array index." << std::endl;
-						return nullptr;
-					}
-					lexer.getNextToken();
-					return std::make_unique<IndexExprAST>(name, std::move(indexExpr));
-				}
-				return std::make_unique<IdentifierExprAST>(name);
+				return parseIdentifierRest(name);
 			}
+		case tok_this:
+			lexer.getNextToken();
+			return std::make_unique<ThisExprAST>();
 		case tok_str_literal:
 			return parseStrValue();
 		case tok_new:
@@ -50,6 +39,27 @@ std::unique_ptr<ExprAST> Parser::parsePrimaryExpression() {
 			std::cerr << "Token: " << currentToken << std::endl;
 			return nullptr;
 	}
+}
+
+// What follows an identifier `name` that starts an expression, with the
+// current token after it: a call `name(args)`, an element `name[index]`, or
+// else the name itself.
+std::unique_ptr<ExprAST> Parser::parseIdentifierRest(const std::string& name) {
+	if (lexer.getCurrentToken() == '(') {
+		return parseCallRest(nullptr, name);
+	}
+	if (lexer.getCurrentToken() == '[') {
+		lexer.getNextToken();
+		auto indexExpr = parseExpression();
+		if (!indexExpr) return nullptr;
+		if (lexer.getCurrentToken() != ']') {
+			std::cerr << "Error: Expected ']' after array index." << std::endl;
+			return nullptr;
+		}
+		lexer.getNextToken();
+		return std::make_unique<IndexExprAST>(name, std::move(indexExpr));
+	}
+	return std::make_unique<IdentifierExprAST>(name);
 }
 
 std::unique_ptr<IntegerExprAST> Parser::parseIntegerValue() {

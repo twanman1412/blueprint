@@ -55,6 +55,52 @@ class Point {
     public str tag = "p";
 }
 
+// References: objects are passed, returned and stored by reference.
+class Wallet {
+    public i32 coins;
+
+    public Wallet(i32 coins) {
+        this.coins = coins;                  // `this` reaches the field the parameter hides
+    }
+
+    public void give(Wallet other, i32 amount) {
+        coins = coins - amount;
+        other.coins = other.coins + amount;  // changes the caller's object
+    }
+
+    public Wallet richer(Wallet other) {
+        if (other.coins > coins) {
+            return other;
+        }
+        return this;
+    }
+
+    public Wallet self() {
+        return this;
+    }
+}
+
+class Person {
+    public str name;
+    public Wallet wallet;                    // an object has no zero value: the constructor must assign it
+    public Person friend = this;             // an initializer can use `this`
+    public static Person nobody = new Person("nobody", new Wallet(0)); // a static object field needs an initializer
+
+    public Person(str name, Wallet wallet) {
+        this.name = name;
+        this.wallet = wallet;
+    }
+
+    public void befriend(Person other) {
+        friend = other;
+        other.friend = this;
+    }
+
+    public Person getFriend() {
+        return friend;
+    }
+}
+
 // Declared after its use in Classes: classes can refer to each other in any order.
 class MathUtil {
     public static i32 calls;
@@ -176,6 +222,24 @@ class Classes : Application {
         DefaultLogger.log(p.x);               // 8
         DefaultLogger.log(p.tag);             // p
         DefaultLogger.log(makeCount());       // 7: objects can be created in any method
+
+        // references: fields, parameters and return values hold objects
+        Wallet shared = new Wallet(10);
+        Person ann = new Person("Ann", shared);
+        Person bob = new Person("Bob", new Wallet(3));
+        DefaultLogger.log(ann.friend.name);   // Ann: friend starts as the person itself
+        ann.befriend(bob);
+        DefaultLogger.log(ann.friend.name);   // Bob
+        DefaultLogger.log(bob.getFriend().name); // Ann: chains of fields and calls
+        ann.wallet.give(bob.wallet, 4);
+        DefaultLogger.log(shared.coins);      // 6: ann.wallet is the object in shared
+        DefaultLogger.log(bob.wallet.coins);  // 7
+        DefaultLogger.log(ann.wallet.richer(bob.wallet).coins); // 7
+        DefaultLogger.log(new Wallet(5).self().coins);          // 5
+        bob.friend.wallet = new Wallet(100);  // assignment through a chain
+        DefaultLogger.log(ann.wallet.coins);  // 100
+        DefaultLogger.log(shared.coins);      // 6: the old wallet is unchanged
+        DefaultLogger.log(Person.nobody.friend.name);           // nobody
 
         // the command-line arguments, without the program name
         DefaultLogger.log(args.length);       // 0 when run without arguments

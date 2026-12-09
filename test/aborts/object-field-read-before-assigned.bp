@@ -1,0 +1,21 @@
+// expect: Error: Field 'Box.wallet' was read before it was assigned
+// An initializer runs before the constructor's body, so it sees the object
+// field before the constructor assigns it.
+class Wallet {
+    public i32 coins;
+}
+
+class Box {
+    Wallet wallet;
+    i32 first = wallet.coins;
+
+    public Box(Wallet wallet) {
+        this.wallet = wallet;
+    }
+}
+
+class ReadBeforeAssigned : Application {
+    public static void main(str[] args) {
+        Box box = new Box(new Wallet());
+    }
+}

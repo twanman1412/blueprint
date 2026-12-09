@@ -136,49 +136,33 @@ std::unique_ptr<StmtAST> Parser::parseStatement() {
     }
 
     if (currentToken == tok_identifier) {
-        std::string qualifier;
-        std::string name;
-        if (!parseQualifiedName(qualifier, name)) {
-            return nullptr;
-        }
         // `ClassName name = value;` declares a variable of a class type.
-        if (qualifier.empty() && lexer.getCurrentToken() == tok_identifier) {
+        const std::string name = lexer.getIdentifierName();
+        if (lexer.getNextToken() == tok_identifier) {
             const std::string variableName = lexer.getIdentifierName();
             lexer.getNextToken();
             return parseVariableDeclarationRest(std::make_unique<ClassTypeAST>(name), variableName);
         }
+        return parseSimpleStatementEnd(parsePostfixExpression(parseIdentifierRest(name)));
+    }
 
-        std::unique_ptr<StmtAST> statement;
-        if (lexer.getCurrentToken() == '(') {
-            auto call = parseCallRest(qualifier, name);
-            if (!call) {
-                return nullptr;
-            }
-            statement = std::make_unique<CallStmtAST>(std::move(call));
-        } else {
-            statement = parseAssignmentRest(qualifier, name);
-            if (!statement) {
-                return nullptr;
-            }
-        }
-
-        if (lexer.getCurrentToken() != ';') {
-            std::cerr << "Error: Expected ';' after statement starting with '" << name << "'." << std::endl;
-            return nullptr;
-        }
-
-        lexer.getNextToken();
-        return statement;
+    if (currentToken == tok_this || currentToken == tok_new) {
+        return parseSimpleStatementEnd(parsePostfixExpression(parsePrimaryExpression()));
     }
 
     std::cerr << "Error: Unknown statement starting token." << std::endl;
     return nullptr;
 }
 
-// Parses a variable type `T` or `T[]`, starting at the primitive type token.
-// Stops at the token after the type.
+// Parses a variable type `T` or `T[]`, starting at the primitive type token,
+// or a class type `ClassName`. Stops at the token after the type.
 std::unique_ptr<TypeAST> Parser::parseVariableType() {
-    std::unique_ptr<TypeAST> elementType = ParserUtils::getPrimitiveTypeFromToken(lexer.getCurrentToken());
+    std::unique_ptr<TypeAST> elementType;
+    if (lexer.getCurrentToken() == tok_identifier) {
+        elementType = std::make_unique<ClassTypeAST>(lexer.getIdentifierName());
+    } else {
+        elementType = ParserUtils::getPrimitiveTypeFromToken(lexer.getCurrentToken());
+    }
     if (!elementType) {
         std::cerr << "Error: Expected a type." << std::endl;
         return nullptr;
@@ -186,6 +170,10 @@ std::unique_ptr<TypeAST> Parser::parseVariableType() {
 
     if (lexer.getNextToken() != '[') {
         return elementType;
+    }
+    if (dynamic_cast<const ClassTypeAST*>(elementType.get())) {
+        std::cerr << "Error: Arrays of objects aren't supported yet." << std::endl;
+        return nullptr;
     }
 
     if (lexer.getNextToken() != ']') {
@@ -262,78 +250,65 @@ std::unique_ptr<StmtAST> Parser::parseForColonRest(std::unique_ptr<TypeAST> type
                                              rangeToken == tok_range_inclusive, std::move(body));
 }
 
-// Parses `name` or `Qualifier.name`, starting at the first identifier; an
-// unqualified name leaves `qualifier` empty. Moves past the name.
-bool Parser::parseQualifiedName(std::string &qualifier, std::string &name) {
-    name = lexer.getIdentifierName();
-    qualifier.clear();
-    if (lexer.getNextToken() == '.') {
-        if (lexer.getNextToken() != tok_identifier) {
-            std::cerr << "Error: Expected a member name after '" << name << ".'." << std::endl;
-            return false;
-        }
-        qualifier = name;
-        name = lexer.getIdentifierName();
-        lexer.getNextToken();
+// Ends an assignment or call statement whose start (the target, or the
+// call) has been parsed as `expr`: the `= value` of an assignment, then the
+// ';'. Moves past the ';'.
+std::unique_ptr<StmtAST> Parser::parseSimpleStatementEnd(std::unique_ptr<ExprAST> expr) {
+    auto statement = parseSimpleStatementRest(std::move(expr));
+    if (!statement) {
+        return nullptr;
     }
-    return true;
+    if (lexer.getCurrentToken() != ';') {
+        std::cerr << "Error: Expected ';' after statement." << std::endl;
+        return nullptr;
+    }
+    lexer.getNextToken();
+    return statement;
 }
 
-// Parses `name = value`, `Qualifier.name = value` or `name[index] = value`,
-// starting at the identifier. Stops at the token after the value: the caller
-// checks for `;` (or `)` in a for-loop update clause).
-std::unique_ptr<StmtAST> Parser::parseAssignment() {
-    if (lexer.getCurrentToken() != tok_identifier) {
-        std::cerr << "Error: Expected variable name in assignment." << std::endl;
+// Parses an assignment or call statement without its ';' (also a for-loop
+// initializer or update), starting at its first token. Stops at the token
+// after it: the caller checks for ';' or ')'.
+std::unique_ptr<StmtAST> Parser::parseSimpleStatement() {
+    const int16_t currentToken = lexer.getCurrentToken();
+    if (currentToken != tok_identifier && currentToken != tok_this && currentToken != tok_new) {
+        std::cerr << "Error: Expected an assignment or a call." << std::endl;
         return nullptr;
     }
-
-    std::string qualifier;
-    std::string identifierName;
-    if (!parseQualifiedName(qualifier, identifierName)) {
-        return nullptr;
-    }
-    return parseAssignmentRest(qualifier, identifierName);
+    return parseSimpleStatementRest(parsePostfixExpression(parsePrimaryExpression()));
 }
 
-// Parses the rest of an assignment after the (qualified) variable name.
-std::unique_ptr<StmtAST> Parser::parseAssignmentRest(const std::string &qualifier, const std::string &identifierName) {
-    int16_t currentToken = lexer.getCurrentToken();
-    const std::string displayName = qualifier.empty() ? identifierName : qualifier + "." + identifierName;
-
-    std::unique_ptr<ExprAST> indexExpr;
-    if (currentToken == '[' && !qualifier.empty()) {
-        std::cerr << "Error: '" << displayName << "' can't be indexed: arrays can't be fields yet." << std::endl;
+// Turns `expr`, parsed from the start of a statement, into a statement: with
+// `= value` after it, an assignment to the variable, field or array element
+// `expr`; without, `expr` must be a call. Stops at the token after it.
+std::unique_ptr<StmtAST> Parser::parseSimpleStatementRest(std::unique_ptr<ExprAST> expr) {
+    if (!expr) {
         return nullptr;
     }
-    if (currentToken == '[') {
-        lexer.getNextToken();
-        indexExpr = parseExpression();
-        if (!indexExpr) {
+    if (lexer.getCurrentToken() != '=') {
+        if (!dynamic_cast<CallExprAST*>(expr.get())) {
+            std::cerr << "Error: Only assignments and calls can be statements." << std::endl;
             return nullptr;
         }
-        if (lexer.getCurrentToken() != ']') {
-            std::cerr << "Error: Expected ']' after array index in assignment." << std::endl;
-            return nullptr;
-        }
-        currentToken = lexer.getNextToken();
-    }
-
-    if (currentToken != '=') {
-        std::cerr << "Error: Expected '=' in assignment to '" << displayName << "'." << std::endl;
-        return nullptr;
+        return std::make_unique<CallStmtAST>(std::unique_ptr<CallExprAST>(static_cast<CallExprAST*>(expr.release())));
     }
 
     lexer.getNextToken();
-    auto valueExpr = parseExpression();
-    if (!valueExpr) {
+    auto value = parseExpression();
+    if (!value) {
         return nullptr;
     }
-
-    if (indexExpr) {
-        return std::make_unique<IndexAssignStmtAST>(identifierName, std::move(indexExpr), std::move(valueExpr));
+    if (auto* identifier = dynamic_cast<IdentifierExprAST*>(expr.get())) {
+        return std::make_unique<AssignmentStmtAST>(nullptr, identifier->getName(), std::move(value));
     }
-    return std::make_unique<AssignmentStmtAST>(qualifier, identifierName, std::move(valueExpr));
+    if (auto* member = dynamic_cast<MemberExprAST*>(expr.get())) {
+        return std::make_unique<AssignmentStmtAST>(member->takeOperand(), member->getMember(), std::move(value));
+    }
+    if (auto* element = dynamic_cast<IndexExprAST*>(expr.get())) {
+        return std::make_unique<IndexAssignStmtAST>(element->getName(), element->takeIndex(), std::move(value));
+    }
+    std::cerr << "Error: Only a variable, a field or an array element can be assigned." << std::endl;
+    return nullptr;
 }
 
 // do <statement> while (<condition>);
@@ -409,8 +384,8 @@ std::unique_ptr<StmtAST> Parser::parseForStatement() {
         if (!init) {
             return nullptr;
         }
-    } else if (currentToken == tok_identifier) {
-        init = parseAssignment();
+    } else if (currentToken == tok_identifier || currentToken == tok_this) {
+        init = parseSimpleStatement();
         if (!init) {
             return nullptr;
         }
@@ -439,7 +414,7 @@ std::unique_ptr<StmtAST> Parser::parseForStatement() {
 
     std::unique_ptr<StmtAST> update;
     if (lexer.getCurrentToken() != ')') {
-        update = parseAssignment();
+        update = parseSimpleStatement();
         if (!update) {
             return nullptr;
         }
@@ -594,14 +569,14 @@ std::unique_ptr<StmtAST> Parser::parseLoggerCall() {
     return std::make_unique<PrintStmtAST>(level->second, std::move(loggedValue));
 }
 
-// Parses the argument list of a call `name(args)` or `Qualifier.name(args)`,
+// Parses the argument list of a call `name(args)` or `receiver.name(args)`,
 // starting at the '('. Moves past the ')'.
-std::unique_ptr<CallExprAST> Parser::parseCallRest(const std::string &qualifier, const std::string &name) {
+std::unique_ptr<CallExprAST> Parser::parseCallRest(std::unique_ptr<ExprAST> receiver, const std::string &name) {
     std::vector<std::unique_ptr<ExprAST>> args;
     if (!parseArguments(name, args)) {
         return nullptr;
     }
-    return std::make_unique<CallExprAST>(qualifier, name, std::move(args));
+    return std::make_unique<CallExprAST>(std::move(receiver), name, std::move(args));
 }
 
 // Parses an argument list `(a, b)`, starting at the '('. Moves past the ')'.

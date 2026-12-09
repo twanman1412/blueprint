@@ -88,6 +88,13 @@ class ArrayNewExprAST : public ExprAST {
         std::unique_ptr<ExprAST> fill;
 };
 
+// `this`: the object an instance method, constructor or instance field
+// initializer runs on.
+class ThisExprAST : public ExprAST {
+    public:
+        llvm::Value *codegen(CodeGenerator& generator) override;
+};
+
 // `new ClassName(args)`: a new object, set up by the class's constructor.
 class NewExprAST : public ExprAST {
     public:
@@ -103,12 +110,13 @@ class NewExprAST : public ExprAST {
 
 // `e.member`: `length` of an array or str (its number of elements or
 // characters), `ClassName.field` for a static field, or `object.field` for a
-// field of an object in a variable.
+// field of an object.
 class MemberExprAST : public ExprAST {
     public:
         MemberExprAST(std::unique_ptr<ExprAST> operand, const std::string& member)
             : operand(std::move(operand)), member(member) {}
         ExprAST* getOperand() const { return operand.get(); }
+        std::unique_ptr<ExprAST> takeOperand() { return std::move(operand); }
         const std::string& getMember() const { return member; }
         llvm::Value *codegen(CodeGenerator& generator) override;
     private:
@@ -122,6 +130,7 @@ class IndexExprAST : public ExprAST {
             : name(name), index(std::move(index)) {}
         const std::string& getName() const { return name; }
         ExprAST* getIndex() const { return index.get(); }
+        std::unique_ptr<ExprAST> takeIndex() { return std::move(index); }
         llvm::Value *codegen(CodeGenerator& generator) override;
     private:
         std::string name;
@@ -138,19 +147,19 @@ class IdentifierExprAST : public ExprAST {
 };
 
 // `name(args)`: a call of a method of the current class (on the current
-// object, unless the method is static), or `Qualifier.name(args)`: a call of a
-// static method of the class `Qualifier`, or of a method of the object in the
-// variable `Qualifier`.
+// object, unless the method is static), or `receiver.name(args)`: a call of a
+// method of the object `receiver`, or of a static method when the receiver
+// names a class. `receiver` is null without one.
 class CallExprAST : public ExprAST {
     public:
-        CallExprAST(const std::string &qualifier, const std::string &name, std::vector<std::unique_ptr<ExprAST>> args)
-            : qualifier(qualifier), name(name), args(std::move(args)) {}
-        const std::string &getQualifier() const { return qualifier; }
+        CallExprAST(std::unique_ptr<ExprAST> receiver, const std::string &name, std::vector<std::unique_ptr<ExprAST>> args)
+            : receiver(std::move(receiver)), name(name), args(std::move(args)) {}
+        ExprAST *getReceiver() const { return receiver.get(); }
         const std::string &getName() const { return name; }
         const std::vector<std::unique_ptr<ExprAST>> &getArgs() const { return args; }
         llvm::Value *codegen(CodeGenerator& generator) override;
     private:
-        std::string qualifier;
+        std::unique_ptr<ExprAST> receiver;
         std::string name;
         std::vector<std::unique_ptr<ExprAST>> args;
 };

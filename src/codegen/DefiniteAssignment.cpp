@@ -53,7 +53,8 @@ public:
         }
         if (const auto* assignment = dynamic_cast<const AssignmentStmtAST*>(&statement)) {
             Flow out = in;
-            if (assignment->getQualifier().empty() && !locals.count(assignment->getName())) {
+            const ExprAST* object = assignment->getObject();
+            if (object ? dynamic_cast<const ThisExprAST*>(object) != nullptr : !locals.count(assignment->getName())) {
                 out.assigned.insert(assignment->getName());
             }
             return out;

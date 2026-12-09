@@ -36,7 +36,7 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 - [x] **Static Members:** `static` methods and fields; entry point `public static void main(str[] args)` in a class that lists `Application` (built in until it becomes a real blueprint in v1.0).
 - [x] **Constructors:** Object initialization logic and memory allocation; non-null fields must be assigned by the end of every constructor.
 - [x] **Visibility:** Access modifiers (`public`, `private`, `protected`); members without a modifier are `private`.
-- [ ] **References:** `this` keyword and reference handling.
+- [x] **References:** `this` keyword and reference handling.
 - [ ] **Inheritance:** Single class inheritance with the superclass first in the `:` list, implicit `Object` root class (built in until it moves to `std.core` in v1.1), `super(...)` calls, and `abstract` classes (no abstract methods).
 - [ ] **Virtual Dispatch:** All instance methods are virtual; `final` methods and classes.
 - [ ] **Overloading:** Several methods with one name; exact match, then one lossless widening per argument, otherwise an ambiguity error. No default parameters, named arguments or varargs.

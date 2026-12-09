@@ -36,20 +36,21 @@ class VarDeclStmtAST : public StmtAST {
         std::unique_ptr<ExprAST> initializer;
 };
 
-// `name = value;`, or `Qualifier.name = value;` for a static field of the
-// class `Qualifier` or a field of the object in the variable `Qualifier`.
+// `name = value;`, or `object.name = value;` for a field of the object
+// `object`, or a static field when `object` names a class. `object` is null
+// without one.
 class AssignmentStmtAST : public StmtAST {
     public:
-        AssignmentStmtAST(const std::string &qualifier, const std::string &name, std::unique_ptr<ExprAST> value)
-            : qualifier(qualifier), name(name), value(std::move(value)) {}
+        AssignmentStmtAST(std::unique_ptr<ExprAST> object, const std::string &name, std::unique_ptr<ExprAST> value);
+        ~AssignmentStmtAST() override;
 
-        const std::string &getQualifier() const { return qualifier; }
+        ExprAST *getObject() const { return object.get(); }
         const std::string &getName() const { return name; }
         ExprAST *getValue() const { return value.get(); }
         llvm::Value *codegen(CodeGenerator& generator) override;
         
     private:
-        std::string qualifier;
+        std::unique_ptr<ExprAST> object;
         std::string name;
         std::unique_ptr<ExprAST> value;
 };

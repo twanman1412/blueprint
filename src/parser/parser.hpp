@@ -36,6 +36,7 @@ class Parser {
 		std::unique_ptr<ArrayNewExprAST> parseArrayNewRest();
 
         std::unique_ptr<IdentifierExprAST> parseIdentifier();
+		std::unique_ptr<ExprAST> parseIdentifierRest(const std::string& name);
 
 		std::unique_ptr<ClassAST> parseClassDefinition();
 		bool parseClassMember(const std::string& className,
@@ -50,10 +51,10 @@ class Parser {
 		bool parseParameters(const std::string& owner, std::vector<std::unique_ptr<TypedIdentifierAST>>& params);
 		bool parseBlockBody(const std::string& owner, std::vector<std::unique_ptr<StmtAST>>& body);
 		std::unique_ptr<StmtAST> parseStatement();
-		std::unique_ptr<StmtAST> parseAssignment();
-		bool parseQualifiedName(std::string& qualifier, std::string& name);
-		std::unique_ptr<StmtAST> parseAssignmentRest(const std::string& qualifier, const std::string& name);
-		std::unique_ptr<CallExprAST> parseCallRest(const std::string& qualifier, const std::string& name);
+		std::unique_ptr<StmtAST> parseSimpleStatement();
+		std::unique_ptr<StmtAST> parseSimpleStatementRest(std::unique_ptr<ExprAST> expr);
+		std::unique_ptr<StmtAST> parseSimpleStatementEnd(std::unique_ptr<ExprAST> expr);
+		std::unique_ptr<CallExprAST> parseCallRest(std::unique_ptr<ExprAST> receiver, const std::string& name);
 		bool parseArguments(const std::string& callee, std::vector<std::unique_ptr<ExprAST>>& args);
 		std::unique_ptr<StmtAST> parseReturnStatement();
 		std::unique_ptr<TypeAST> parseVariableType();

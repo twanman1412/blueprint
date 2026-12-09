@@ -92,37 +92,45 @@ bool Parser::parseClassMember(const std::string& className,
 		lexer.getNextToken();
 	}
 
+	// A member that starts with a name is the constructor `Name(...)`, or a
+	// field or method of the class type `Name`.
+	std::unique_ptr<TypeAST> type;
 	if (lexer.getCurrentToken() == tok_identifier) {
 		const std::string name = lexer.getIdentifierName();
 		if (lexer.getNextToken() != '(') {
-			std::cerr << "Error: Field or method of class type '" << name
-			          << "'; fields, parameters and return values of class types aren't supported yet." << std::endl;
-			return false;
+			if (lexer.getCurrentToken() == '[') {
+				std::cerr << "Error: Arrays of objects aren't supported yet." << std::endl;
+				return false;
+			}
+			type = std::make_unique<ClassTypeAST>(name);
+		} else {
+			if (name != className) {
+				std::cerr << "Error: Method '" << name << "' needs a return type; only the constructor, named after class '"
+				          << className << "', has none." << std::endl;
+				return false;
+			}
+			if (isStatic) {
+				std::cerr << "Error: The constructor of class '" << className << "' can't be static." << std::endl;
+				return false;
+			}
+			if (constructor) {
+				std::cerr << "Error: Class '" << className << "' has two constructors; overloading isn't supported yet." << std::endl;
+				return false;
+			}
+			constructor = parseConstructorRest(access, className);
+			return constructor != nullptr;
 		}
-		if (name != className) {
-			std::cerr << "Error: Method '" << name << "' needs a return type; only the constructor, named after class '"
-			          << className << "', has none." << std::endl;
-			return false;
-		}
-		if (isStatic) {
-			std::cerr << "Error: The constructor of class '" << className << "' can't be static." << std::endl;
-			return false;
-		}
-		if (constructor) {
-			std::cerr << "Error: Class '" << className << "' has two constructors; overloading isn't supported yet." << std::endl;
-			return false;
-		}
-		constructor = parseConstructorRest(access, className);
-		return constructor != nullptr;
 	}
 
-	if (!TokenUtils::isPrimitiveTypeToken(lexer.getCurrentToken())) {
-		std::cerr << "Error: Expected a field, method or constructor declaration." << std::endl;
-		return false;
-	}
-	auto type = parseVariableType();
 	if (!type) {
-		return false;
+		if (!TokenUtils::isPrimitiveTypeToken(lexer.getCurrentToken())) {
+			std::cerr << "Error: Expected a field, method or constructor declaration." << std::endl;
+			return false;
+		}
+		type = parseVariableType();
+		if (!type) {
+			return false;
+		}
 	}
 
 	if (lexer.getCurrentToken() != tok_identifier) {
@@ -148,15 +156,22 @@ bool Parser::parseClassMember(const std::string& className,
 // the ';': an optional initializer, then more `, name [= value]` declarators.
 bool Parser::parseFieldDeclaratorsRest(Access access, bool isStatic, std::unique_ptr<TypeAST> type, const std::string& firstName,
                                        std::vector<std::unique_ptr<FieldDeclAST>>& fields) {
-	const auto* primitiveType = dynamic_cast<const PrimitiveTypeAST*>(type.get());
-	if (!primitiveType) {
+	if (dynamic_cast<const ArrayTypeAST*>(type.get())) {
 		std::cerr << "Error: Field '" << firstName << "' has an array type; array fields aren't supported yet." << std::endl;
 		return false;
 	}
-	if (primitiveType->getKind() == PrimitiveTypeAST::VOID) {
+	const auto* primitiveType = dynamic_cast<const PrimitiveTypeAST*>(type.get());
+	if (primitiveType && primitiveType->getKind() == PrimitiveTypeAST::VOID) {
 		std::cerr << "Error: Field '" << firstName << "' can't have type void." << std::endl;
 		return false;
 	}
+	// Each declarator gets its own copy of the type.
+	auto copyType = [&]() -> std::unique_ptr<TypeAST> {
+		if (primitiveType) {
+			return std::make_unique<PrimitiveTypeAST>(primitiveType->getKind());
+		}
+		return std::make_unique<ClassTypeAST>(static_cast<const ClassTypeAST&>(*type).getName());
+	};
 
 	std::string name = firstName;
 	while (true) {
@@ -168,8 +183,7 @@ bool Parser::parseFieldDeclaratorsRest(Access access, bool isStatic, std::unique
 				return false;
 			}
 		}
-		fields.push_back(std::make_unique<FieldDeclAST>(access, isStatic,
-			std::make_unique<PrimitiveTypeAST>(primitiveType->getKind()), name, std::move(initializer)));
+		fields.push_back(std::make_unique<FieldDeclAST>(access, isStatic, copyType(), name, std::move(initializer)));
 
 		if (lexer.getCurrentToken() == ';') {
 			lexer.getNextToken();
@@ -242,7 +256,7 @@ std::unique_ptr<MethodImplAST> Parser::parseConstructorRest(Access access, const
 bool Parser::parseParameters(const std::string& owner, std::vector<std::unique_ptr<TypedIdentifierAST>>& params) {
 	int16_t currentToken = lexer.getNextToken(); // move past '('
 	while (currentToken != ')') {
-		if (!TokenUtils::isPrimitiveTypeToken(currentToken) || currentToken == tok_void) {
+		if ((!TokenUtils::isPrimitiveTypeToken(currentToken) || currentToken == tok_void) && currentToken != tok_identifier) {
 			std::cerr << "Error: Expected a parameter type in " << owner << "." << std::endl;
 			return false;
 		}
