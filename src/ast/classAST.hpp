@@ -11,32 +11,29 @@
 
 class CodeGenerator;
 
-class AccessModifierAST {
-	public: 
-		enum AccessModifierKind {
-			PUBLIC,
-		};
-
-		AccessModifierAST(AccessModifierKind kind) : kind(kind) {}
-		AccessModifierKind getKind() const { return kind; }
-
-	private:
-		AccessModifierKind kind;
+// Where a member can be used from. A member without an access modifier is
+// private.
+enum class Access {
+	Private,
+	Public,
 };
 
 // One declarator of a field declaration: `i32 a = 1, b;` gives two fields.
 // `initializer` is null without one.
 class FieldDeclAST {
 	public:
-		FieldDeclAST(bool isStatic, std::unique_ptr<TypeAST> type, const std::string &name, std::unique_ptr<ExprAST> initializer)
-			: isStatic(isStatic), type(std::move(type)), name(name), initializer(std::move(initializer)) {}
+		FieldDeclAST(Access access, bool isStatic, std::unique_ptr<TypeAST> type, const std::string &name,
+		             std::unique_ptr<ExprAST> initializer)
+			: access(access), isStatic(isStatic), type(std::move(type)), name(name), initializer(std::move(initializer)) {}
 
+		Access getAccess() const { return access; }
 		bool getIsStatic() const { return isStatic; }
 		const TypeAST *getType() const { return type.get(); }
 		const std::string &getName() const { return name; }
 		ExprAST *getInitializer() const { return initializer.get(); }
 
 	private:
+		Access access;
 		bool isStatic;
 		std::unique_ptr<TypeAST> type;
 		std::string name;
@@ -47,15 +44,15 @@ class MethodImplAST {
 	public:
 		MethodImplAST() = default;
 		MethodImplAST(
-				std::vector<std::unique_ptr<AccessModifierAST>> accessModifiers,
-				std::unique_ptr<TypeAST> returnType, 
-				const std::string &name, 
-				std::vector<std::unique_ptr<TypedIdentifierAST>> params, 
+				Access access,
+				std::unique_ptr<TypeAST> returnType,
+				const std::string &name,
+				std::vector<std::unique_ptr<TypedIdentifierAST>> params,
 				std::vector<std::unique_ptr<StmtAST>> body,
 				bool isStatic = false)
-				: accessModifiers(std::move(accessModifiers)), returnType(std::move(returnType)), name(name), params(std::move(params)), body(std::move(body)), isStatic(isStatic) {}
+				: access(access), returnType(std::move(returnType)), name(name), params(std::move(params)), body(std::move(body)), isStatic(isStatic) {}
 
-		const std::vector<std::unique_ptr<AccessModifierAST>> &getAccessModifiers() const { return accessModifiers; }
+		Access getAccess() const { return access; }
 		bool getIsStatic() const { return isStatic; }
 		const TypeAST *getReturnType() const { return returnType.get(); }
 		const std::string &getName() const { return name; }
@@ -64,7 +61,7 @@ class MethodImplAST {
 		llvm::Value *codegen(CodeGenerator& generator);
 
 	private:
-		std::vector<std::unique_ptr<AccessModifierAST>> accessModifiers;
+		Access access = Access::Private;
 		std::unique_ptr<TypeAST> returnType;
 		std::string name;
 		std::vector<std::unique_ptr<TypedIdentifierAST>> params;

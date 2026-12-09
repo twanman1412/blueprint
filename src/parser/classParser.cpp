@@ -71,9 +71,10 @@ bool Parser::parseClassMember(const std::string& className,
                               std::vector<std::unique_ptr<FieldDeclAST>>& fields,
                               std::vector<std::unique_ptr<MethodImplAST>>& methodImpls,
                               std::unique_ptr<MethodImplAST>& constructor) {
-	// Modifiers, in any order. Visibility isn't enforced yet: `public` is
-	// accepted and every member is reachable.
+	// Modifiers, in any order. Visibility isn't enforced yet: the access is
+	// recorded, and every member is reachable.
 	bool hasAccessModifier = false;
+	Access access = Access::Private;
 	bool isStatic = false;
 	while (TokenUtils::isAccessModifierToken(lexer.getCurrentToken()) || lexer.getCurrentToken() == tok_static) {
 		bool& seen = lexer.getCurrentToken() == tok_static ? isStatic : hasAccessModifier;
@@ -82,6 +83,9 @@ bool Parser::parseClassMember(const std::string& className,
 			return false;
 		}
 		seen = true;
+		if (lexer.getCurrentToken() == tok_public) {
+			access = Access::Public;
+		}
 		lexer.getNextToken();
 	}
 
@@ -105,7 +109,7 @@ bool Parser::parseClassMember(const std::string& className,
 			std::cerr << "Error: Class '" << className << "' has two constructors; overloading isn't supported yet." << std::endl;
 			return false;
 		}
-		constructor = parseConstructorRest(className);
+		constructor = parseConstructorRest(access, className);
 		return constructor != nullptr;
 	}
 
@@ -125,7 +129,7 @@ bool Parser::parseClassMember(const std::string& className,
 	const std::string name = lexer.getIdentifierName();
 
 	if (lexer.getNextToken() == '(') {
-		auto method = parseMethodRest(isStatic, std::move(type), name);
+		auto method = parseMethodRest(access, isStatic, std::move(type), name);
 		if (!method) {
 			return false;
 		}
@@ -134,12 +138,12 @@ bool Parser::parseClassMember(const std::string& className,
 		return true;
 	}
 
-	return parseFieldDeclaratorsRest(isStatic, std::move(type), name, fields);
+	return parseFieldDeclaratorsRest(access, isStatic, std::move(type), name, fields);
 }
 
 // Parses the rest of a field declaration after `T name`, up to and including
 // the ';': an optional initializer, then more `, name [= value]` declarators.
-bool Parser::parseFieldDeclaratorsRest(bool isStatic, std::unique_ptr<TypeAST> type, const std::string& firstName,
+bool Parser::parseFieldDeclaratorsRest(Access access, bool isStatic, std::unique_ptr<TypeAST> type, const std::string& firstName,
                                        std::vector<std::unique_ptr<FieldDeclAST>>& fields) {
 	const auto* primitiveType = dynamic_cast<const PrimitiveTypeAST*>(type.get());
 	if (!primitiveType) {
@@ -161,7 +165,7 @@ bool Parser::parseFieldDeclaratorsRest(bool isStatic, std::unique_ptr<TypeAST> t
 				return false;
 			}
 		}
-		fields.push_back(std::make_unique<FieldDeclAST>(isStatic,
+		fields.push_back(std::make_unique<FieldDeclAST>(access, isStatic,
 			std::make_unique<PrimitiveTypeAST>(primitiveType->getKind()), name, std::move(initializer)));
 
 		if (lexer.getCurrentToken() == ';') {
@@ -183,7 +187,7 @@ bool Parser::parseFieldDeclaratorsRest(bool isStatic, std::unique_ptr<TypeAST> t
 
 // Parses the rest of a method after `T name`, from the '(' of its parameter
 // list to the '}' that closes its body. Moves past the '}'.
-std::unique_ptr<MethodImplAST> Parser::parseMethodRest(bool isStatic, std::unique_ptr<TypeAST> returnType, const std::string& methodName) {
+std::unique_ptr<MethodImplAST> Parser::parseMethodRest(Access access, bool isStatic, std::unique_ptr<TypeAST> returnType, const std::string& methodName) {
 	Parser::logln("Parsing Method Implementation...");
 
 	if (dynamic_cast<const ArrayTypeAST*>(returnType.get())) {
@@ -199,7 +203,7 @@ std::unique_ptr<MethodImplAST> Parser::parseMethodRest(bool isStatic, std::uniqu
 	}
 
 	return std::make_unique<MethodImplAST>(
-		std::vector<std::unique_ptr<AccessModifierAST>>{},
+		access,
 		std::move(returnType),
 		methodName,
 		std::move(params),
@@ -211,7 +215,7 @@ std::unique_ptr<MethodImplAST> Parser::parseMethodRest(bool isStatic, std::uniqu
 // Parses the rest of a constructor after `ClassName`, from the '(' of its
 // parameter list to the '}' that closes its body. Moves past the '}'. The
 // constructor is a void method named after its class.
-std::unique_ptr<MethodImplAST> Parser::parseConstructorRest(const std::string& className) {
+std::unique_ptr<MethodImplAST> Parser::parseConstructorRest(Access access, const std::string& className) {
 	Parser::logln("Parsing Constructor...");
 
 	const std::string owner = "the constructor of class '" + className + "'";
@@ -222,7 +226,7 @@ std::unique_ptr<MethodImplAST> Parser::parseConstructorRest(const std::string& c
 	}
 
 	return std::make_unique<MethodImplAST>(
-		std::vector<std::unique_ptr<AccessModifierAST>>{},
+		access,
 		std::make_unique<PrimitiveTypeAST>(PrimitiveTypeAST::VOID),
 		className,
 		std::move(params),

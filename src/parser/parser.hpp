@@ -42,10 +42,11 @@ class Parser {
 		                      std::vector<std::unique_ptr<FieldDeclAST>>& fields,
 		                      std::vector<std::unique_ptr<MethodImplAST>>& methodImpls,
 		                      std::unique_ptr<MethodImplAST>& constructor);
-		bool parseFieldDeclaratorsRest(bool isStatic, std::unique_ptr<TypeAST> type, const std::string& firstName,
+		bool parseFieldDeclaratorsRest(Access access, bool isStatic, std::unique_ptr<TypeAST> type, const std::string& firstName,
 		                               std::vector<std::unique_ptr<FieldDeclAST>>& fields);
-		std::unique_ptr<MethodImplAST> parseMethodRest(bool isStatic, std::unique_ptr<TypeAST> returnType, const std::string& methodName);
-		std::unique_ptr<MethodImplAST> parseConstructorRest(const std::string& className);
+		std::unique_ptr<MethodImplAST> parseMethodRest(Access access, bool isStatic, std::unique_ptr<TypeAST> returnType,
+		                                               const std::string& methodName);
+		std::unique_ptr<MethodImplAST> parseConstructorRest(Access access, const std::string& className);
 		bool parseParameters(const std::string& owner, std::vector<std::unique_ptr<TypedIdentifierAST>>& params);
 		bool parseBlockBody(const std::string& owner, std::vector<std::unique_ptr<StmtAST>>& body);
 		std::unique_ptr<StmtAST> parseStatement();
@@ -117,15 +118,6 @@ namespace ParserUtils {
 
 	inline static std::unique_ptr<TypedIdentifierAST> makeTypedIdentifier(std::unique_ptr<TypeAST> type, const std::string &name) {
 		return std::make_unique<TypedIdentifierAST>(std::move(type), name);
-	}
-
-	inline static std::unique_ptr<AccessModifierAST> getAccessModifierFromToken(int16_t token) {
-		switch (token) {
-			case tok_public:
-				return std::make_unique<AccessModifierAST>(AccessModifierAST::PUBLIC);
-			default:
-				return nullptr;
-		}
 	}
 }
 
