@@ -206,6 +206,9 @@ private:
     llvm::StructType* getRuntimeArrayType();
     llvm::Value* runtimeArrayElementPointer(const std::string& name, ExprAST& index);
     llvm::Value* codegenCall(CallExprAST& node, bool valueUsed);
+    bool codegenArguments(const std::string& callee, const std::vector<std::unique_ptr<TypedIdentifierAST>>& params,
+                          const std::vector<std::unique_ptr<ExprAST>>& args, std::vector<llvm::Value*>& arguments);
+    llvm::Value* codegenMethodBody(MethodImplAST& node, llvm::Function* function);
     llvm::Value* codegenWithExpectedType(ExprAST& expr, PrimitiveTypeAST::PrimitiveKind kind);
     PrimitiveTypeAST::PrimitiveKind inferPrimitiveKind(llvm::Value* value) const;
     bool isLosslessWidening(PrimitiveTypeAST::PrimitiveKind from, PrimitiveTypeAST::PrimitiveKind to) const;

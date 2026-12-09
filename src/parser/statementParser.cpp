@@ -591,23 +591,32 @@ std::unique_ptr<StmtAST> Parser::parseLoggerCall() {
 // starting at the '('. Moves past the ')'.
 std::unique_ptr<CallExprAST> Parser::parseCallRest(const std::string &qualifier, const std::string &name) {
     std::vector<std::unique_ptr<ExprAST>> args;
+    if (!parseArguments(name, args)) {
+        return nullptr;
+    }
+    return std::make_unique<CallExprAST>(qualifier, name, std::move(args));
+}
+
+// Parses an argument list `(a, b)`, starting at the '('. Moves past the ')'.
+// `callee` names what is called in error messages.
+bool Parser::parseArguments(const std::string &callee, std::vector<std::unique_ptr<ExprAST>> &args) {
     lexer.getNextToken(); // move past '('
     while (lexer.getCurrentToken() != ')') {
         auto arg = parseExpression();
         if (!arg) {
-            return nullptr;
+            return false;
         }
         args.push_back(std::move(arg));
 
         if (lexer.getCurrentToken() == ',') {
             lexer.getNextToken();
         } else if (lexer.getCurrentToken() != ')') {
-            std::cerr << "Error: Expected ',' or ')' in the arguments of '" << name << "'." << std::endl;
-            return nullptr;
+            std::cerr << "Error: Expected ',' or ')' in the arguments of '" << callee << "'." << std::endl;
+            return false;
         }
     }
     lexer.getNextToken(); // move past ')'
-    return std::make_unique<CallExprAST>(qualifier, name, std::move(args));
+    return true;
 }
 
 // return; or return <value>;

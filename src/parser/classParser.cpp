@@ -163,55 +163,12 @@ std::unique_ptr<MethodImplAST> Parser::parseMethodRest(bool isStatic, std::uniqu
 		return nullptr;
 	}
 
+	const std::string owner = "method '" + methodName + "'";
 	std::vector<std::unique_ptr<TypedIdentifierAST>> params;
-	int16_t currentToken = lexer.getNextToken(); // move past '('
-	while (currentToken != ')') {
-		if (!TokenUtils::isPrimitiveTypeToken(currentToken) || currentToken == tok_void) {
-			std::cerr << "Error: Expected a parameter type in method '" << methodName << "'." << std::endl;
-			return nullptr;
-		}
-		// An array parameter is only valid for main(str[] args): the code
-		// generator checks it.
-		auto paramType = parseVariableType();
-		if (!paramType) {
-			return nullptr;
-		}
-
-		if (lexer.getCurrentToken() != tok_identifier) {
-			std::cerr << "Error: Expected a parameter name in method '" << methodName << "'." << std::endl;
-			return nullptr;
-		}
-		params.push_back(ParserUtils::makeTypedIdentifier(std::move(paramType), lexer.getIdentifierName()));
-
-		currentToken = lexer.getNextToken();
-		if (currentToken == ',') {
-			currentToken = lexer.getNextToken();
-		} else if (currentToken != ')') {
-			std::cerr << "Error: Expected ',' or ')' after parameter." << std::endl;
-			return nullptr;
-		}
-	}
-
-	if (lexer.getNextToken() != '{') {
-		std::cerr << "Error: Expected '{' to start the body of method '" << methodName << "'." << std::endl;
+	std::vector<std::unique_ptr<StmtAST>> body;
+	if (!parseParameters(owner, params) || !parseBlockBody(owner, body)) {
 		return nullptr;
 	}
-
-	std::vector<std::unique_ptr<StmtAST>> body;
-	currentToken = lexer.getNextToken();
-	while (currentToken != '}') {
-		if (currentToken == tok_eof) {
-			std::cerr << "Error: Unterminated body of method '" << methodName << "'." << std::endl;
-			return nullptr;
-		}
-		std::unique_ptr<StmtAST> stmt = parseStatement();
-		if (!stmt) {
-			return nullptr;
-		}
-		body.push_back(std::move(stmt));
-		currentToken = lexer.getCurrentToken();
-	}
-	lexer.getNextToken(); // move past '}'
 
 	return std::make_unique<MethodImplAST>(
 		std::vector<std::unique_ptr<AccessModifierAST>>{},
@@ -221,4 +178,63 @@ std::unique_ptr<MethodImplAST> Parser::parseMethodRest(bool isStatic, std::uniqu
 		std::move(body),
 		isStatic
 	);
+}
+
+// Parses a parameter list `(T a, U b)`, starting at the '('. Moves past the
+// ')'. `owner` names what the parameters belong to in error messages.
+bool Parser::parseParameters(const std::string& owner, std::vector<std::unique_ptr<TypedIdentifierAST>>& params) {
+	int16_t currentToken = lexer.getNextToken(); // move past '('
+	while (currentToken != ')') {
+		if (!TokenUtils::isPrimitiveTypeToken(currentToken) || currentToken == tok_void) {
+			std::cerr << "Error: Expected a parameter type in " << owner << "." << std::endl;
+			return false;
+		}
+		// An array parameter is only valid for main(str[] args): the code
+		// generator checks it.
+		auto paramType = parseVariableType();
+		if (!paramType) {
+			return false;
+		}
+
+		if (lexer.getCurrentToken() != tok_identifier) {
+			std::cerr << "Error: Expected a parameter name in " << owner << "." << std::endl;
+			return false;
+		}
+		params.push_back(ParserUtils::makeTypedIdentifier(std::move(paramType), lexer.getIdentifierName()));
+
+		currentToken = lexer.getNextToken();
+		if (currentToken == ',') {
+			currentToken = lexer.getNextToken();
+		} else if (currentToken != ')') {
+			std::cerr << "Error: Expected ',' or ')' after parameter." << std::endl;
+			return false;
+		}
+	}
+	lexer.getNextToken(); // move past ')'
+	return true;
+}
+
+// Parses a body `{ statements }`, starting at the '{'. Moves past the '}'.
+// `owner` names what the body belongs to in error messages.
+bool Parser::parseBlockBody(const std::string& owner, std::vector<std::unique_ptr<StmtAST>>& body) {
+	if (lexer.getCurrentToken() != '{') {
+		std::cerr << "Error: Expected '{' to start the body of " << owner << "." << std::endl;
+		return false;
+	}
+
+	int16_t currentToken = lexer.getNextToken();
+	while (currentToken != '}') {
+		if (currentToken == tok_eof) {
+			std::cerr << "Error: Unterminated body of " << owner << "." << std::endl;
+			return false;
+		}
+		std::unique_ptr<StmtAST> stmt = parseStatement();
+		if (!stmt) {
+			return false;
+		}
+		body.push_back(std::move(stmt));
+		currentToken = lexer.getCurrentToken();
+	}
+	lexer.getNextToken(); // move past '}'
+	return true;
 }

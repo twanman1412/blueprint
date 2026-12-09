@@ -72,7 +72,7 @@ int16_t Lexer::getNextToken() {
         lastChar = this->getchar();
 
     if (lastChar == EOF) {
-        return tok_eof;
+        return this->currentToken = tok_eof;
 	}
 
     if (isalpha(lastChar)) {
@@ -124,7 +124,7 @@ int16_t Lexer::getNextToken() {
             while (true) {
                 lastChar = this->getchar();
                 if (lastChar == EOF)
-                    return tok_eof;
+                    return this->currentToken = tok_eof;
                 if (lastChar == '*') {
                     lastChar = this->getchar();
                     if (lastChar == '/')
@@ -142,11 +142,11 @@ int16_t Lexer::getNextToken() {
     if (lastChar == '\'') {
         uint32_t value = 0;
         if (!readCharacter('\'', value)) {
-            return tok_eof;
+            return this->currentToken = tok_eof;
         }
         if (this->getchar() != '\'') {
             std::cerr << "Error: A char literal holds exactly one character; use \" for a str." << std::endl;
-            return tok_eof;
+            return this->currentToken = tok_eof;
         }
         this->charValue = value;
         this->currentToken = tok_char_literal;
@@ -220,7 +220,7 @@ int16_t Lexer::getNextToken() {
         while (true) {
             if (currentIndex >= source.size() || source[currentIndex] == '\n') {
                 std::cerr << "Error: Unterminated string literal." << std::endl;
-                return tok_eof;
+                return this->currentToken = tok_eof;
             }
             if (source[currentIndex] == '"') {
                 this->getchar();
@@ -228,11 +228,11 @@ int16_t Lexer::getNextToken() {
             }
             uint32_t value = 0;
             if (!readCharacter('"', value)) {
-                return tok_eof;
+                return this->currentToken = tok_eof;
             }
             if (value == 0) {
                 std::cerr << "Error: A str literal can't contain the character U+0000." << std::endl;
-                return tok_eof;
+                return this->currentToken = tok_eof;
             }
             utf8::append(strContent, value);
         }

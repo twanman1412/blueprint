@@ -150,13 +150,23 @@ bool isFloatPrimitiveKind(PrimitiveTypeAST::PrimitiveKind kind) {
 
 class CodeGenerator::VariableScopeGuard {
 public:
-    explicit VariableScopeGuard(CodeGenerator& generator)
+    // With `startEmpty`, no variable is visible until the guard ends: a
+    // function body starts with none of the enclosing ones.
+    explicit VariableScopeGuard(CodeGenerator& generator, bool startEmpty = false)
         : generator(generator),
           namedValues(generator.NamedValues),
           namedPrimitiveKinds(generator.NamedPrimitiveKinds),
           namedArrayElementKinds(generator.NamedArrayElementKinds),
           namedArrayTypes(generator.NamedArrayTypes),
-          namedRuntimeArrayElementKinds(generator.NamedRuntimeArrayElementKinds) {}
+          namedRuntimeArrayElementKinds(generator.NamedRuntimeArrayElementKinds) {
+        if (startEmpty) {
+            generator.NamedValues.clear();
+            generator.NamedPrimitiveKinds.clear();
+            generator.NamedArrayElementKinds.clear();
+            generator.NamedArrayTypes.clear();
+            generator.NamedRuntimeArrayElementKinds.clear();
+        }
+    }
 
     ~VariableScopeGuard() {
         generator.NamedValues = std::move(namedValues);
@@ -3241,12 +3251,6 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed) {
     }
 
     const MethodImplAST& declaration = *method->second.ast;
-    const auto& params = declaration.getParams();
-    if (node.getArgs().size() != params.size()) {
-        return logError(("Method '" + methodName + "' takes " + std::to_string(params.size()) + " argument(s), but "
-                         + std::to_string(node.getArgs().size()) + " were given").c_str());
-    }
-
     const PrimitiveTypeAST::PrimitiveKind returnKind = getPrimitiveType(declaration.getReturnType())->getKind();
     if (valueUsed && returnKind == PrimitiveTypeAST::VOID) {
         return logError(("Method '" + methodName + "' returns void, so its call has no value").c_str());
@@ -3256,21 +3260,8 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed) {
     if (!isStatic) {
         arguments.push_back(CurrentThis);
     }
-    for (size_t i = 0; i < params.size(); ++i) {
-        const PrimitiveTypeAST* paramType = getPrimitiveType(params[i]->getType());
-        if (!paramType) {
-            return logError(("Method '" + methodName + "' takes an array, and arrays can't be passed yet").c_str());
-        }
-        const PrimitiveTypeAST::PrimitiveKind kind = paramType->getKind();
-        llvm::Value* argument = codegenWithExpectedType(*node.getArgs()[i], kind);
-        if (!argument) {
-            return nullptr;
-        }
-        argument = convertImplicitly(argument, kind);
-        if (!argument) {
-            return nullptr;
-        }
-        arguments.push_back(argument);
+    if (!codegenArguments("Method '" + methodName + "'", declaration.getParams(), node.getArgs(), arguments)) {
+        return nullptr;
     }
 
     llvm::CallInst* call = Builder.CreateCall(method->second.function, arguments);
@@ -3281,13 +3272,49 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed) {
     return call;
 }
 
-// Generates the body of a method declared by declareClassMembers. The first
-// LLVM parameter of an instance method is the object it runs on.
+// Generates the arguments of a call for the parameters `params`, appending
+// them to `arguments`. Each argument converts to its parameter's type like an
+// assignment. `callee` names what is called in error messages.
+bool CodeGenerator::codegenArguments(const std::string& callee,
+                                     const std::vector<std::unique_ptr<TypedIdentifierAST>>& params,
+                                     const std::vector<std::unique_ptr<ExprAST>>& args,
+                                     std::vector<llvm::Value*>& arguments) {
+    if (args.size() != params.size()) {
+        logError((callee + " takes " + std::to_string(params.size()) + " argument(s), but "
+                  + std::to_string(args.size()) + " were given").c_str());
+        return false;
+    }
+    for (size_t i = 0; i < params.size(); ++i) {
+        const PrimitiveTypeAST* paramType = getPrimitiveType(params[i]->getType());
+        if (!paramType) {
+            logError((callee + " takes an array, and arrays can't be passed yet").c_str());
+            return false;
+        }
+        const PrimitiveTypeAST::PrimitiveKind kind = paramType->getKind();
+        llvm::Value* argument = codegenWithExpectedType(*args[i], kind);
+        if (!argument) {
+            return false;
+        }
+        argument = convertImplicitly(argument, kind);
+        if (!argument) {
+            return false;
+        }
+        arguments.push_back(argument);
+    }
+    return true;
+}
+
+// Generates the body of a method declared by declareClassMembers.
 llvm::Value* CodeGenerator::visit(MethodImplAST& node) {
     if (!CurrentClass || !CurrentClass->methods.count(node.getName())) {
         return logError("Method outside of a class");
     }
-    llvm::Function* function = CurrentClass->methods.at(node.getName()).function;
+    return codegenMethodBody(node, CurrentClass->methods.at(node.getName()).function);
+}
+
+// Generates the body of `node` into the declared `function`. The first LLVM
+// parameter of an instance method is the object it runs on.
+llvm::Value* CodeGenerator::codegenMethodBody(MethodImplAST& node, llvm::Function* function) {
     const PrimitiveTypeAST::PrimitiveKind returnKind = getPrimitiveType(node.getReturnType())->getKind();
 
     llvm::BasicBlock* entryBlock = llvm::BasicBlock::Create(TheContext, "entry", function);
@@ -3295,15 +3322,10 @@ llvm::Value* CodeGenerator::visit(MethodImplAST& node) {
 
     // Each method starts with only its parameters in scope; the guards restore
     // the enclosing state on every return.
-    VariableScopeGuard scopeGuard(*this);
+    VariableScopeGuard scopeGuard(*this, true);
     ScopedValue<llvm::Function*> functionGuard(CurrentFunction, function);
     ScopedValue<llvm::Value*> thisGuard(CurrentThis, node.getIsStatic() ? nullptr : function->getArg(0));
     ScopedValue<std::optional<PrimitiveTypeAST::PrimitiveKind>> returnGuard(CurrentReturnKind, returnKind);
-    NamedValues.clear();
-    NamedPrimitiveKinds.clear();
-    NamedArrayElementKinds.clear();
-    NamedArrayTypes.clear();
-    NamedRuntimeArrayElementKinds.clear();
 
     auto argumentIterator = function->arg_begin();
     if (CurrentThis) {
@@ -3654,16 +3676,11 @@ llvm::Function* CodeGenerator::codegenFieldInitializers(ClassAST& node, const Cl
     }
     Builder.SetInsertPoint(llvm::BasicBlock::Create(TheContext, "entry", function));
 
-    VariableScopeGuard scopeGuard(*this);
+    VariableScopeGuard scopeGuard(*this, true);
     ScopedValue<llvm::Function*> functionGuard(CurrentFunction, function);
     ScopedValue<llvm::Value*> thisGuard(CurrentThis, isStatic ? nullptr : function->getArg(0));
     ScopedValue<size_t> visibleGuard(VisibleFieldCount, 0);
     ScopedValue<bool> visibleStaticGuard(VisibleFieldsAreStatic, isStatic);
-    NamedValues.clear();
-    NamedPrimitiveKinds.clear();
-    NamedArrayElementKinds.clear();
-    NamedArrayTypes.clear();
-    NamedRuntimeArrayElementKinds.clear();
 
     if (!isStatic) {
         for (const auto& field : node.getFields()) {
