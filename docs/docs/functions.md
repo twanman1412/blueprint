@@ -198,7 +198,7 @@ blueprint Mappable<T> : Iterable<T> {
 
 ```blueprint
 class SimpleList<T> : Mappable<T> {
-    private T?[] items = new T?[16];   // T has no zero value, so the slots are nullable
+    private T?[] items = new T?[16];   // T may have no zero value, so the slots are nullable
     private u32 count = 0;
 
     public pure u32 length() {

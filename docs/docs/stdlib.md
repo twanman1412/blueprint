@@ -64,6 +64,47 @@ blueprint Clonable {
 
 `Clonable`'s two postconditions can only both hold when the class has **value** equality. For a class that still uses `Object`'s reference equality the contradiction is provable, so the compiler rejects it.
 
+### Zero values
+
+A type's **zero value** is what a field without an initializer starts with, and what fills the slots of `new T[n]`. Two blueprints give a type one, and a type implements at most one of them:
+
+```blueprint
+// One value, shared by every use: for types whose values can't change
+blueprint Zero {
+    public static pure zero() {
+        output: self;
+    }
+}
+
+// A new object for every use: for classes with state that changes
+blueprint Fresh {
+    public new() { }
+}
+```
+
+- **`Zero`.** `zero()` runs once per type, on first use, and every zero value of the type is that one value. Every numeric type (`0`), `bool` (`false`), `char` (`'\0'`) and `str` (`""`) implement it. Because the value is shared, a class can only implement `Zero` when all its fields are `final` and their types implement `Zero` too: then nothing can tell one use of the value from another.
+- **`Fresh`.** The class needs a constructor without parameters (a class without a constructor has one implicitly). Every zero value is a new object, `new T()`, so no two fields or array slots ever share one.
+- **Nullable types.** `T?` has `null` as its zero value, without a blueprint.
+
+| Where | `T : Zero` | `T : Fresh` | Neither |
+|-------|------------|-------------|---------|
+| A field without an initializer | Starts as `T.zero()` | Starts as `new T()`, as if declared `= new T()` | Must be assigned by the end of every constructor |
+| `new T[n]` | Every slot holds `T.zero()` | Every slot holds its own `new T()` | Needs a fill value: `new T[n](value)` |
+
+A zero value must not depend on itself. The compiler follows what each zero value needs: the body of `zero()`, and for `Fresh` the constructor, the field initializers it runs, and the zero values of the fields without one. A cycle is a compile error:
+
+```blueprint
+class Node : Fresh {
+    private Node next;   // COMPILE ERROR: new Node() needs a new Node for next, which needs another, ...
+}
+
+class Link : Fresh {
+    private Link? next;  // fine: the zero value of Link? is null
+}
+```
+
+In generic code, a bound gives a type parameter a zero value: `class Buffer<T : Zero>` can declare `T[] items = new T[16];`, and so can `class Pool<T : Fresh>`, with a new object in every slot.
+
 ### Logger
 Logging for applications. Every method takes any `Printable` value:
 
@@ -138,6 +179,7 @@ The primitive types declare these blueprints in their own headers (see [Built-in
 - Numeric types have lossless widenings and explicit casts between them.
 - `bool` has `Not`, `Eq<self>` and the non-short-circuit `BitAnd`, `BitOr`, `BitXor`.
 - `char` has `Ord<self>`, `Step` and widenings to `u32`, `i64` and `u64`.
+- Every numeric type, `bool`, `char` and `str` implement [`Zero`](#zero-values): `0`, `false`, `'\0'` and `""`.
 - Every array type `T[]` has `Sum<self>` (concatenation), `Index<u32, T>`, `IndexSet<u32, T>`, `Eq<self>`, `Ord<self> when T : Ord<T>`, and is `Iterable<T>`.
 
 ### Numeric Types
@@ -163,7 +205,7 @@ Every numeric primitive provides constants and helper methods:
 ```blueprint
 // std.core (conceptual): str's operations and methods
 primitive str : Sum<self>, Sum<Printable>, Ord<self>, Index<u32, char>, Iterable<char>,
-                Hashable, Printable {
+                Hashable, Printable, Zero {
     // length and byteLength are read-only fields: s.length, s.byteLength
 
     public pure substring(start, end) {

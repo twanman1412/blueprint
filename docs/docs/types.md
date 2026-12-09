@@ -194,13 +194,15 @@ matrix[0][0] = 1;                        // Set element
 // Concatenation creates a new fixed-size array (arrays implement Sum<self>)
 i32[] more = numbers + {6, 7};           // {42, 2, 3, 4, 5, 6, 7}
 
-// Arrays of types without a zero value
+// Element types and their zero values
+str[] blanks = new str[4];               // {"", "", "", ""}: str implements Zero
 str?[] slots = new str?[4];              // {null, null, null, null}
-str[] blanks = new str[4]("");           // {"", "", "", ""}
-// str[] bad = new str[4];               // COMPILE ERROR: str has no zero value
+Counter[] counters = new Counter[4];     // four different Counters: Counter implements Fresh
+Wallet[] wallets = new Wallet[4](w);     // Wallet has no zero value: w in every slot
+// Wallet[] bad = new Wallet[4];         // COMPILE ERROR: Wallet has no zero value
 ```
 
-`new T[n]` creates `n` elements with `T`'s **zero value**. Only the numeric types (`0`), `bool` (`false`), `char` (`'\0'`) and nullable types (`null`) have one. For every other type, give a fill value, `new T[n](value)`, which stores the same value (the same reference, for objects) in every slot, or use a `T?[]`.
+`new T[n]` creates `n` elements with `T`'s **zero value** (see [Zero values](stdlib.md#zero-values)): `T.zero()` in every slot when `T` implements `Zero`, as the numeric types, `bool`, `char` and `str` do; a new `T()` in each slot when `T` implements `Fresh`; and `null` for a nullable type. For every other type, give a fill value, `new T[n](value)`, which stores the same value (the same reference, for objects) in every slot, or use a `T?[]`.
 
 Arrays are **invariant**, like generic types: a `Dog[]` is not an `Animal[]`, because writing an `Animal` into it would break it.
 
@@ -698,7 +700,7 @@ Rules in detail:
 
 - **Narrowing.** A null test narrows local variables, parameters and `final` fields, until they are assigned again. Ordinary fields are not narrowed, because another method or thread could change them between the test and the use: copy the field into a local first.
 - **Equality.** `==` on two nullable values is lifted: two nulls are equal, a null and a non-null value are not, and two non-null values are compared with `T`'s `==`. Ordering is never lifted: `a?.count > 5` is a compile error. Write `(a?.count ?? 0) > 5`.
-- **Fields.** Fields of non-null types must be assigned by the end of every constructor.
+- **Fields.** A field without an initializer starts with its type's [zero value](stdlib.md#zero-values). A field whose type has none (a non-null type that implements neither `Zero` nor `Fresh`) must be assigned by the end of every constructor.
 
 ## Type Casting and Checking
 

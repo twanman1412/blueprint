@@ -91,16 +91,17 @@ i32[] numbers = {1, 2, 3, 4, 5};
 str[] names = {"Alice", "Bob", "Charlie"};
 
 // Arrays of a given length
-i32[] zeros = new i32[10];          // types with a zero value start zeroed
+i32[] zeros = new i32[10];          // types with a zero value start with it
+str[] blanks = new str[10];         // "" in every slot
 str?[] slots = new str?[10];        // nullable elements start as null
-str[] blanks = new str[10]("");     // other types need a fill value
+Wallet[] wallets = new Wallet[10](w); // types without a zero value need a fill value
 
 // Dynamic collections (requires import)
 List<i32> intList = new ArrayList<i32>();
 Map<str, i32> nameToAge = new HashMap<str, i32>();
 ```
 
-`new T[n]` without a fill value is only allowed when `T` has a zero value: the numeric types, `bool` (`false`) and `char` (`'\0'`), and any nullable type `T?` (`null`). See [Arrays](types.md#arrays).
+`new T[n]` without a fill value is only allowed when `T` has a zero value: it implements `Zero` (the numeric types, `bool`, `char` and `str` do) or `Fresh`, or it is a nullable type `T?` (`null`). See [Arrays](types.md#arrays) and [Zero values](stdlib.md#zero-values).
 
 ## Operators
 
