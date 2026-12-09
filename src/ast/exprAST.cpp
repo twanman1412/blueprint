@@ -76,6 +76,22 @@ llvm::Value *MemberExprAST::codegen(CodeGenerator& generator) {
     return generator.visit(*this);
 }
 
+llvm::Value *NullExprAST::codegen(CodeGenerator& generator) {
+    return generator.visit(*this);
+}
+
+llvm::Value *PlaceholderExprAST::codegen(CodeGenerator& generator) {
+    return generator.visit(*this);
+}
+
+llvm::Value *SafeNavExprAST::codegen(CodeGenerator& generator) {
+    return generator.visit(*this);
+}
+
+llvm::Value *CoalesceExprAST::codegen(CodeGenerator& generator) {
+    return generator.visit(*this);
+}
+
 // IndexExprAST codegen - delegates to visitor
 llvm::Value *IndexExprAST::codegen(CodeGenerator& generator) {
     return generator.visit(*this);

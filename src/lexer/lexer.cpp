@@ -31,6 +31,7 @@ std::unordered_map<std::string, Token> Lexer::keywords = {
     // Literals
     {"true", tok_true}, 
 	{"false", tok_false},
+    {"null", tok_null},
     
     // Declaration keywords
     {"class", tok_class},
@@ -207,6 +208,19 @@ int16_t Lexer::getNextToken() {
         char nextChar = this->getchar();
         if (nextChar == '&') {
             this->currentToken = tok_and_and;
+            return this->currentToken;
+        }
+        ungetCurrentToken();
+    }
+
+    if (lastChar == '?') {
+        char nextChar = this->getchar();
+        if (nextChar == '.') {
+            this->currentToken = tok_safe_dot;
+            return this->currentToken;
+        }
+        if (nextChar == '?') {
+            this->currentToken = tok_coalesce;
             return this->currentToken;
         }
         ungetCurrentToken();

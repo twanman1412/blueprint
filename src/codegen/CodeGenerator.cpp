@@ -97,6 +97,8 @@ unsigned getIntegerBitWidth(PrimitiveTypeAST::PrimitiveKind kind) {
     }
 }
 
+} // namespace
+
 std::string getPrimitiveTypeName(PrimitiveTypeAST::PrimitiveKind kind) {
     switch (kind) {
         case PrimitiveTypeAST::INT8: return "i8";
@@ -118,6 +120,8 @@ std::string getPrimitiveTypeName(PrimitiveTypeAST::PrimitiveKind kind) {
     }
     return "unknown";
 }
+
+namespace {
 
 const char* getBinaryOperatorSymbol(int op) {
     switch (op) {
@@ -161,8 +165,12 @@ public:
           namedArrayElementKinds(generator.NamedArrayElementKinds),
           namedArrayTypes(generator.NamedArrayTypes),
           namedRuntimeArrayElementKinds(generator.NamedRuntimeArrayElementKinds),
-          namedClasses(generator.NamedClasses) {
+          namedClasses(generator.NamedClasses),
+          namedNullableTypes(generator.NamedNullableTypes),
+          narrowedVariables(generator.NarrowedVariables) {
         if (startEmpty) {
+            generator.NamedNullableTypes.clear();
+            generator.NarrowedVariables.clear();
             generator.NamedValues.clear();
             generator.NamedPrimitiveKinds.clear();
             generator.NamedArrayElementKinds.clear();
@@ -187,12 +195,27 @@ public:
             }
             generator.ObjectScopes.pop_back();
         }
+        if (startEmpty) {
+            generator.NarrowedVariables = std::move(narrowedVariables);
+        } else {
+            // What the scope showed about its own variables ends with them;
+            // a variable that hid one of the same name hides what is known
+            // about that one too.
+            for (auto it = generator.NarrowedVariables.begin(); it != generator.NarrowedVariables.end();) {
+                const auto outer = namedValues.find(*it);
+                const auto inner = generator.NamedValues.find(*it);
+                const bool declaredHere = outer == namedValues.end() || inner == generator.NamedValues.end()
+                    || outer->second != inner->second;
+                it = declaredHere ? generator.NarrowedVariables.erase(it) : std::next(it);
+            }
+        }
         generator.NamedValues = std::move(namedValues);
         generator.NamedPrimitiveKinds = std::move(namedPrimitiveKinds);
         generator.NamedArrayElementKinds = std::move(namedArrayElementKinds);
         generator.NamedArrayTypes = std::move(namedArrayTypes);
         generator.NamedRuntimeArrayElementKinds = std::move(namedRuntimeArrayElementKinds);
         generator.NamedClasses = std::move(namedClasses);
+        generator.NamedNullableTypes = std::move(namedNullableTypes);
     }
 
     VariableScopeGuard(const VariableScopeGuard&) = delete;
@@ -208,6 +231,38 @@ private:
     std::map<std::string, llvm::ArrayType*> namedArrayTypes;
     std::map<std::string, PrimitiveTypeAST::PrimitiveKind> namedRuntimeArrayElementKinds;
     std::map<std::string, std::string> namedClasses;
+    std::map<std::string, ValueType> namedNullableTypes;
+    std::set<std::string> narrowedVariables;
+};
+
+// For a loop or switch: the variables it assigns aren't narrowed while it
+// runs, since a later pass or case may follow the assignment, and once it is
+// done they are only narrowed by `after` (what the condition that ended the
+// loop showed).
+class CodeGenerator::NarrowingScope {
+public:
+    NarrowingScope(CodeGenerator& generator, std::initializer_list<const StmtAST*> statements) : generator(generator) {
+        for (const StmtAST* statement : statements) {
+            if (statement) {
+                for (const std::string& name : assignedVariables(*statement)) {
+                    generator.NarrowedVariables.erase(name);
+                }
+            }
+        }
+        saved = generator.NarrowedVariables;
+    }
+    ~NarrowingScope() {
+        saved.insert(after.begin(), after.end());
+        generator.NarrowedVariables = std::move(saved);
+    }
+    NarrowingScope(const NarrowingScope&) = delete;
+    NarrowingScope& operator=(const NarrowingScope&) = delete;
+
+    std::set<std::string> after;
+
+private:
+    CodeGenerator& generator;
+    std::set<std::string> saved;
 };
 
 CodeGenerator::CodeGenerator()
@@ -238,6 +293,8 @@ bool CodeGenerator::isCurrentBlockTerminated() const {
 void CodeGenerator::setNamedValue(const std::string& name, llvm::AllocaInst* value) {
     NamedValues[name] = value;
     NamedClasses.erase(name);
+    NamedNullableTypes.erase(name);
+    NarrowedVariables.erase(name);
 }
 
 void CodeGenerator::setNamedPrimitiveKind(const std::string& name, PrimitiveTypeAST::PrimitiveKind kind) {
@@ -694,6 +751,9 @@ llvm::AllocaInst* CodeGenerator::getNamedValue(const std::string& name) {
 }
 
 llvm::Type* CodeGenerator::getLLVMType(const TypeAST* typeAST) {
+    if (dynamic_cast<const NullableTypeAST*>(typeAST)) {
+        return getNullableLLVMType(valueTypeOf(typeAST));
+    }
     if (dynamic_cast<const ClassTypeAST*>(typeAST)) {
         return llvm::PointerType::getUnqual(TheContext); // a reference to the object
     }
@@ -1301,6 +1361,9 @@ bool CodeGenerator::sameParameterTypes(const std::vector<std::unique_ptr<TypedId
 
 // The name of a type, as written in a program.
 std::string CodeGenerator::typeName(const TypeAST* type) {
+    if (const auto* nullableType = dynamic_cast<const NullableTypeAST*>(type)) {
+        return typeName(nullableType->getInner()) + "?";
+    }
     if (const auto* classType = dynamic_cast<const ClassTypeAST*>(type)) {
         return classType->getName();
     }
@@ -1431,12 +1494,15 @@ bool CodeGenerator::checkAccess(const ClassInfo& owner, Access access, const std
 // A field initializer can only read the fields declared before its own
 // field, however it names them: `b`, `this.b` or `ClassName.b`.
 llvm::Value* CodeGenerator::loadField(const ClassInfo& owner, llvm::Value* object, const std::string& name,
-                                      const ClassInfo::Field& field, bool objectAllowed) {
+                                      const ClassInfo::Field& field, bool objectAllowed, bool nullableAllowed) {
     const std::string fullName = field.owner->name + "." + name;
     const bool ofObjectBeingInitialized = field.isStatic() || object == CurrentThis;
     if (field.owner == CurrentClass && ofObjectBeingInitialized && field.isStatic() == VisibleFieldsAreStatic
         && field.index >= VisibleFieldCount) {
         return logError(("Field '" + name + "' is read in a field initializer before it is initialized").c_str());
+    }
+    if (field.nullable && !nullableAllowed) {
+        return logError(mayBeNull("Field '" + fullName + "'").c_str());
     }
     if (field.objectClass && !objectAllowed) {
         return reportObjectValue("Field '" + fullName + "'", *field.objectClass);
@@ -1447,6 +1513,9 @@ llvm::Value* CodeGenerator::loadField(const ClassInfo& owner, llvm::Value* objec
             return logError(("Field '" + name + "' is not static, so " + codeWithoutObject() + " can't use it").c_str());
         }
         pointer = instanceFieldPointer(object, name, field);
+    }
+    if (field.nullable) {
+        return Builder.CreateLoad(getNullableLLVMType(fieldValueType(field)), pointer, name + ".val");
     }
     if (field.objectClass) {
         llvm::Value* reference = Builder.CreateLoad(Builder.getPtrTy(), pointer, name + ".val");
@@ -1473,6 +1542,12 @@ llvm::Value* CodeGenerator::loadVariable(const std::string& name, bool objectAll
         return reportObjectValue("Variable '" + name + "'", *objectClass);
     }
     if (llvm::AllocaInst* alloca = getNamedValue(name)) {
+        if (std::optional<ValueType> nullable = nullableVariableType(name)) {
+            if (!NarrowedVariables.count(name)) {
+                return logError(mayBeNull("Variable '" + name + "'").c_str());
+            }
+            return unwrapNullable(Builder.CreateLoad(alloca->getAllocatedType(), alloca, name + ".val"), *nullable);
+        }
         llvm::Value* loadedValue = Builder.CreateLoad(alloca->getAllocatedType(), alloca, name + ".val");
         PrimitiveTypeAST::PrimitiveKind primitiveKind;
         if (getNamedPrimitiveKind(name, primitiveKind)) {
@@ -2221,8 +2296,15 @@ llvm::Value* CodeGenerator::codegenShortCircuit(BinaryExprAST& node) {
         Builder.CreateCondBr(leftBool, mergeBlock, rightBlock);
     }
 
+    // The right operand only runs when the left one is true (`&&`) or false
+    // (`||`), with what that shows about null.
     Builder.SetInsertPoint(rightBlock);
+    std::set<std::string> leftTrue, leftFalse;
+    conditionNarrowing(*node.getLHS(), leftTrue, leftFalse);
+    const std::set<std::string> narrowed = NarrowedVariables;
+    NarrowedVariables.insert(isAnd ? leftTrue.begin() : leftFalse.begin(), isAnd ? leftTrue.end() : leftFalse.end());
     llvm::Value* rightValue = node.getRHS()->codegen(*this);
+    NarrowedVariables = narrowed;
     if (!rightValue) {
         return nullptr;
     }
@@ -2416,6 +2498,9 @@ llvm::Value* CodeGenerator::visit(BinaryExprAST& node) {
         return codegenShortCircuit(node);
     }
     if (op == BinaryExprAST::EQUAL || op == BinaryExprAST::NOT_EQUAL) {
+        if (involvesNull(node)) {
+            return codegenNullableEquality(node);
+        }
         const ClassInfo* leftClass = objectClassOf(*node.getLHS());
         const ClassInfo* rightClass = objectClassOf(*node.getRHS());
         if (leftClass || rightClass) {
@@ -2672,6 +2757,32 @@ llvm::Value* CodeGenerator::visit(VarDeclStmtAST& node) {
         return codegenArrayDeclaration(node, *arrTypeAST);
     }
 
+    if (dynamic_cast<const NullableTypeAST*>(node.getType())) {
+        if (!checkTypeExists(node.getType(), "the declaration of '" + node.getName() + "'")) {
+            return nullptr;
+        }
+        const ValueType type = valueTypeOf(node.getType());
+        llvm::Value* value = node.getInitializer() ? codegenNullableValue(*node.getInitializer(), type) : nullValue(type);
+        if (!value) {
+            return nullptr;
+        }
+        if (type.objectClass) {
+            llvm::AllocaInst* variable = createObjectVariable(node.getName());
+            storeObject(variable, value);
+            setNamedValue(node.getName(), variable);
+            NamedClasses[node.getName()] = type.objectClass->name;
+        } else {
+            llvm::AllocaInst* variable = createEntryBlockAlloca(CurrentFunction, getNullableLLVMType(type), node.getName());
+            Builder.CreateStore(value, variable);
+            setNamedValue(node.getName(), variable);
+        }
+        NamedNullableTypes[node.getName()] = type;
+        if (node.getInitializer()) {
+            narrowAfterAssignment(node.getName(), *node.getInitializer());
+        }
+        return value;
+    }
+
     if (const auto* classType = dynamic_cast<const ClassTypeAST*>(node.getType())) {
         auto objectClass = Classes.find(classType->getName());
         if (objectClass == Classes.end()) {
@@ -2731,6 +2842,7 @@ llvm::Value* CodeGenerator::visit(AssignmentStmtAST& node) {
     llvm::Value* target = nullptr;
     const ClassInfo* targetClass = nullptr; // the class of the object a place for objects holds
     PrimitiveTypeAST::PrimitiveKind variableKind = PrimitiveTypeAST::VOID;
+    std::optional<ValueType> nullableTarget; // the type of a place of a nullable type
     llvm::Value* ownedOwner = nullptr; // released once the value is stored
     if (ExprAST* operand = node.getObject()) {
         const ClassInfo* owner = nullptr;
@@ -2747,10 +2859,14 @@ llvm::Value* CodeGenerator::visit(AssignmentStmtAST& node) {
         target = object ? instanceFieldPointer(object, field->owner->name + "." + name, *field) : field->global;
         targetClass = field->objectClass;
         variableKind = field->kind;
+        if (field->nullable) {
+            nullableTarget = fieldValueType(*field);
+        }
     } else if (llvm::AllocaInst* variable = getNamedValue(name)) {
         target = variable;
         targetClass = findObjectVariable(name);
-        if (!targetClass && !getNamedPrimitiveKind(name, variableKind)) {
+        nullableTarget = nullableVariableType(name);
+        if (!targetClass && !nullableTarget && !getNamedPrimitiveKind(name, variableKind)) {
             return logError("Assignment to a variable that is not a primitive value");
         }
     } else if (const ClassInfo::Field* field = findField(name)) {
@@ -2763,12 +2879,17 @@ llvm::Value* CodeGenerator::visit(AssignmentStmtAST& node) {
         }
         targetClass = field->objectClass;
         variableKind = field->kind;
+        if (field->nullable) {
+            nullableTarget = fieldValueType(*field);
+        }
     } else {
         return logError(("Assignment to unknown variable '" + name + "'").c_str());
     }
 
     llvm::Value* assignedValue = nullptr;
-    if (targetClass) {
+    if (nullableTarget) {
+        assignedValue = codegenNullableValue(*node.getValue(), *nullableTarget);
+    } else if (targetClass) {
         assignedValue = codegenObjectValue(*node.getValue(), *targetClass);
     } else {
         assignedValue = codegenWithExpectedType(*node.getValue(), variableKind);
@@ -2787,6 +2908,9 @@ llvm::Value* CodeGenerator::visit(AssignmentStmtAST& node) {
     }
     if (ownedOwner) {
         emitRelease(ownedOwner);
+    }
+    if (!node.getObject()) {
+        narrowAfterAssignment(name, *node.getValue());
     }
     return assignedValue;
 }
@@ -2963,15 +3087,27 @@ llvm::Value* CodeGenerator::visit(IfStmtAST& node) {
 
     Builder.CreateCondBr(conditionValue, thenBlock, elseBlock ? elseBlock : mergeBlock);
 
+    // Each branch knows what the condition shows about null. After the
+    // statement, a variable is narrowed if it is at the end of every branch
+    // that gets there.
+    std::set<std::string> whenTrue, whenFalse;
+    conditionNarrowing(*node.getCondition(), whenTrue, whenFalse);
+    const std::set<std::string> before = NarrowedVariables;
+    std::vector<std::set<std::string>> reachingMerge;
+
     // Each branch is a scope of its own, even without braces.
     Builder.SetInsertPoint(thenBlock);
+    NarrowedVariables.insert(whenTrue.begin(), whenTrue.end());
     if (!codegenInScope(*node.getThenStmt())) {
         return nullptr;
     }
     if (!isCurrentBlockTerminated()) {
         Builder.CreateBr(mergeBlock);
+        reachingMerge.push_back(NarrowedVariables);
     }
 
+    NarrowedVariables = before;
+    NarrowedVariables.insert(whenFalse.begin(), whenFalse.end());
     if (node.getElseStmt()) {
         Builder.SetInsertPoint(elseBlock);
         if (!codegenInScope(*node.getElseStmt())) {
@@ -2979,9 +3115,18 @@ llvm::Value* CodeGenerator::visit(IfStmtAST& node) {
         }
         if (!isCurrentBlockTerminated()) {
             Builder.CreateBr(mergeBlock);
+            reachingMerge.push_back(NarrowedVariables);
         }
+    } else {
+        reachingMerge.push_back(NarrowedVariables);
     }
 
+    NarrowedVariables = reachingMerge.empty() ? before : reachingMerge[0];
+    for (const std::set<std::string>& branch : reachingMerge) {
+        for (auto it = NarrowedVariables.begin(); it != NarrowedVariables.end();) {
+            it = branch.count(*it) ? std::next(it) : NarrowedVariables.erase(it);
+        }
+    }
     Builder.SetInsertPoint(mergeBlock);
 
     return llvm::ConstantInt::getTrue(TheContext);
@@ -3025,6 +3170,13 @@ llvm::Value* CodeGenerator::visit(WhileStmtAST& node) {
 
     Builder.CreateBr(conditionBlock);
 
+    NarrowingScope narrowing(*this, {node.getBody()});
+    std::set<std::string> whenTrue;
+    conditionNarrowing(*node.getCondition(), whenTrue, narrowing.after);
+    if (loopBreaksOut(*node.getBody())) {
+        narrowing.after.clear();
+    }
+
     Builder.SetInsertPoint(conditionBlock);
     llvm::Value* conditionValue = codegenCondition(*node.getCondition(), "While");
     if (!conditionValue) {
@@ -3033,6 +3185,7 @@ llvm::Value* CodeGenerator::visit(WhileStmtAST& node) {
     Builder.CreateCondBr(conditionValue, bodyBlock, exitBlock);
 
     Builder.SetInsertPoint(bodyBlock);
+    NarrowedVariables.insert(whenTrue.begin(), whenTrue.end());
     if (!codegenLoopBody(*node.getBody(), exitBlock, conditionBlock)) {
         return nullptr;
     }
@@ -3056,6 +3209,14 @@ llvm::Value* CodeGenerator::visit(DoWhileStmtAST& node) {
 
     Builder.CreateBr(bodyBlock);
 
+    NarrowingScope narrowing(*this, {node.getBody()});
+    std::set<std::string> whenTrue;
+    conditionNarrowing(*node.getCondition(), whenTrue, narrowing.after);
+    if (loopBreaksOut(*node.getBody())) {
+        narrowing.after.clear();
+    }
+    const std::set<std::string> loopStart = NarrowedVariables;
+
     Builder.SetInsertPoint(bodyBlock);
     if (!codegenLoopBody(*node.getBody(), exitBlock, conditionBlock)) {
         return nullptr;
@@ -3064,6 +3225,9 @@ llvm::Value* CodeGenerator::visit(DoWhileStmtAST& node) {
         Builder.CreateBr(conditionBlock);
     }
 
+    // A `continue` gets here as well as the end of the body: only what
+    // holds on every pass is known.
+    NarrowedVariables = loopStart;
     Builder.SetInsertPoint(conditionBlock);
     llvm::Value* conditionValue = codegenCondition(*node.getCondition(), "Do-while");
     if (!conditionValue) {
@@ -3096,6 +3260,16 @@ llvm::Value* CodeGenerator::visit(ForStmtAST& node) {
 
     Builder.CreateBr(conditionBlock);
 
+    NarrowingScope narrowing(*this, {node.getBody(), node.getUpdate()});
+    std::set<std::string> whenTrue;
+    if (node.getCondition()) {
+        conditionNarrowing(*node.getCondition(), whenTrue, narrowing.after);
+    }
+    if (loopBreaksOut(*node.getBody())) {
+        narrowing.after.clear();
+    }
+    const std::set<std::string> loopStart = NarrowedVariables;
+
     Builder.SetInsertPoint(conditionBlock);
     if (node.getCondition()) {
         llvm::Value* conditionValue = codegenCondition(*node.getCondition(), "For");
@@ -3108,6 +3282,7 @@ llvm::Value* CodeGenerator::visit(ForStmtAST& node) {
     }
 
     Builder.SetInsertPoint(bodyBlock);
+    NarrowedVariables.insert(whenTrue.begin(), whenTrue.end());
     if (!codegenLoopBody(*node.getBody(), exitBlock, stepBlock)) {
         return nullptr;
     }
@@ -3115,6 +3290,15 @@ llvm::Value* CodeGenerator::visit(ForStmtAST& node) {
         Builder.CreateBr(stepBlock);
     }
 
+    // A `continue` gets here as well as the end of the body: the body
+    // started with what the condition showed, minus what it assigns.
+    NarrowedVariables = loopStart;
+    const std::set<std::string> assignedInBody = assignedVariables(*node.getBody());
+    for (const std::string& name : whenTrue) {
+        if (!assignedInBody.count(name)) {
+            NarrowedVariables.insert(name);
+        }
+    }
     Builder.SetInsertPoint(stepBlock);
     if (node.getUpdate() && !node.getUpdate()->codegen(*this)) {
         return nullptr;
@@ -3198,6 +3382,7 @@ llvm::Value* CodeGenerator::visit(RangeForStmtAST& node) {
     if (!CurrentFunction) {
         return logError("Range for statement outside of function");
     }
+    NarrowingScope narrowing(*this, {node.getBody()});
 
     const PrimitiveTypeAST* primitiveType = getPrimitiveType(node.getType());
     if (!primitiveType || !isIntegerPrimitiveKind(primitiveType->getKind())) {
@@ -3242,6 +3427,7 @@ llvm::Value* CodeGenerator::visit(ForEachStmtAST& node) {
     if (!CurrentFunction) {
         return logError("For-each statement outside of function");
     }
+    NarrowingScope narrowing(*this, {node.getBody()});
 
     const PrimitiveTypeAST* primitiveType = getPrimitiveType(node.getType());
     if (!primitiveType || primitiveType->getKind() == PrimitiveTypeAST::VOID) {
@@ -3325,6 +3511,7 @@ llvm::Value* CodeGenerator::visit(SwitchStmtAST& node) {
     if (!CurrentFunction) {
         return logError("Switch statement outside of function");
     }
+    NarrowingScope narrowing(*this, {&node});
 
     llvm::Value* subject = node.getSubject()->codegen(*this);
     if (!subject) {
@@ -3462,6 +3649,17 @@ llvm::Value* CodeGenerator::visit(ContinueStmtAST&) {
 
 // `return;` and `return value;`, checked against the method's return type.
 llvm::Value* CodeGenerator::visit(ReturnStmtAST& node) {
+    if (CurrentReturnNullable) {
+        if (!node.getValue()) {
+            return logError(("A method returning " + valueTypeName(*CurrentReturnNullable) + " must return a value").c_str());
+        }
+        llvm::Value* value = codegenNullableValue(*node.getValue(), *CurrentReturnNullable);
+        if (!value) {
+            return nullptr;
+        }
+        releaseObjectScopes(0);
+        return Builder.CreateRet(value);
+    }
     if (CurrentReturnClass) {
         if (!node.getValue()) {
             return logError(("A method returning " + CurrentReturnClass->name + " must return a value").c_str());
@@ -3514,7 +3712,7 @@ llvm::Value* CodeGenerator::visit(CallStmtAST& node) {
 // argument converts to its parameter's type like an assignment. A call that
 // returns an object is only generated with `objectAllowed` (see
 // codegenObjectValue), or as a statement, which discards its result.
-llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool objectAllowed) {
+llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool objectAllowed, bool nullableAllowed) {
     if (node.getName()[0] == '~') {
         return codegenDestructorCall(node, valueUsed);
     }
@@ -3580,7 +3778,10 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
     if (valueUsed && returnsVoid) {
         return logError(("Method '" + methodName + "' returns void, so its call has no value").c_str());
     }
-    if (valueUsed && returnClass && !objectAllowed) {
+    if (valueUsed && result.nullable && !nullableAllowed) {
+        return logError(mayBeNull("The result of '" + methodName + "'").c_str());
+    }
+    if (valueUsed && returnClass && !objectAllowed && !result.nullable) {
         return reportObjectValue("The result of '" + methodName + "'", *returnClass);
     }
 
@@ -3632,7 +3833,7 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
     }
     if (!returnsVoid) {
         call->setName(node.getName() + ".result");
-        if (!returnClass) {
+        if (!returnClass && !result.nullable) {
             setValuePrimitiveKind(call, result.kind);
         }
     }
@@ -3652,6 +3853,14 @@ bool CodeGenerator::codegenArguments(const std::string& callee,
         return false;
     }
     for (size_t i = 0; i < params.size(); ++i) {
+        if (dynamic_cast<const NullableTypeAST*>(params[i]->getType())) {
+            llvm::Value* argument = codegenNullableValue(*args[i], valueTypeOf(params[i]->getType()));
+            if (!argument) {
+                return false;
+            }
+            arguments.push_back(argument);
+            continue;
+        }
         if (const ClassInfo* paramClass = classOfType(params[i]->getType())) {
             llvm::Value* object = codegenObjectValue(*args[i], *paramClass);
             if (!object) {
@@ -3718,17 +3927,36 @@ const CodeGenerator::ClassInfo::Method* CodeGenerator::codegenOverloadArguments(
         return nullptr;
     }
 
-    // What each argument is: an object, a constant, or a primitive value.
+    // What each argument is: an object, a constant, or a primitive value,
+    // which may be null; or null itself.
     struct Argument {
         const ClassInfo* objectClass = nullptr;
         std::optional<ConstantValue> constant;
         llvm::Value* value = nullptr;
         PrimitiveTypeAST::PrimitiveKind kind = PrimitiveTypeAST::VOID;
+        bool nullable = false;
+        bool isNull = false;
     };
     std::vector<Argument> typed(args.size());
     std::string argumentTypes;
     for (size_t i = 0; i < args.size(); ++i) {
         Argument& argument = typed[i];
+        if (isNullLiteral(args[i].get())) {
+            argument.isNull = true;
+            argumentTypes += (i ? ", " : "") + std::string("null");
+            continue;
+        }
+        if (std::optional<ValueType> nullable = nullableTypeOfExpr(*args[i])) {
+            argument.objectClass = nullable->objectClass;
+            argument.kind = nullable->kind;
+            argument.nullable = true;
+            argument.value = codegenNullableValue(*args[i], *nullable);
+            if (!argument.value) {
+                return nullptr;
+            }
+            argumentTypes += (i ? ", " : "") + valueTypeName(*nullable);
+            continue;
+        }
         const ConstantResult constant = evaluateConstantExpression(*args[i]);
         if (constant.state == ConstantResult::Error) {
             logError(constant.error.c_str());
@@ -3757,11 +3985,26 @@ const CodeGenerator::ClassInfo::Method* CodeGenerator::codegenOverloadArguments(
     // How well each argument matches a parameter: 0 exactly, 1 with a
     // widening, -1 not at all.
     auto match = [&](const Argument& argument, const TypeAST* type) {
+        // A T? parameter takes null, a T? of a type that reaches T, and a
+        // value that reaches T, which then becomes a T? (a widening).
+        const bool nullableParameter = dynamic_cast<const NullableTypeAST*>(type) != nullptr;
+        if (argument.isNull || argument.nullable) {
+            if (!nullableParameter) {
+                return -1;
+            }
+            if (argument.isNull) {
+                return 0;
+            }
+        }
+        if (nullableParameter) {
+            type = static_cast<const NullableTypeAST*>(type)->getInner();
+        }
+        const int wrapped = nullableParameter && !argument.nullable ? 1 : 0;
         if (const ClassInfo* parameterClass = classOfType(type)) {
             if (!argument.objectClass || !isSubclassOf(argument.objectClass, *parameterClass)) {
                 return -1;
             }
-            return argument.objectClass == parameterClass ? 0 : 1;
+            return argument.objectClass == parameterClass ? wrapped : 1;
         }
         const PrimitiveTypeAST* parameterType = getPrimitiveType(type);
         if (argument.objectClass || !parameterType) {
@@ -3769,7 +4012,10 @@ const CodeGenerator::ClassInfo::Method* CodeGenerator::codegenOverloadArguments(
         }
         const PrimitiveTypeAST::PrimitiveKind kind = parameterType->getKind();
         if (argument.kind == kind) {
-            return 0;
+            return wrapped;
+        }
+        if (argument.nullable && (argument.kind == PrimitiveTypeAST::STR || kind == PrimitiveTypeAST::STR)) {
+            return -1;
         }
         if (argument.constant) {
             return constantFitsKind(*argument.constant, kind, false, nullptr) ? 1 : -1;
@@ -3795,6 +4041,14 @@ const CodeGenerator::ClassInfo::Method* CodeGenerator::codegenOverloadArguments(
         for (size_t i = 0; i < args.size(); ++i) {
             const TypeAST* from = a->params()[i]->getType();
             const TypeAST* to = b->params()[i]->getType();
+            // T reaches T?, and T? reaches U? when T reaches U.
+            const auto* nullableFrom = dynamic_cast<const NullableTypeAST*>(from);
+            const auto* nullableTo = dynamic_cast<const NullableTypeAST*>(to);
+            if (nullableFrom && !nullableTo) {
+                return false;
+            }
+            from = nullableFrom ? nullableFrom->getInner() : from;
+            to = nullableTo ? nullableTo->getInner() : to;
             const ClassInfo* fromClass = classOfType(from);
             const ClassInfo* toClass = classOfType(to);
             const PrimitiveTypeAST* fromType = getPrimitiveType(from);
@@ -3834,17 +4088,33 @@ const CodeGenerator::ClassInfo::Method* CodeGenerator::codegenOverloadArguments(
     const ClassInfo::Method* method = chosen[0];
     for (size_t i = 0; i < args.size(); ++i) {
         const Argument& argument = typed[i];
-        if (argument.objectClass) {
-            arguments.push_back(argument.value); // an object of a subclass is also one of the superclass
+        const TypeAST* parameterType = method->params()[i]->getType();
+        const ValueType parameter = valueTypeOf(parameterType);
+        if (argument.isNull) {
+            arguments.push_back(nullValue(parameter));
             continue;
         }
-        const PrimitiveTypeAST::PrimitiveKind kind = getPrimitiveType(method->params()[i]->getType())->getKind();
+        if (argument.objectClass) {
+            arguments.push_back(argument.value); // an object of a subclass is also one of the superclass, and T? has T's form
+            continue;
+        }
+        if (argument.nullable) {
+            ValueType from = parameter;
+            from.kind = argument.kind;
+            llvm::Value* value = convertNullable(argument.value, from, parameter);
+            if (!value) {
+                return nullptr;
+            }
+            arguments.push_back(value);
+            continue;
+        }
+        const PrimitiveTypeAST::PrimitiveKind kind = parameter.kind;
         llvm::Value* value = argument.constant ? materializeConstant(*argument.constant, kind, false)
                                                : convertImplicitly(argument.value, kind);
         if (!value) {
             return nullptr;
         }
-        arguments.push_back(value);
+        arguments.push_back(parameter.nullable ? wrapNullable(value, parameter) : value);
     }
     return method;
 }
@@ -3866,9 +4136,9 @@ llvm::Value* CodeGenerator::visit(MethodImplAST& node) {
 // passes its class's `fieldInitializer`, which runs before the body.
 llvm::Value* CodeGenerator::codegenMethodBody(MethodImplAST& node, llvm::Function* function, llvm::Function* fieldInitializer) {
     const ValueType result = valueTypeOf(node.getReturnType());
-    const ClassInfo* returnClass = result.objectClass;
+    const ClassInfo* returnClass = result.nullable ? nullptr : result.objectClass;
     std::optional<PrimitiveTypeAST::PrimitiveKind> returnKind;
-    if (!returnClass) {
+    if (!returnClass && !result.nullable) {
         returnKind = result.kind;
     }
 
@@ -3882,6 +4152,8 @@ llvm::Value* CodeGenerator::codegenMethodBody(MethodImplAST& node, llvm::Functio
     ScopedValue<llvm::Value*> thisGuard(CurrentThis, node.getIsStatic() ? nullptr : function->getArg(0));
     ScopedValue<std::optional<PrimitiveTypeAST::PrimitiveKind>> returnGuard(CurrentReturnKind, returnKind);
     ScopedValue<const ClassInfo*> returnClassGuard(CurrentReturnClass, returnClass);
+    ScopedValue<std::optional<ValueType>> returnNullableGuard(CurrentReturnNullable,
+                                                              result.nullable ? std::optional<ValueType>(result) : std::nullopt);
 
     auto argumentIterator = function->arg_begin();
     if (CurrentThis) {
@@ -3895,6 +4167,13 @@ llvm::Value* CodeGenerator::codegenMethodBody(MethodImplAST& node, llvm::Functio
         setNamedValue(parameter->getName(), parameterAlloca);
         if (const auto* arrayType = dynamic_cast<const ArrayTypeAST*>(parameter->getType())) {
             NamedRuntimeArrayElementKinds[parameter->getName()] = getPrimitiveType(arrayType->getElementType())->getKind();
+        } else if (dynamic_cast<const NullableTypeAST*>(parameter->getType())) {
+            const ValueType type = valueTypeOf(parameter->getType());
+            NamedNullableTypes[parameter->getName()] = type;
+            if (type.objectClass) {
+                NamedClasses[parameter->getName()] = type.objectClass->name;
+                ObjectScopes.back().push_back(parameterAlloca);
+            }
         } else if (const ClassInfo* parameterClass = classOfType(parameter->getType())) {
             NamedClasses[parameter->getName()] = parameterClass->name;
             ObjectScopes.back().push_back(parameterAlloca); // the caller passes its reference: see codegenArguments
@@ -4028,12 +4307,21 @@ llvm::Value* CodeGenerator::destructionStatePointer(const ClassInfo& info, llvm:
     return Builder.CreateStructGEP(info.type, object, static_cast<unsigned>(info.stateIndex), "state.ptr");
 }
 
-// void bp.retain(ptr object): one more reference to the object.
+// void bp.retain(ptr object): one more reference to the object, if there is
+// one (a nullable value may be null).
 llvm::Function* CodeGenerator::getRetainFunction() {
     auto* type = llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false);
     return getOrCreateRuntimeFunction("bp.retain", type, [&](llvm::Function* function, llvm::IRBuilder<>& b) {
+        llvm::BasicBlock* countBlock = llvm::BasicBlock::Create(TheContext, "count", function);
+        llvm::BasicBlock* doneBlock = llvm::BasicBlock::Create(TheContext, "done", function);
+        b.CreateCondBr(b.CreateIsNull(function->getArg(0)), doneBlock, countBlock);
+
+        b.SetInsertPoint(countBlock);
         llvm::Value* count = b.CreateStructGEP(Classes.at("Object").type, function->getArg(0), 1, "count.ptr");
         b.CreateAtomicRMW(llvm::AtomicRMWInst::Add, count, b.getInt64(1), llvm::MaybeAlign(8), llvm::AtomicOrdering::Monotonic);
+        b.CreateBr(doneBlock);
+
+        b.SetInsertPoint(doneBlock);
         b.CreateRetVoid();
     });
 }
@@ -4153,6 +4441,13 @@ void CodeGenerator::releaseObjectScopes(size_t depth) {
 // with `owned`, which the caller releases after using it.
 llvm::Value* CodeGenerator::codegenObjectOperand(ExprAST& expr, const ClassInfo& expected, bool& owned) {
     owned = false;
+    if (auto* placeholder = dynamic_cast<PlaceholderExprAST*>(&expr); placeholder && BoundPlaceholders.count(placeholder)) {
+        const BoundValue& bound = BoundPlaceholders.at(placeholder);
+        if (!bound.type.objectClass || !checkConvertible(*bound.type.objectClass, expected)) {
+            return nullptr;
+        }
+        return bound.value; // the `?.` holds it
+    }
     const auto* identifier = dynamic_cast<const IdentifierExprAST*>(&expr);
     const bool borrowed = (dynamic_cast<ThisExprAST*>(&expr) && CurrentThis)
         || (identifier && getNamedValue(identifier->getName()) && findObjectVariable(identifier->getName()));
@@ -4346,6 +4641,10 @@ llvm::Value* CodeGenerator::codegenObjectValue(ExprAST& expr, const ClassInfo& e
     if (dynamic_cast<ThisExprAST*>(&expr) && !CurrentThis) {
         return visit(static_cast<ThisExprAST&>(expr)); // reports where 'this' doesn't exist
     }
+    if (isNullLiteral(&expr)) {
+        return logError(("null isn't an object of class '" + expected.name + "': only the nullable type " + expected.name
+                         + "? holds null").c_str());
+    }
 
     const ClassInfo* actual = objectClassOf(expr);
     if (!actual) {
@@ -4358,6 +4657,20 @@ llvm::Value* CodeGenerator::codegenObjectValue(ExprAST& expr, const ClassInfo& e
     if (dynamic_cast<ThisExprAST*>(&expr)) {
         emitRetain(CurrentThis);
         return CurrentThis;
+    }
+    if (auto* placeholder = dynamic_cast<PlaceholderExprAST*>(&expr)) {
+        llvm::Value* object = BoundPlaceholders.at(placeholder).value;
+        emitRetain(object);
+        return object;
+    }
+    if (dynamic_cast<SafeNavExprAST*>(&expr)) {
+        return logError(mayBeNull("The result of '?.'").c_str());
+    }
+    if (auto* coalesce = dynamic_cast<CoalesceExprAST*>(&expr)) {
+        if (nullableTypeOfExpr(expr)) {
+            return logError(mayBeNull("The result of '??', whose right operand may be null,").c_str());
+        }
+        return codegenCoalesce(*coalesce, nullptr);
     }
     if (const auto* identifier = dynamic_cast<const IdentifierExprAST*>(&expr)) {
         llvm::Value* object = loadVariable(identifier->getName(), true);
@@ -4435,6 +4748,18 @@ const CodeGenerator::ClassInfo* CodeGenerator::objectClassOf(ExprAST& expr) {
     if (dynamic_cast<ThisExprAST*>(&expr)) {
         return CurrentClass;
     }
+    if (auto* placeholder = dynamic_cast<PlaceholderExprAST*>(&expr)) {
+        auto bound = BoundPlaceholders.find(placeholder);
+        return bound == BoundPlaceholders.end() ? nullptr : bound->second.type.objectClass;
+    }
+    if (dynamic_cast<SafeNavExprAST*>(&expr)) {
+        std::optional<ValueType> type = nullableTypeOfExpr(expr);
+        return type ? type->objectClass : nullptr;
+    }
+    if (auto* coalesce = dynamic_cast<CoalesceExprAST*>(&expr)) {
+        std::optional<ValueType> type = nullableTypeOfExpr(*coalesce->getLHS());
+        return type ? type->objectClass : nullptr;
+    }
     if (auto* newExpr = dynamic_cast<NewExprAST*>(&expr)) {
         auto objectClass = Classes.find(newExpr->getClassName());
         return objectClass == Classes.end() ? nullptr : &objectClass->second;
@@ -4467,7 +4792,7 @@ const CodeGenerator::ClassInfo* CodeGenerator::objectClassOf(ExprAST& expr) {
         // same class (see declareClassMembers), so any of them tells.
         for (const ClassInfo::Method* method : lookupMethods(*owner, call->getName())) {
             if (method->params().size() == call->getArgs().size()) {
-                return classOfType(method->ast->getReturnType());
+                return valueTypeOf(method->ast->getReturnType()).objectClass;
             }
         }
         return nullptr;
@@ -4541,6 +4866,11 @@ bool CodeGenerator::codegenMemberOwner(ExprAST& operand, const ClassInfo*& owner
 
 // What a declared type of a value means: see ValueType. Not for arrays.
 CodeGenerator::ValueType CodeGenerator::valueTypeOf(const TypeAST* type) const {
+    if (const auto* nullableType = dynamic_cast<const NullableTypeAST*>(type)) {
+        ValueType valueType = valueTypeOf(nullableType->getInner());
+        valueType.nullable = true;
+        return valueType;
+    }
     ValueType valueType;
     if ((valueType.objectClass = classOfType(type))) {
         return valueType;
@@ -4564,6 +4894,9 @@ const CodeGenerator::ClassInfo* CodeGenerator::classOfType(const TypeAST* type) 
 // Reports an error if `type` names a class that doesn't exist. `where` says
 // where the type is written.
 bool CodeGenerator::checkTypeExists(const TypeAST* type, const std::string& where) {
+    if (const auto* nullableType = dynamic_cast<const NullableTypeAST*>(type)) {
+        type = nullableType->getInner();
+    }
     const auto* classType = dynamic_cast<const ClassTypeAST*>(type);
     if (classType && !Classes.count(classType->getName())) {
         logError(("Unknown type '" + classType->getName() + "' in " + where).c_str());
@@ -4867,6 +5200,10 @@ bool CodeGenerator::sameType(const TypeAST* a, const TypeAST* b) {
         const auto* other = dynamic_cast<const ArrayTypeAST*>(b);
         return other && sameType(arrayType->getElementType(), other->getElementType());
     }
+    if (const auto* nullableType = dynamic_cast<const NullableTypeAST*>(a)) {
+        const auto* other = dynamic_cast<const NullableTypeAST*>(b);
+        return other && sameType(nullableType->getInner(), other->getInner());
+    }
     return false;
 }
 
@@ -4957,8 +5294,9 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
                       + inherited->owner->name + "." + field->getName() + "'").c_str());
             return false;
         }
+        // A nullable field starts as null.
         if (field->getIsStatic()) {
-            llvm::Constant* zero = objectClass ? llvm::Constant::getNullValue(type) : getZeroValue(kind);
+            llvm::Constant* zero = objectClass || fieldType.nullable ? llvm::Constant::getNullValue(type) : getZeroValue(kind);
             auto* global = new llvm::GlobalVariable(*TheModule, type, false, llvm::GlobalValue::InternalLinkage,
                                                     zero, info.name + "." + field->getName());
             info.fields[field->getName()] = {staticFieldCount++, kind, global, field->getAccess(), objectClass, &info};
@@ -4966,6 +5304,7 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
             info.fields[field->getName()] = {static_cast<unsigned>(fieldTypes.size()), kind, nullptr, field->getAccess(), objectClass, &info};
             fieldTypes.push_back(type);
         }
+        info.fields[field->getName()].nullable = fieldType.nullable;
     }
     info.type = llvm::StructType::create(TheContext, fieldTypes, "class." + info.name);
     info.staticInitializer = llvm::Function::Create(llvm::FunctionType::get(Builder.getVoidTy(), false),
@@ -5003,11 +5342,14 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
             return false;
         }
         for (const ClassInfo::Method* other : lookupMethods(info, method->getName())) {
+            const ValueType otherResult = valueTypeOf(other->ast->getReturnType());
+            const ValueType result = valueTypeOf(method->getReturnType());
             if (other != inherited && other->params().size() == method->getParams().size()
-                && classOfType(other->ast->getReturnType()) != classOfType(method->getReturnType())) {
+                && (otherResult.objectClass != result.objectClass || otherResult.nullable != result.nullable
+                    || (result.nullable && otherResult.kind != result.kind))) {
                 logError(("Overloads '" + describeSignature(other->owner->name + "." + method->getName(), *other) + "' and '"
-                          + signature + "' take the same number of arguments, so they must return the same class, or both "
-                          "a primitive type, so far").c_str());
+                          + signature + "' take the same number of arguments, so they must return the same class or "
+                          "nullable type, or both a primitive type, so far").c_str());
                 return false;
             }
         }
@@ -5130,7 +5472,8 @@ bool CodeGenerator::codegenConstructor(ClassAST& node, const ClassInfo& info, co
     std::set<std::string> required;
     for (const auto& field : node.getFields()) {
         const ClassInfo::Field& layout = info.fields.at(field->getName());
-        if (!layout.isStatic() && !field->getInitializer() && (layout.kind == PrimitiveTypeAST::STR || layout.objectClass)) {
+        if (!layout.isStatic() && !field->getInitializer() && !layout.nullable
+            && (layout.kind == PrimitiveTypeAST::STR || layout.objectClass)) {
             required.insert(field->getName());
         }
     }
@@ -5213,7 +5556,8 @@ bool CodeGenerator::codegenZeroFields(ClassAST& node, const ClassInfo& info) {
     for (const auto& field : node.getFields()) {
         const ClassInfo::Field& layout = info.fields.at(field->getName());
         if (!layout.isStatic()) {
-            llvm::Constant* zero = layout.objectClass ? llvm::ConstantPointerNull::get(Builder.getPtrTy()) : getZeroValue(layout.kind);
+            llvm::Constant* zero = layout.nullable ? llvm::Constant::getNullValue(getNullableLLVMType(fieldValueType(layout)))
+                                 : layout.objectClass ? llvm::ConstantPointerNull::get(Builder.getPtrTy()) : getZeroValue(layout.kind);
             Builder.CreateStore(zero, instanceFieldPointer(function->getArg(0), field->getName(), layout));
         }
     }
@@ -5251,7 +5595,7 @@ llvm::Function* CodeGenerator::codegenFieldInitializers(ClassAST& node, const Cl
         if (!field->getInitializer()) {
             // An instance field can also be assigned by the constructor, which
             // checks that it is.
-            if (isStatic && (layout.kind == PrimitiveTypeAST::STR || layout.objectClass)) {
+            if (isStatic && !layout.nullable && (layout.kind == PrimitiveTypeAST::STR || layout.objectClass)) {
                 logError(("Static field '" + field->getName() + "' of class '" + info.name + "' "
                           + describeNoZeroValue(layout) + ": give it an initializer").c_str());
                 return nullptr;
@@ -5260,7 +5604,9 @@ llvm::Function* CodeGenerator::codegenFieldInitializers(ClassAST& node, const Cl
         }
 
         llvm::Value* value = nullptr;
-        if (layout.objectClass) {
+        if (layout.nullable) {
+            value = codegenNullableValue(*field->getInitializer(), fieldValueType(layout));
+        } else if (layout.objectClass) {
             value = codegenObjectValue(*field->getInitializer(), *layout.objectClass);
         } else {
             value = codegenWithExpectedType(*field->getInitializer(), layout.kind);

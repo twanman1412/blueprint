@@ -45,6 +45,15 @@ class ArrayTypeAST : public TypeAST {
         std::unique_ptr<TypeAST> elementType;
 };
 
+// `T?`: a value of type T, or null.
+class NullableTypeAST : public TypeAST {
+    public:
+        NullableTypeAST(std::unique_ptr<TypeAST> inner) : inner(std::move(inner)) {}
+        const TypeAST* getInner() const { return inner.get(); }
+    private:
+        std::unique_ptr<TypeAST> inner;
+};
+
 // A class used as a type: `Counter c`.
 class ClassTypeAST : public TypeAST {
     public:

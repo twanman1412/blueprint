@@ -32,6 +32,7 @@ enum Token : int16_t {
     tok_float_literal = -53,
     tok_char_literal = -54,
     tok_str_literal  = -55,
+    tok_null = -56,
     
     // Identifiers 
     tok_identifier = -100,
@@ -74,6 +75,8 @@ enum Token : int16_t {
 	tok_or_or = -307,           // ||
 	tok_shift_left = -308,      // <<
 	tok_shift_right = -309,     // >>
+	tok_safe_dot = -310,        // ?.
+	tok_coalesce = -311,        // ??
 };
 
 namespace TokenUtils {

@@ -136,12 +136,15 @@ std::unique_ptr<StmtAST> Parser::parseStatement() {
     }
 
     if (currentToken == tok_identifier) {
-        // `ClassName name = value;` declares a variable of a class type.
         const std::string name = lexer.getIdentifierName();
-        if (lexer.getNextToken() == tok_identifier) {
+        std::unique_ptr<TypeAST> classType;
+        if (!parseClassDeclarationType(name, classType)) {
+            return nullptr;
+        }
+        if (classType) {
             const std::string variableName = lexer.getIdentifierName();
             lexer.getNextToken();
-            return parseVariableDeclarationRest(std::make_unique<ClassTypeAST>(name), variableName);
+            return parseVariableDeclarationRest(std::move(classType), variableName);
         }
         return parseSimpleStatementEnd(parsePostfixExpression(parseIdentifierRest(name)));
     }
@@ -171,8 +174,28 @@ std::unique_ptr<StmtAST> Parser::parseStatement() {
     return nullptr;
 }
 
-// Parses a variable type `T` or `T[]`, starting at the primitive type token,
-// or a class type `ClassName`. Stops at the token after the type.
+// After the identifier `name` at the start of a statement: if a variable
+// name follows, as in `ClassName name` and `ClassName? name`, sets `type` to
+// that class type and stops at the variable name. Otherwise leaves `type`
+// empty and stops at the token after `name`. False on a syntax error.
+bool Parser::parseClassDeclarationType(const std::string& name, std::unique_ptr<TypeAST>& type) {
+    if (lexer.getNextToken() == '?') {
+        if (lexer.getNextToken() != tok_identifier) {
+            std::cerr << "Error: Expected a variable name after '" << name << "?'." << std::endl;
+            return false;
+        }
+        type = std::make_unique<NullableTypeAST>(std::make_unique<ClassTypeAST>(name));
+        return true;
+    }
+    if (lexer.getCurrentToken() == tok_identifier) {
+        type = std::make_unique<ClassTypeAST>(name);
+    }
+    return true;
+}
+
+// Parses a variable type `T`, `T?` or `T[]`, starting at the primitive type
+// token, or a class type `ClassName` or `ClassName?`. Stops at the token after
+// the type.
 std::unique_ptr<TypeAST> Parser::parseVariableType() {
     std::unique_ptr<TypeAST> elementType;
     if (lexer.getCurrentToken() == tok_identifier) {
@@ -185,7 +208,19 @@ std::unique_ptr<TypeAST> Parser::parseVariableType() {
         return nullptr;
     }
 
-    if (lexer.getNextToken() != '[') {
+    if (lexer.getNextToken() == '?') {
+        const auto* primitive = dynamic_cast<const PrimitiveTypeAST*>(elementType.get());
+        if (primitive && primitive->getKind() == PrimitiveTypeAST::VOID) {
+            std::cerr << "Error: void has no values, so it can't be nullable." << std::endl;
+            return nullptr;
+        }
+        if (lexer.getNextToken() == '[') {
+            std::cerr << "Error: Arrays of nullable values aren't supported yet." << std::endl;
+            return nullptr;
+        }
+        return std::make_unique<NullableTypeAST>(std::move(elementType));
+    }
+    if (lexer.getCurrentToken() != '[') {
         return elementType;
     }
     if (dynamic_cast<const ClassTypeAST*>(elementType.get())) {
@@ -197,7 +232,10 @@ std::unique_ptr<TypeAST> Parser::parseVariableType() {
         std::cerr << "Error: Expected ']' to close array type." << std::endl;
         return nullptr;
     }
-    lexer.getNextToken();
+    if (lexer.getNextToken() == '?') {
+        std::cerr << "Error: Nullable arrays aren't supported yet." << std::endl;
+        return nullptr;
+    }
     return std::make_unique<ArrayTypeAST>(std::move(elementType));
 }
 
@@ -302,12 +340,20 @@ std::unique_ptr<StmtAST> Parser::parseSimpleStatementRest(std::unique_ptr<ExprAS
     if (!expr) {
         return nullptr;
     }
+    auto* safeNavigation = dynamic_cast<SafeNavExprAST*>(expr.get());
     if (lexer.getCurrentToken() != '=') {
+        if (safeNavigation && dynamic_cast<CallExprAST*>(safeNavigation->getAccess())) {
+            return std::make_unique<SafeCallStmtAST>(std::unique_ptr<SafeNavExprAST>(static_cast<SafeNavExprAST*>(expr.release())));
+        }
         if (!dynamic_cast<CallExprAST*>(expr.get())) {
             std::cerr << "Error: Only assignments and calls can be statements." << std::endl;
             return nullptr;
         }
         return std::make_unique<CallStmtAST>(std::unique_ptr<CallExprAST>(static_cast<CallExprAST*>(expr.release())));
+    }
+    if (safeNavigation) {
+        std::cerr << "Error: A field can't be assigned through '?.': test the object for null first." << std::endl;
+        return nullptr;
     }
 
     lexer.getNextToken();
@@ -402,15 +448,30 @@ std::unique_ptr<StmtAST> Parser::parseForStatement() {
             return nullptr;
         }
     } else if (currentToken == tok_identifier || currentToken == tok_this) {
-        init = parseSimpleStatement();
-        if (!init) {
+        std::unique_ptr<TypeAST> classType;
+        const std::string name = currentToken == tok_identifier ? lexer.getIdentifierName() : "";
+        if (currentToken == tok_identifier && !parseClassDeclarationType(name, classType)) {
             return nullptr;
         }
-        if (lexer.getCurrentToken() != ';') {
-            std::cerr << "Error: Expected ';' after for-loop initializer." << std::endl;
-            return nullptr;
+        if (classType) {
+            const std::string variableName = lexer.getIdentifierName();
+            lexer.getNextToken();
+            init = parseVariableDeclarationRest(std::move(classType), variableName); // consumes its ';'
+            if (!init) {
+                return nullptr;
+            }
+        } else {
+            init = currentToken == tok_identifier ? parseSimpleStatementRest(parsePostfixExpression(parseIdentifierRest(name)))
+                                                  : parseSimpleStatement();
+            if (!init) {
+                return nullptr;
+            }
+            if (lexer.getCurrentToken() != ';') {
+                std::cerr << "Error: Expected ';' after for-loop initializer." << std::endl;
+                return nullptr;
+            }
+            lexer.getNextToken();
         }
-        lexer.getNextToken();
     } else {
         std::cerr << "Error: Expected a variable declaration or assignment as for-loop initializer." << std::endl;
         return nullptr;

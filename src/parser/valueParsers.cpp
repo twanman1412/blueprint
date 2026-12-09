@@ -28,6 +28,9 @@ std::unique_ptr<ExprAST> Parser::parsePrimaryExpression() {
 		case tok_this:
 			lexer.getNextToken();
 			return std::make_unique<ThisExprAST>();
+		case tok_null:
+			lexer.getNextToken();
+			return std::make_unique<NullExprAST>();
 		case tok_super:
 			if (lexer.getNextToken() == '(') {
 				std::cerr << "Error: super(...) can only be the first statement of a constructor." << std::endl;

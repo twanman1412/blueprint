@@ -699,8 +699,16 @@ str text = content ?? "";
 Rules in detail:
 
 - **Narrowing.** A null test narrows local variables, parameters and `final` fields, until they are assigned again. Ordinary fields are not narrowed, because another method or thread could change them between the test and the use: copy the field into a local first.
+  - The test can be part of a condition: `x != null && x > 0` narrows `x` on the right of `&&`, `x == null || x > 0` on the right of `||`, and `!(x == null)` like `x != null`.
+  - After an `if`, a variable stays narrowed if it is narrowed at the end of every branch that gets there, so `if (x == null) { return; }` narrows `x` after it. So does `if (x == null) { x = 0; }`.
+  - Assigning a value that can't be null narrows the variable, and assigning one that may be null ends the narrowing. A declaration counts as an assignment: after `i32? n = 1;`, `n` is narrowed.
+  - A loop narrows by its condition inside its body, and after the loop when only the condition ends it (it has no `break`): `while (x == null) { x = next(); }` narrows `x` after the loop. A variable that a loop or `switch` assigns isn't narrowed inside it, since a later pass may follow the assignment.
+- **Needless checks.** `?.`, `??` and a null test on a value that can't be null are compile errors, also when narrowing showed that it can't be: the check would never find null.
 - **Equality.** `==` on two nullable values is lifted: two nulls are equal, a null and a non-null value are not, and two non-null values are compared with `T`'s `==`. Ordering is never lifted: `a?.count > 5` is a compile error. Write `(a?.count ?? 0) > 5`.
+- **Results of `?.` and `??`.** `a?.f` has the type of `f` made nullable: `T?` both for a field of type `T` and for one of type `T?`. `a ?? b` is a `T` when `b` can't be null, and a `T?` when it can. A call through `?.` as a statement, `a?.close();`, calls nothing when `a` is null.
 - **Fields.** A field without an initializer starts with its type's [zero value](stdlib.md#zero-values). A field whose type has none (a non-null type that implements neither `Zero` nor `Fresh`) must be assigned by the end of every constructor.
+
+So far, `final` fields and the cast `(T) x` don't exist yet, arrays can't hold nullable values (`T?[]`) and can't be nullable themselves (`T[]?`), and the lifted `==` isn't defined for `str?`, like `==` for `str`, nor for nullable fractional values. A field can't be assigned through `?.` (`a?.f = v`): test `a` for null first.
 
 ## Type Casting and Checking
 

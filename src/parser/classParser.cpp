@@ -1,4 +1,5 @@
 #include <iostream>
+#include <functional>
 #include <memory>
 
 #include "parser.hpp"
@@ -131,6 +132,10 @@ bool Parser::parseClassMember(const std::string& className,
 				return false;
 			}
 			type = std::make_unique<ClassTypeAST>(name);
+			if (lexer.getCurrentToken() == '?') {
+				type = std::make_unique<NullableTypeAST>(std::move(type));
+				lexer.getNextToken();
+			}
 		} else {
 			if (name != className) {
 				std::cerr << "Error: Method '" << name << "' needs a return type; only the constructor, named after class '"
@@ -199,12 +204,16 @@ bool Parser::parseFieldDeclaratorsRest(Access access, bool isStatic, std::unique
 		return false;
 	}
 	// Each declarator gets its own copy of the type.
-	auto copyType = [&]() -> std::unique_ptr<TypeAST> {
-		if (primitiveType) {
-			return std::make_unique<PrimitiveTypeAST>(primitiveType->getKind());
+	std::function<std::unique_ptr<TypeAST>(const TypeAST&)> copyOf = [&](const TypeAST& original) -> std::unique_ptr<TypeAST> {
+		if (const auto* nullable = dynamic_cast<const NullableTypeAST*>(&original)) {
+			return std::make_unique<NullableTypeAST>(copyOf(*nullable->getInner()));
 		}
-		return std::make_unique<ClassTypeAST>(static_cast<const ClassTypeAST&>(*type).getName());
+		if (const auto* primitive = dynamic_cast<const PrimitiveTypeAST*>(&original)) {
+			return std::make_unique<PrimitiveTypeAST>(primitive->getKind());
+		}
+		return std::make_unique<ClassTypeAST>(static_cast<const ClassTypeAST&>(original).getName());
 	};
+	auto copyType = [&]() { return copyOf(*type); };
 
 	std::string name = firstName;
 	while (true) {

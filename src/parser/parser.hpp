@@ -61,6 +61,7 @@ class Parser {
 		bool parseArguments(const std::string& callee, std::vector<std::unique_ptr<ExprAST>>& args);
 		std::unique_ptr<StmtAST> parseReturnStatement();
 		std::unique_ptr<TypeAST> parseVariableType();
+		bool parseClassDeclarationType(const std::string& name, std::unique_ptr<TypeAST>& type);
 		std::unique_ptr<StmtAST> parseVariableDeclarationRest(std::unique_ptr<TypeAST> type, const std::string &name);
 		std::unique_ptr<StmtAST> parseForColonRest(std::unique_ptr<TypeAST> type, const std::string &name);
 		std::unique_ptr<StmtAST> parseDoWhileStatement();

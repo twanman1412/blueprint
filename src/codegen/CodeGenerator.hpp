@@ -11,6 +11,7 @@
 #include <map>
 #include <string>
 #include <optional>
+#include <set>
 #include <vector>
 
 #include "../ast/exprAST.hpp"
@@ -19,6 +20,8 @@
 #include "../ast/commonAST.hpp"
 
 struct ConstantValue;
+
+std::string getPrimitiveTypeName(PrimitiveTypeAST::PrimitiveKind kind);
 
 class CodeGenerator {
 public:
@@ -63,6 +66,11 @@ public:
     llvm::Value* visit(ArrayNewExprAST& node);
     llvm::Value* visit(IndexExprAST& node);
     llvm::Value* visit(MemberExprAST& node);
+    llvm::Value* visit(NullExprAST& node);
+    llvm::Value* visit(PlaceholderExprAST& node);
+    llvm::Value* visit(SafeNavExprAST& node);
+    llvm::Value* visit(CoalesceExprAST& node);
+    llvm::Value* visit(SafeCallStmtAST& node);
     llvm::Value* visit(IndexAssignStmtAST& node);
 
     // Visitor methods for class/program AST nodes
@@ -114,10 +122,12 @@ private:
     struct ClassInfo;
     // What the declared type of a variable, field, parameter or method result
     // is: an object of `objectClass`, or else a primitive value of `kind`
-    // (VOID for a method without a result).
+    // (VOID for a method without a result); with `nullable`, that type or
+    // null (`T?`: see NullSafety.cpp).
     struct ValueType {
         const ClassInfo* objectClass = nullptr;
         PrimitiveTypeAST::PrimitiveKind kind = PrimitiveTypeAST::VOID;
+        bool nullable = false;
     };
 
     struct JumpTargets {
@@ -136,6 +146,21 @@ private:
     // Restores the variable maps when it goes out of scope, so variables
     // declared in a loop header or body are only visible inside the loop.
     class VariableScopeGuard;
+    // Keeps a loop or switch from narrowing what it assigns: see NarrowingScope.
+    class NarrowingScope;
+
+    // The local variables and parameters of a nullable type, by name, and
+    // those of them a null test or an assignment showed to hold a value
+    // here: see conditionNarrowing.
+    std::map<std::string, ValueType> NamedNullableTypes;
+    std::set<std::string> NarrowedVariables;
+    // The value of the operand of each `?.` being generated, which its
+    // member access uses: see SafeNavExprAST.
+    struct BoundValue {
+        llvm::Value* value;
+        ValueType type;
+    };
+    std::map<const PlaceholderExprAST*, BoundValue> BoundPlaceholders;
 
     // A class: the layout of its objects, its methods and its constructor.
     // They are declared before any body is generated, so they can refer to
@@ -152,6 +177,7 @@ private:
             // field, whose `kind` is then its type.
             const ClassInfo* objectClass = nullptr;
             const ClassInfo* owner = nullptr; // the class that declares it
+            bool nullable = false; // of a type T?, which holds null until assigned
             bool isStatic() const { return global != nullptr; }
         };
         struct Method {
@@ -224,6 +250,9 @@ private:
     // class of the object it returns. Both are empty outside methods.
     std::optional<PrimitiveTypeAST::PrimitiveKind> CurrentReturnKind;
     const ClassInfo* CurrentReturnClass = nullptr;
+    // The return type of the method being generated when it is nullable;
+    // CurrentReturnKind and CurrentReturnClass are empty then.
+    std::optional<ValueType> CurrentReturnNullable;
     // While field initializers run, only the fields declared before the one
     // being initialized can be read: of the static fields while static ones
     // are initialized, of the instance fields otherwise.
@@ -296,11 +325,11 @@ private:
     const ClassInfo::Field* findStaticField(const std::string& className, const std::string& name);
     llvm::Value* fieldPointer(const std::string& name, const ClassInfo::Field& field);
     llvm::Value* loadField(const ClassInfo& owner, llvm::Value* object, const std::string& name,
-                           const ClassInfo::Field& field, bool objectAllowed = false);
+                           const ClassInfo::Field& field, bool objectAllowed = false, bool nullableAllowed = false);
     llvm::Value* loadVariable(const std::string& name, bool objectAllowed = false);
     llvm::StructType* getRuntimeArrayType();
     llvm::Value* runtimeArrayElementPointer(const std::string& name, ExprAST& index);
-    llvm::Value* codegenCall(CallExprAST& node, bool valueUsed, bool objectAllowed = false);
+    llvm::Value* codegenCall(CallExprAST& node, bool valueUsed, bool objectAllowed = false, bool nullableAllowed = false);
     bool codegenArguments(const std::string& callee, const std::vector<std::unique_ptr<TypedIdentifierAST>>& params,
                           const std::vector<std::unique_ptr<ExprAST>>& args, std::vector<llvm::Value*>& arguments);
     llvm::Value* codegenMethodBody(MethodImplAST& node, llvm::Function* function, llvm::Function* fieldInitializer = nullptr);
@@ -340,6 +369,32 @@ private:
     llvm::Value* codegenObjectOperand(ExprAST& expr, const ClassInfo& expected, bool& owned);
     void emitDestructorChain(const ClassInfo& info, llvm::Value* object);
     bool codegenDestroyFunction(const ClassInfo& info);
+    // Null safety: see NullSafety.cpp.
+    bool isNullLiteral(const ExprAST* expr) const;
+    bool isPointerValueType(const ValueType& type) const;
+    llvm::Type* getNullableLLVMType(const ValueType& type);
+    std::string valueTypeName(const ValueType& type) const;
+    ValueType fieldValueType(const ClassInfo::Field& field) const;
+    llvm::Value* nullValue(const ValueType& type);
+    llvm::Value* wrapNullable(llvm::Value* value, const ValueType& type);
+    llvm::Value* isPresent(llvm::Value* nullable, const ValueType& type);
+    llvm::Value* unwrapNullable(llvm::Value* nullable, const ValueType& type);
+    llvm::Value* convertNullable(llvm::Value* nullable, const ValueType& from, const ValueType& to);
+    std::string mayBeNull(const std::string& what) const;
+    std::string cannotBeNull(ExprAST& expr, const std::string& what) const;
+    std::optional<ValueType> nullableVariableType(const std::string& name) const;
+    std::optional<ValueType> memberTypeOf(const ValueType& operand, ExprAST& access);
+    std::optional<ValueType> nullableTypeOfExpr(ExprAST& expr, bool ignoreNarrowing = false);
+    llvm::Value* codegenNullableValue(ExprAST& expr, const ValueType& type);
+    llvm::Value* codegenRawNullable(ExprAST& expr, const ValueType& type);
+    llvm::Value* codegenSafeNavigation(SafeNavExprAST& node, bool valueUsed);
+    llvm::Value* codegenCoalesce(CoalesceExprAST& node, const ValueType* nullableResult);
+    llvm::Value* codegenNullableEquality(BinaryExprAST& node);
+    bool involvesNull(BinaryExprAST& node);
+    void conditionNarrowing(ExprAST& condition, std::set<std::string>& whenTrue, std::set<std::string>& whenFalse);
+    void narrowAfterAssignment(const std::string& name, ExprAST& value);
+    static std::set<std::string> assignedVariables(const StmtAST& statement);
+    static bool loopBreaksOut(const StmtAST& body);
     // The cycle collector: see CycleCollector.cpp.
     void buildCycleCollector();
     llvm::Function* getPossibleRootFunction();

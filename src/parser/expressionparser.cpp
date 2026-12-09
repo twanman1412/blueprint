@@ -8,6 +8,8 @@ namespace {
 
 enum class Associativity { Left, Right, None };
 
+constexpr int kCoalesce = -1; // the `op` of `??`, which isn't a BinaryExprAST
+
 struct BinaryOperatorInfo {
     int op;      // BinaryExprAST::Operator
     int level;   // level in the precedence table; lower binds tighter
@@ -15,8 +17,9 @@ struct BinaryOperatorInfo {
 };
 
 // Binary operators by their level in the precedence table of syntax.md.
-// Missing levels belong to operators that don't exist yet (`as` at 3, `??` at
-// 11, `==>` / `<==>` at 16) or that are only loop syntax so far (`..` at 10).
+// Missing levels belong to operators that don't exist yet (`as` at 3, `==>` /
+// `<==>` at 16) or that are only loop syntax so far (`..` at 10). `??` makes
+// a CoalesceExprAST rather than a BinaryExprAST.
 // "None" operators can't be chained: `a < b < c` is a compile error.
 const std::map<int16_t, BinaryOperatorInfo>& getBinaryOperators() {
     static const std::map<int16_t, BinaryOperatorInfo> operators = {
@@ -30,6 +33,7 @@ const std::map<int16_t, BinaryOperatorInfo>& getBinaryOperators() {
         {'&', {BinaryExprAST::BIT_AND, 7, Associativity::Left}},
         {'^', {BinaryExprAST::BIT_XOR, 8, Associativity::Left}},
         {'|', {BinaryExprAST::BIT_OR, 9, Associativity::Left}},
+        {tok_coalesce, {kCoalesce, 11, Associativity::Right}},
         {'<', {BinaryExprAST::LESS_THAN, 12, Associativity::None}},
         {tok_less_equal, {BinaryExprAST::LESS_EQUAL, 12, Associativity::None}},
         {'>', {BinaryExprAST::GREATER_THAN, 12, Associativity::None}},
@@ -107,9 +111,30 @@ std::unique_ptr<ExprAST> Parser::parseUnaryExpression() {
 
 // Member access after a primary expression: `e.member`, a call
 // `e.method(args)`, or a destructor call `e.~Name()`, a call of the method
-// `~Name`. The code generator decides what a member means.
+// `~Name`; and `e?.member` and `e?.method(args)`. The code generator decides
+// what a member means.
 std::unique_ptr<ExprAST> Parser::parsePostfixExpression(std::unique_ptr<ExprAST> expr) {
-    while (expr && lexer.getCurrentToken() == '.') {
+    while (expr && (lexer.getCurrentToken() == '.' || lexer.getCurrentToken() == tok_safe_dot)) {
+        if (lexer.getCurrentToken() == tok_safe_dot) {
+            if (lexer.getNextToken() != tok_identifier) {
+                std::cerr << "Error: Expected a member name after '?.'." << std::endl;
+                return nullptr;
+            }
+            const std::string member = lexer.getIdentifierName();
+            auto placeholder = std::make_unique<PlaceholderExprAST>();
+            const PlaceholderExprAST* bound = placeholder.get();
+            std::unique_ptr<ExprAST> access;
+            if (lexer.getNextToken() == '(') {
+                access = parseCallRest(std::move(placeholder), member);
+            } else {
+                access = std::make_unique<MemberExprAST>(std::move(placeholder), member);
+            }
+            if (!access) {
+                return nullptr;
+            }
+            expr = std::make_unique<SafeNavExprAST>(std::move(expr), std::move(access), bound);
+            continue;
+        }
         if (lexer.getNextToken() == '~') {
             if (lexer.getNextToken() != tok_identifier) {
                 std::cerr << "Error: Expected a class name after '.~'." << std::endl;
@@ -208,7 +233,11 @@ std::unique_ptr<ExprAST> Parser::parseBinaryOpRHS(int maxLevel, std::unique_ptr<
             return nullptr;
         }
 
-        lhs = std::make_unique<BinaryExprAST>(info->op, std::move(lhs), std::move(rhs));
+        if (info->op == kCoalesce) {
+            lhs = std::make_unique<CoalesceExprAST>(std::move(lhs), std::move(rhs));
+        } else {
+            lhs = std::make_unique<BinaryExprAST>(info->op, std::move(lhs), std::move(rhs));
+        }
         chainedLevel = info->associativity == Associativity::None ? info->level : -1;
     }
 }

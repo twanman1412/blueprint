@@ -7,6 +7,9 @@
 // well: no object may be lost or freed twice. Only main's empty argument
 // array (0 bytes) and Registry.latest, a static field that keeps its object
 // until the program ends, remain at exit.
+//
+// Null safety: values are never null unless their type is nullable (T?);
+// such a value is used after a null test, or through `?.` and `??`.
 
 class Coin {
     public i32 value;
@@ -115,6 +118,96 @@ class Registry {
     public static Coin latest = new Coin(0);
 }
 
+// Null safety: a chain of nodes that ends in null.
+class Node {
+    public i32 value;
+    public Node? next;                       // null until assigned
+    public str? label;
+
+    public Node(i32 value, Node? next) {
+        this.value = value;
+        this.next = next;
+    }
+
+    public Node? find(i32 wanted) {
+        Node? at = this;
+        while (at != null) {                 // at is a Node inside the loop
+            if (at.value == wanted) {
+                return at;
+            }
+            at = at.next;
+        }
+        return null;
+    }
+}
+
+class Nulls {
+    static i32? half(i32 n) {
+        if (n % 2 != 0) {
+            return null;
+        }
+        return n / 2;
+    }
+
+    static i32 length(Node? head) {
+        i32 n = 0;
+        for (Node? at = head; at != null; at = at.next) {
+            n = n + 1;
+        }
+        return n;
+    }
+
+    static str describe(Node? node) {
+        if (node == null) {
+            return "none";
+        }
+        return "node " + node.value;         // node is a Node after the test
+    }
+
+    static bool positive(i32? n) {
+        return n != null && n > 0;           // n is an i32 after &&
+    }
+
+    public static void run() {
+        Node chain = new Node(1, new Node(2, new Node(3, null)));
+        DefaultLogger.log(length(chain));    // 3
+        DefaultLogger.log(length(null));     // 0
+        DefaultLogger.log(describe(chain.find(2))); // node 2
+        DefaultLogger.log(describe(chain.find(4))); // none
+
+        // ?. gives null for null, ?? a fallback for it
+        DefaultLogger.log(chain.next?.next?.value ?? -1);  // 3
+        DefaultLogger.log(chain.find(4)?.value ?? -1);     // -1
+        DefaultLogger.log(chain.label?.length ?? 0);       // 0
+        chain.label = "first";
+        DefaultLogger.log(chain.label ?? "no label");      // first
+        chain.find(3)?.next?.find(1);        // calls nothing: node 3 has no next
+
+        // nullable primitive values, and == lifted to them
+        i32? h = half(10);
+        i32? none = half(7);
+        DefaultLogger.log(h ?? 0);           // 5
+        DefaultLogger.log(none ?? 0);        // 0
+        DefaultLogger.log(h == 5);           // true
+        DefaultLogger.log(none == h);        // false
+        DefaultLogger.log(none == null);     // true
+        i64? wide = h;
+        DefaultLogger.log(wide == h);        // true
+        DefaultLogger.log(positive(h));      // true
+        DefaultLogger.log(positive(none));   // false
+        if (none == null) {
+            none = 1;
+        }
+        DefaultLogger.log(none + 1);         // 2: none is narrowed on both paths
+
+        // nullable references count like any other
+        Node? kept = chain.next;
+        chain.next = null;
+        DefaultLogger.log(length(chain));    // 1
+        DefaultLogger.log(length(kept));     // 2
+    }
+}
+
 class ReferenceCounting : Application {
     public static void main(str[] args) {
         // variables: assigning releases the object a variable held
@@ -199,6 +292,8 @@ class ReferenceCounting : Application {
         DefaultLogger.log(5);                // 5
         System.collectCycles();              // 12, 21: every destructor runs before any link goes
         DefaultLogger.log(6);                // 6
+
+        Nulls.run();
         // at the end of main: early, without its destructors (53, 52, 51), the second
         // cabinet (-60, 63, 53, 52, 51), then first (4); then the cycle collector
         // finds ring, linked to itself (33)

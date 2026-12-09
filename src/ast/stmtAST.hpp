@@ -7,6 +7,7 @@
 
 class ExprAST;
 class CallExprAST;
+class SafeNavExprAST;
 class TypeAST;
 class PatternAST;
 class CaseStmtAST;
@@ -273,6 +274,19 @@ class CallStmtAST : public StmtAST {
 
     private:
         std::unique_ptr<CallExprAST> call;
+};
+
+// `operand?.method(args);`: calls the method unless `operand` is null.
+class SafeCallStmtAST : public StmtAST {
+    public:
+        SafeCallStmtAST(std::unique_ptr<SafeNavExprAST> call);
+        ~SafeCallStmtAST() override;
+
+        SafeNavExprAST &getCall() const { return *call; }
+        llvm::Value *codegen(CodeGenerator& generator) override;
+
+    private:
+        std::unique_ptr<SafeNavExprAST> call;
 };
 
 // `super(args);`: runs the superclass's constructor. Only the first statement

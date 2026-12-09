@@ -131,6 +131,50 @@ class MemberExprAST : public ExprAST {
         std::string member;
 };
 
+// `null`: no value, for a nullable type (`T?`).
+class NullExprAST : public ExprAST {
+    public:
+        llvm::Value *codegen(CodeGenerator& generator) override;
+};
+
+// The operand of `?.` inside its member access: `a?.b` is the access `_.b`
+// on the value of `a`, which the code generator binds to `_` once it knows
+// that value isn't null. See SafeNavExprAST.
+class PlaceholderExprAST : public ExprAST {
+    public:
+        llvm::Value *codegen(CodeGenerator& generator) override;
+};
+
+// `operand?.member` or `operand?.method(args)`: null if `operand` is null,
+// and otherwise the member access `access` (a MemberExprAST or CallExprAST)
+// on its value, through `placeholder`.
+class SafeNavExprAST : public ExprAST {
+    public:
+        SafeNavExprAST(std::unique_ptr<ExprAST> operand, std::unique_ptr<ExprAST> access, const PlaceholderExprAST* placeholder)
+            : operand(std::move(operand)), access(std::move(access)), placeholder(placeholder) {}
+        ExprAST* getOperand() const { return operand.get(); }
+        ExprAST* getAccess() const { return access.get(); }
+        const PlaceholderExprAST* getPlaceholder() const { return placeholder; }
+        llvm::Value *codegen(CodeGenerator& generator) override;
+    private:
+        std::unique_ptr<ExprAST> operand;
+        std::unique_ptr<ExprAST> access;
+        const PlaceholderExprAST* placeholder;
+};
+
+// `lhs ?? rhs`: the value of `lhs`, or `rhs` (only evaluated then) if it is
+// null.
+class CoalesceExprAST : public ExprAST {
+    public:
+        CoalesceExprAST(std::unique_ptr<ExprAST> lhs, std::unique_ptr<ExprAST> rhs) : lhs(std::move(lhs)), rhs(std::move(rhs)) {}
+        ExprAST* getLHS() const { return lhs.get(); }
+        ExprAST* getRHS() const { return rhs.get(); }
+        llvm::Value *codegen(CodeGenerator& generator) override;
+    private:
+        std::unique_ptr<ExprAST> lhs;
+        std::unique_ptr<ExprAST> rhs;
+};
+
 class IndexExprAST : public ExprAST {
     public:
         IndexExprAST(const std::string& name, std::unique_ptr<ExprAST> index)
