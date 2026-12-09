@@ -1258,6 +1258,12 @@ const CodeGenerator::ClassInfo::Method* CodeGenerator::lookupMethod(const ClassI
     return nullptr;
 }
 
+// The parameters of a method or constructor; none for an implicit constructor.
+const std::vector<std::unique_ptr<TypedIdentifierAST>>& CodeGenerator::ClassInfo::Method::params() const {
+    static const std::vector<std::unique_ptr<TypedIdentifierAST>> none;
+    return ast ? ast->getParams() : none;
+}
+
 // Whether `subclass` is `superclass` or inherits from it.
 bool CodeGenerator::isSubclassOf(const ClassInfo* subclass, const ClassInfo& superclass) {
     for (; subclass; subclass = subclass->superclass) {
@@ -2041,19 +2047,23 @@ llvm::Value* CodeGenerator::materializeConstant(const ConstantValue& constant, P
 // The type of a constant with nothing to give it one: i32, or i64, then u64
 // if it doesn't fit; fr64 when it isn't an integer; f64 when it has a
 // decimal literal in it.
-llvm::Value* CodeGenerator::materializeConstantWithDefaultType(const ConstantValue& constant) {
+PrimitiveTypeAST::PrimitiveKind CodeGenerator::defaultConstantKind(const ConstantValue& constant) {
     if (constant.hasDecimalLiteral) {
-        return materializeConstant(constant, PrimitiveTypeAST::FLOAT64, false);
+        return PrimitiveTypeAST::FLOAT64;
     }
     if (!constant.value.isInteger()) {
-        return materializeConstant(constant, PrimitiveTypeAST::FRACTIONAL64, false);
+        return PrimitiveTypeAST::FRACTIONAL64;
     }
     for (PrimitiveTypeAST::PrimitiveKind kind : {PrimitiveTypeAST::INT32, PrimitiveTypeAST::INT64}) {
         if (constantFitsKind(constant, kind, false, nullptr)) {
-            return materializeConstant(constant, kind, false);
+            return kind;
         }
     }
-    return materializeConstant(constant, PrimitiveTypeAST::UINT64, false);
+    return PrimitiveTypeAST::UINT64;
+}
+
+llvm::Value* CodeGenerator::materializeConstantWithDefaultType(const ConstantValue& constant) {
+    return materializeConstant(constant, defaultConstantKind(constant), false);
 }
 
 llvm::Value* CodeGenerator::codegenConstantWithDefaultType(ExprAST& expr) {
@@ -3645,8 +3655,7 @@ llvm::Value* CodeGenerator::codegenNew(NewExprAST& node) {
     llvm::Value* object = Builder.CreateCall(getMallocFunction(), {size}, "new." + info.name);
     emitRuntimeCheck(Builder.CreateIsNull(object), "Out of memory for a new " + info.name);
 
-    static const std::vector<std::unique_ptr<TypedIdentifierAST>> noParams;
-    const auto& params = info.constructor.ast ? info.constructor.ast->getParams() : noParams;
+    const auto& params = info.constructor.params();
     std::vector<llvm::Value*> arguments = {object};
     if (!codegenArguments("The constructor of class '" + info.name + "'", params, node.getArgs(), arguments)) {
         return nullptr;
@@ -4386,9 +4395,8 @@ bool CodeGenerator::codegenSuperConstructorCall(const ClassInfo& info, const Sup
     if (!checkAccess(superclass, superclass.constructor.access(), callee)) {
         return false;
     }
-    static const std::vector<std::unique_ptr<TypedIdentifierAST>> noParams;
     static const std::vector<std::unique_ptr<ExprAST>> noArgs;
-    const auto& params = superclass.constructor.ast ? superclass.constructor.ast->getParams() : noParams;
+    const auto& params = superclass.constructor.params();
     if (!call && !params.empty()) {
         const std::string start = info.constructor.ast ? "The constructor of class '" + info.name + "' must start with super(...)"
                                                        : "Class '" + info.name + "' needs a constructor that starts with super(...)";

@@ -136,6 +136,7 @@ private:
             // an override takes over.
             unsigned slot = 0;
             bool isStatic() const { return ast->getIsStatic(); }
+            const std::vector<std::unique_ptr<TypedIdentifierAST>>& params() const;
             // An implicit constructor is public.
             Access access() const { return ast ? ast->getAccess() : Access::Public; }
         };
@@ -196,6 +197,7 @@ private:
     bool constantFitsKind(const ConstantValue& constant, PrimitiveTypeAST::PrimitiveKind kind, bool exact, std::string* whyNot);
     llvm::Value* materializeConstant(const ConstantValue& constant, PrimitiveTypeAST::PrimitiveKind kind, bool exact);
     llvm::Value* materializeConstantWithDefaultType(const ConstantValue& constant);
+    PrimitiveTypeAST::PrimitiveKind defaultConstantKind(const ConstantValue& constant);
     llvm::Value* materializeConstantOperand(const ConstantValue& constant, PrimitiveTypeAST::PrimitiveKind otherKind);
     llvm::Value* codegenConstantWithDefaultType(ExprAST& expr);
     std::optional<PrimitiveTypeAST::PrimitiveKind> unifyOperandTypes(int op, llvm::Value*& left, llvm::Value*& right);
