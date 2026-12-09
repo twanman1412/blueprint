@@ -4141,31 +4141,39 @@ llvm::Value* CodeGenerator::codegenObjectOperand(ExprAST& expr, const ClassInfo&
 // The fields of a superclass come first in an object, so the class's own
 // fields go before those it inherits. Every destructor can still use every
 // field, even through a method that a subclass overrides.
+//
+// The destructors run only if the object is still Alive, and the fields are
+// null once released, so dropping an object again releases nothing twice.
 bool CodeGenerator::codegenDropFunction(const ClassInfo& info) {
-    if (info.destroy) {
-        info.destroy->getArg(0)->setName("this");
-        Builder.SetInsertPoint(llvm::BasicBlock::Create(TheContext, "entry", info.destroy));
-        emitDestructorChain(info, info.destroy->getArg(0));
-        Builder.CreateRetVoid();
-        if (llvm::verifyFunction(*info.destroy, &llvm::errs())) {
-            return false;
-        }
+    if (info.destroy && !codegenDestroyFunction(info)) {
+        return false;
     }
 
     llvm::Function* function = info.drop;
     function->getArg(0)->setName("this");
     Builder.SetInsertPoint(llvm::BasicBlock::Create(TheContext, "entry", function));
-    // An explicit destructor call already ran the destructors.
-    if (info.stateIndex >= 0) {
-        llvm::BasicBlock* runBlock = llvm::BasicBlock::Create(TheContext, "destructors", function);
-        llvm::BasicBlock* fieldsBlock = llvm::BasicBlock::Create(TheContext, "fields", function);
-        llvm::Value* state = Builder.CreateLoad(Builder.getInt8Ty(), destructionStatePointer(info, function->getArg(0)), "state");
-        Builder.CreateCondBr(Builder.CreateICmpEQ(state, Builder.getInt8(Alive)), runBlock, fieldsBlock);
-        Builder.SetInsertPoint(runBlock);
-        emitDestructorChain(info, function->getArg(0));
-        Builder.CreateBr(fieldsBlock);
-        Builder.SetInsertPoint(fieldsBlock);
+    const ClassInfo* destroying = &info;
+    while (destroying && !destroying->destroy) {
+        destroying = destroying->superclass;
     }
+    if (destroying) {
+        Builder.CreateCall(destroying->destroy, {function->getArg(0)});
+    }
+    for (const auto& [name, field] : objectFieldsInReleaseOrder(info)) {
+        llvm::Value* pointer = instanceFieldPointer(function->getArg(0), field->owner->name + "." + name, *field);
+        llvm::Value* value = Builder.CreateLoad(Builder.getPtrTy(), pointer, name + ".val");
+        Builder.CreateStore(llvm::ConstantPointerNull::get(Builder.getPtrTy()), pointer);
+        emitRelease(value);
+    }
+    Builder.CreateRetVoid();
+    return !llvm::verifyFunction(*function, &llvm::errs());
+}
+
+// The instance fields of an object of class `info` that hold objects, last
+// declared first: a class's own fields before those it inherits, which come
+// first in the object.
+std::vector<std::pair<std::string, const CodeGenerator::ClassInfo::Field*>>
+CodeGenerator::objectFieldsInReleaseOrder(const ClassInfo& info) {
     std::vector<std::pair<std::string, const ClassInfo::Field*>> objectFields;
     for (const ClassInfo* owner = &info; owner; owner = owner->superclass) {
         for (const auto& [name, field] : owner->fields) {
@@ -4176,10 +4184,27 @@ bool CodeGenerator::codegenDropFunction(const ClassInfo& info) {
     }
     std::sort(objectFields.begin(), objectFields.end(),
               [](const auto& a, const auto& b) { return a.second->index > b.second->index; });
-    for (const auto& [name, field] : objectFields) {
-        llvm::Value* pointer = instanceFieldPointer(function->getArg(0), field->owner->name + "." + name, *field);
-        emitRelease(Builder.CreateLoad(Builder.getPtrTy(), pointer, name + ".val"));
-    }
+    return objectFields;
+}
+
+// `Name.<destroy>(this)`, for a class with its own destructor: if the object
+// is still Alive, makes it Destroying and runs its destructors, the class's
+// own first. Whoever calls it decides whether the object becomes Destroyed.
+bool CodeGenerator::codegenDestroyFunction(const ClassInfo& info) {
+    llvm::Function* function = info.destroy;
+    llvm::Value* object = function->getArg(0);
+    object->setName("this");
+    Builder.SetInsertPoint(llvm::BasicBlock::Create(TheContext, "entry", function));
+    llvm::BasicBlock* runBlock = llvm::BasicBlock::Create(TheContext, "destructors", function);
+    llvm::BasicBlock* doneBlock = llvm::BasicBlock::Create(TheContext, "done", function);
+    llvm::Value* state = destructionStatePointer(info, object);
+    Builder.CreateCondBr(Builder.CreateICmpEQ(Builder.CreateLoad(Builder.getInt8Ty(), state, "state"), Builder.getInt8(Alive)),
+                         runBlock, doneBlock);
+    Builder.SetInsertPoint(runBlock);
+    Builder.CreateStore(Builder.getInt8(Destroying), state);
+    emitDestructorChain(info, object);
+    Builder.CreateBr(doneBlock);
+    Builder.SetInsertPoint(doneBlock);
     Builder.CreateRetVoid();
     return !llvm::verifyFunction(*function, &llvm::errs());
 }
@@ -4234,7 +4259,6 @@ llvm::Value* CodeGenerator::codegenDestructorCall(CallExprAST& node, bool valueU
     llvm::Value* state = destructionStatePointer(*owner, object);
     emitRuntimeCheck(Builder.CreateICmpNE(Builder.CreateLoad(Builder.getInt8Ty(), state, "state"), Builder.getInt8(Alive)),
                      "Destructor '" + node.getName() + "()' called on an object that was already destroyed");
-    Builder.CreateStore(Builder.getInt8(Destroying), state);
     llvm::Value* entry = Builder.CreateConstInBoundsGEP1_32(Builder.getPtrTy(), loadVtable(object), DestroySlot);
     Builder.CreateCall(llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false),
                        Builder.CreateLoad(Builder.getPtrTy(), entry, "destroy"), {object});

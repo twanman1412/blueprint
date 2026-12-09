@@ -181,7 +181,8 @@ private:
         llvm::Function* destructor = nullptr;
         const MethodImplAST* destructorDeclaration = nullptr;
         // `Name.<destroy>(this)`, which runs the class's destructor and then
-        // those of its superclasses; null without an own destructor.
+        // those of its superclasses: see codegenDestroyFunction. Null without
+        // an own destructor.
         llvm::Function* destroy = nullptr;
         // The index of the object's DestructionState, an i8 field that the
         // first class with a destructor adds; -1 when no class in the chain
@@ -326,6 +327,8 @@ private:
     bool codegenDropFunction(const ClassInfo& info);
     llvm::Value* codegenObjectOperand(ExprAST& expr, const ClassInfo& expected, bool& owned);
     void emitDestructorChain(const ClassInfo& info, llvm::Value* object);
+    bool codegenDestroyFunction(const ClassInfo& info);
+    std::vector<std::pair<std::string, const ClassInfo::Field*>> objectFieldsInReleaseOrder(const ClassInfo& info);
     llvm::Value* destructionStatePointer(const ClassInfo& info, llvm::Value* object);
     llvm::Value* codegenDestructorCall(CallExprAST& node, bool valueUsed);
     llvm::Value* codegenObjectEquality(BinaryExprAST& node, const ClassInfo* leftClass, const ClassInfo* rightClass);
