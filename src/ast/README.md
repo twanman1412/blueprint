@@ -1,14 +1,10 @@
-
 ### Core Files
-- `commonAST.h` - Common types, type system, and shared utilities
-- `programAST.h` - Top-level program structure
+- `commonAST.hpp` - Types: primitive, array and class types, and typed identifiers (parameters)
+- `programAST.hpp` - The base of top-level declarations
 
 ### Language Construct Files
-- `blueprintAST.h` - Blueprint declarations and contracts
-- `classAST.h` - Class declarations and implementations
-- `enumAST.h` - Enum declarations
-- `exprAST.h` - Expressions (values)
-- `stmtAST.h` - Statements (actions and control flow)
-- `importAST.h` - Import declarations
-- `exportAST.h` - Export declarations
+- `classAST.hpp` - Classes: fields, methods and constructors, the superclass and modifiers
+- `exprAST.hpp` - Expressions (values), including `this`, `super.method(...)` and `new`
+- `stmtAST.hpp` - Statements (actions and control flow), including `super(...)`
 
+Blueprints, enums and imports get their files when the [roadmap](../../Roadmap.md) reaches them.
