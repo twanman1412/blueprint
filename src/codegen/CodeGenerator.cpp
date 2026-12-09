@@ -3467,7 +3467,17 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
         return nullptr;
     }
 
-    llvm::CallInst* call = Builder.CreateCall(method->function, arguments);
+    // An instance method runs the implementation of the object's class, from
+    // its vtable. A final method, a method of a final class, and a method
+    // called through `super` have only one.
+    llvm::Value* callee = method->function;
+    const bool throughSuper = dynamic_cast<SuperExprAST*>(node.getReceiver()) != nullptr;
+    if (!isStatic && !throughSuper && !method->ast->getIsFinal() && !owner->isFinal) {
+        llvm::Value* vtable = Builder.CreateLoad(Builder.getPtrTy(), object, "vtable");
+        llvm::Value* entry = Builder.CreateConstInBoundsGEP1_32(Builder.getPtrTy(), vtable, method->slot);
+        callee = Builder.CreateLoad(Builder.getPtrTy(), entry, node.getName() + ".impl");
+    }
+    llvm::CallInst* call = Builder.CreateCall(method->function->getFunctionType(), callee, arguments);
     if (!returnsVoid) {
         call->setName(node.getName() + ".result");
         if (!returnClass) {
@@ -3641,6 +3651,7 @@ llvm::Value* CodeGenerator::codegenNew(NewExprAST& node) {
     if (!codegenArguments("The constructor of class '" + info.name + "'", params, node.getArgs(), arguments)) {
         return nullptr;
     }
+    Builder.CreateStore(info.vtable, object); // the object's first field: see ClassInfo::vtableFunctions
     if (info.zeroFields) {
         Builder.CreateCall(info.zeroFields, {object});
     }
@@ -4076,6 +4087,7 @@ llvm::Constant* CodeGenerator::getZeroValue(PrimitiveTypeAST::PrimitiveKind kind
 // A class can't inherit from itself, directly or through other classes.
 bool CodeGenerator::resolveSupertypes(ClassAST& node, ClassInfo& info) {
     info.isAbstract = node.getIsAbstract();
+    info.isFinal = node.getIsFinal();
     info.superclass = &Classes.at("Object");
     const std::vector<std::string>& names = node.getSupertypeNames();
     for (size_t i = 0; i < names.size(); ++i) {
@@ -4091,6 +4103,10 @@ bool CodeGenerator::resolveSupertypes(ClassAST& node, ClassInfo& info) {
         if (info.superclass != &Classes.at("Object")) {
             logError(("Class '" + info.name + "' lists two classes, '" + info.superclass->name + "' and '" + names[i]
                       + "': a class has at most one superclass").c_str());
+            return false;
+        }
+        if (superclass->second.isFinal) {
+            logError(("Class '" + info.name + "' can't extend class '" + names[i] + "', which is final").c_str());
             return false;
         }
         if (i != 0) {
@@ -4110,6 +4126,70 @@ bool CodeGenerator::resolveSupertypes(ClassAST& node, ClassInfo& info) {
     return true;
 }
 
+// `Name.<vtable>`, from the vtable functions of a declared class.
+void CodeGenerator::createVtable(ClassInfo& info) {
+    auto* type = llvm::ArrayType::get(Builder.getPtrTy(), info.vtableFunctions.size());
+    info.vtable = new llvm::GlobalVariable(*TheModule, type, true, llvm::GlobalValue::InternalLinkage,
+                                           llvm::ConstantArray::get(type, info.vtableFunctions), info.name + ".<vtable>");
+}
+
+// Whether two types are the same type.
+bool CodeGenerator::sameType(const TypeAST* a, const TypeAST* b) {
+    if (const auto* primitive = dynamic_cast<const PrimitiveTypeAST*>(a)) {
+        const auto* other = dynamic_cast<const PrimitiveTypeAST*>(b);
+        return other && other->getKind() == primitive->getKind();
+    }
+    if (const auto* classType = dynamic_cast<const ClassTypeAST*>(a)) {
+        const auto* other = dynamic_cast<const ClassTypeAST*>(b);
+        return other && other->getName() == classType->getName();
+    }
+    if (const auto* arrayType = dynamic_cast<const ArrayTypeAST*>(a)) {
+        const auto* other = dynamic_cast<const ArrayTypeAST*>(b);
+        return other && sameType(arrayType->getElementType(), other->getElementType());
+    }
+    return false;
+}
+
+// Whether `method`, declared in class `info`, can override the method it
+// inherits with its name; reports an error if not. Only instance methods
+// that aren't private or final are overridden, by a method with the same
+// parameter and return types that is at least as accessible.
+bool CodeGenerator::checkOverride(const ClassInfo& info, const MethodImplAST& method, const ClassInfo::Method& inherited) {
+    const std::string name = info.name + "." + method.getName();
+    const std::string inheritedName = inherited.owner->name + "." + method.getName();
+    const std::string start = "Method '" + name + "' has the name of method '" + inheritedName + "', ";
+    if (method.getIsStatic() || inherited.isStatic()) {
+        logError((start + "but static methods can't be overridden or hidden").c_str());
+        return false;
+    }
+    if (inherited.access() == Access::Private) {
+        logError((start + "which is private, so it can't be overridden").c_str());
+        return false;
+    }
+    if (inherited.ast->getIsFinal()) {
+        logError((start + "which is final, so it can't be overridden").c_str());
+        return false;
+    }
+
+    const auto& params = method.getParams();
+    const auto& inheritedParams = inherited.ast->getParams();
+    bool same = params.size() == inheritedParams.size() && sameType(method.getReturnType(), inherited.ast->getReturnType());
+    for (size_t i = 0; same && i < params.size(); ++i) {
+        same = sameType(params[i]->getType(), inheritedParams[i]->getType());
+    }
+    if (!same) {
+        logError(("Method '" + name + "' overrides '" + inheritedName
+                  + "', so it must have the same parameter types and return type; overloading isn't supported yet").c_str());
+        return false;
+    }
+    if (method.getAccess() < inherited.access()) {
+        logError(("Method '" + name + "' overrides " + (inherited.access() == Access::Public ? "public" : "protected")
+                  + " method '" + inheritedName + "', so it must be at least as accessible").c_str());
+        return false;
+    }
+    return true;
+}
+
 // Declares the members of a class after those of its superclasses, whose
 // fields start its objects.
 bool CodeGenerator::declareClassAndSuperclasses(ClassInfo& info, std::map<std::string, ClassAST*>& declarations) {
@@ -4125,6 +4205,7 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
     // The superclass's fields come first, so its code finds them at the same
     // places in an object of this class.
     std::vector<llvm::Type*> fieldTypes = info.superclass->type->elements().vec();
+    info.vtableFunctions = info.superclass->vtableFunctions; // overrides replace their entries
     unsigned staticFieldCount = 0;
     for (const auto& field : node.getFields()) {
         if (!checkTypeExists(field->getType(), "field '" + info.name + "." + field->getName() + "'")) {
@@ -4166,9 +4247,8 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
                       + "'; overloading isn't supported yet").c_str());
             return false;
         }
-        if (const ClassInfo::Method* inherited = lookupMethod(*info.superclass, method->getName())) {
-            logError(("Class '" + info.name + "' declares method '" + method->getName() + "', but it already inherits method '"
-                      + inherited->owner->name + "." + method->getName() + "'; overriding isn't supported yet").c_str());
+        const ClassInfo::Method* inherited = lookupMethod(*info.superclass, method->getName());
+        if (inherited && !checkOverride(info, *method, *inherited)) {
             return false;
         }
 
@@ -4209,8 +4289,16 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
         llvm::FunctionType* functionType = llvm::FunctionType::get(returnType, parameterTypes, false);
         llvm::Function* function = llvm::Function::Create(functionType, llvm::Function::ExternalLinkage,
                                                           methodName, TheModule.get());
-        info.methods[method->getName()] = {function, method.get(), &info};
+        ClassInfo::Method& declared = info.methods[method->getName()] = {function, method.get(), &info};
+        if (inherited) {
+            declared.slot = inherited->slot;
+            info.vtableFunctions[declared.slot] = function;
+        } else if (!method->getIsStatic()) {
+            declared.slot = static_cast<unsigned>(info.vtableFunctions.size());
+            info.vtableFunctions.push_back(function);
+        }
     }
+    createVtable(info);
     return declareConstructor(node, info);
 }
 
@@ -4490,10 +4578,11 @@ bool CodeGenerator::codegenApplicationEntry(const std::vector<std::unique_ptr<Cl
 
 bool CodeGenerator::codegenProgram(std::vector<std::unique_ptr<ClassAST>>& classes) {
     // Object, the root of every class, is built in: it has no members, and
-    // its constructor does nothing.
+    // its constructor does nothing. It holds the pointer to the vtable.
     ClassInfo& object = Classes["Object"];
     object.name = "Object";
-    object.type = llvm::StructType::create(TheContext, {}, "class.Object");
+    object.type = llvm::StructType::create(TheContext, {Builder.getPtrTy()}, "class.Object");
+    createVtable(object);
 
     // Every class exists before any member is declared, so members can have
     // the type of any class.

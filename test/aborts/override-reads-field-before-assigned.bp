@@ -1,0 +1,35 @@
+// expect: Error: Field 'Labeled.label' was read before it was assigned
+// The superclass's constructor runs first and calls describe(), which runs
+// the subclass's override before the subclass's constructor assigns label.
+class Label {
+    public str text = "label";
+}
+
+class Thing {
+    public Thing() {
+        DefaultLogger.log(describe());
+    }
+
+    protected str describe() {
+        return "thing";
+    }
+}
+
+class Labeled : Thing {
+    Label label;
+
+    public Labeled(Label label) {
+        super();
+        this.label = label;
+    }
+
+    protected str describe() {
+        return label.text;
+    }
+}
+
+class OverrideReadsField : Application {
+    public static void main(str[] args) {
+        Labeled labeled = new Labeled(new Label());
+    }
+}

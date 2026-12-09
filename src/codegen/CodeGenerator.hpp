@@ -132,6 +132,9 @@ private:
             llvm::Function* function = nullptr; // null for Object's constructor, which does nothing
             const MethodImplAST* ast = nullptr; // null for an implicit constructor
             const ClassInfo* owner = nullptr; // the class that declares it
+            // An instance method's place in the vtable of its class, which
+            // an override takes over.
+            unsigned slot = 0;
             bool isStatic() const { return ast->getIsStatic(); }
             // An implicit constructor is public.
             Access access() const { return ast ? ast->getAccess() : Access::Public; }
@@ -139,6 +142,7 @@ private:
         std::string name;
         bool isApplication = false;
         bool isAbstract = false;
+        bool isFinal = false;
         // Every class but Object has one: Object when it lists none. Its
         // fields come first in `type`, so an object of this class is also
         // one of the superclass.
@@ -147,6 +151,11 @@ private:
         // null until declareClassMembers has run.
         llvm::StructType* type = nullptr;
         llvm::Function* staticInitializer = nullptr;
+        // The implementation of every instance method, by slot, in
+        // `Name.<vtable>`; every object starts with a pointer to the vtable
+        // of its class. See codegenCall.
+        std::vector<llvm::Constant*> vtableFunctions;
+        llvm::GlobalVariable* vtable = nullptr;
         // `Name.<zero>(this)`: see codegenZeroFields. Null for Object.
         llvm::Function* zeroFields = nullptr;
         // The members the class declares itself; see lookupField and
@@ -256,6 +265,9 @@ private:
     const ClassInfo::Method* lookupMethod(const ClassInfo& owner, const std::string& name) const;
     bool checkConvertible(const ClassInfo& actual, const ClassInfo& expected);
     static bool isSubclassOf(const ClassInfo* subclass, const ClassInfo& superclass);
+    static bool sameType(const TypeAST* a, const TypeAST* b);
+    bool checkOverride(const ClassInfo& info, const MethodImplAST& method, const ClassInfo::Method& inherited);
+    void createVtable(ClassInfo& info);
     std::string codeWithoutObject() const;
     bool resolveSupertypes(ClassAST& node, ClassInfo& info);
     bool declareClassAndSuperclasses(ClassInfo& info, std::map<std::string, ClassAST*>& declarations);

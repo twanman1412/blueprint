@@ -38,7 +38,7 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 - [x] **Visibility:** Access modifiers (`public`, `private`, `protected`); members without a modifier are `private`.
 - [x] **References:** `this` keyword and reference handling.
 - [x] **Inheritance:** Single class inheritance with the superclass first in the `:` list, implicit `Object` root class (built in until it moves to `std.core` in v1.1), `super(...)` calls, and `abstract` classes (no abstract methods).
-- [ ] **Virtual Dispatch:** All instance methods are virtual; `final` methods and classes.
+- [x] **Virtual Dispatch:** All instance methods are virtual; `final` methods and classes.
 - [ ] **Overloading:** Several methods with one name; exact match, then one lossless widening per argument, otherwise an ambiguity error. No default parameters, named arguments or varargs.
 - [ ] **Reference Equality:** `==` on objects compares identity (it becomes `Object`'s `Eq<self>` in v1.5); `typeName()`.
 

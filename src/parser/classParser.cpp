@@ -4,13 +4,24 @@
 #include "parser.hpp"
 #include "../lexer/tokens.hpp"
 
-// [abstract] class Name [: Superclass, Application] { <fields, methods and a constructor> }
+// [abstract | final] class Name [: Superclass, Application] { <fields, methods and a constructor> }
 std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 	Parser::logln("Parsing Class Definition...");
 
-	const bool isAbstract = lexer.getCurrentToken() == tok_abstract;
-	if (isAbstract) {
+	bool isAbstract = false;
+	bool isFinal = false;
+	while (lexer.getCurrentToken() == tok_abstract || lexer.getCurrentToken() == tok_final) {
+		bool& seen = lexer.getCurrentToken() == tok_abstract ? isAbstract : isFinal;
+		if (seen) {
+			std::cerr << "Error: Repeated class modifier." << std::endl;
+			return nullptr;
+		}
+		seen = true;
 		lexer.getNextToken();
+	}
+	if (isAbstract && isFinal) {
+		std::cerr << "Error: A class can't be both abstract, which only its subclasses can be created of, and final, which can't have any." << std::endl;
+		return nullptr;
 	}
 	if (lexer.getCurrentToken() != tok_class) {
 		std::cerr << "Error: Expected 'class' keyword." << std::endl;
@@ -58,7 +69,7 @@ std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 
 	// The current token stays on the closing '}': the top-level loop moves past it.
 	return std::make_unique<ClassAST>(className, std::move(fields), std::move(methodImpls), std::move(constructor),
-	                                  std::move(supertypeNames), isAbstract);
+	                                  std::move(supertypeNames), isAbstract, isFinal);
 }
 
 // One member: `[public] [static] T name(params) { body }`, a field
@@ -68,16 +79,19 @@ bool Parser::parseClassMember(const std::string& className,
                               std::vector<std::unique_ptr<FieldDeclAST>>& fields,
                               std::vector<std::unique_ptr<MethodImplAST>>& methodImpls,
                               std::unique_ptr<MethodImplAST>& constructor) {
-	// Modifiers, in any order: at most one access modifier, and `static`.
+	// Modifiers, in any order: at most one access modifier, `static` and `final`.
 	bool hasAccessModifier = false;
 	Access access = Access::Private;
 	bool isStatic = false;
-	while (TokenUtils::isAccessModifierToken(lexer.getCurrentToken()) || lexer.getCurrentToken() == tok_static) {
+	bool isFinal = false;
+	while (TokenUtils::isAccessModifierToken(lexer.getCurrentToken()) || lexer.getCurrentToken() == tok_static
+	       || lexer.getCurrentToken() == tok_final) {
 		const int16_t modifier = lexer.getCurrentToken();
-		bool& seen = modifier == tok_static ? isStatic : hasAccessModifier;
+		bool& seen = modifier == tok_static ? isStatic : modifier == tok_final ? isFinal : hasAccessModifier;
 		if (seen) {
-			std::cerr << (modifier == tok_static ? "Error: Repeated 'static' in a member declaration."
-			                                     : "Error: A member can have only one access modifier.") << std::endl;
+			std::cerr << (modifier == tok_static  ? "Error: Repeated 'static' in a member declaration."
+			              : modifier == tok_final ? "Error: Repeated 'final' in a member declaration."
+			                                      : "Error: A member can have only one access modifier.") << std::endl;
 			return false;
 		}
 		seen = true;
@@ -106,8 +120,9 @@ bool Parser::parseClassMember(const std::string& className,
 				          << className << "', has none." << std::endl;
 				return false;
 			}
-			if (isStatic) {
-				std::cerr << "Error: The constructor of class '" << className << "' can't be static." << std::endl;
+			if (isStatic || isFinal) {
+				std::cerr << "Error: The constructor of class '" << className << "' can't be " << (isStatic ? "static" : "final")
+				          << "." << std::endl;
 				return false;
 			}
 			if (constructor) {
@@ -137,7 +152,7 @@ bool Parser::parseClassMember(const std::string& className,
 	const std::string name = lexer.getIdentifierName();
 
 	if (lexer.getNextToken() == '(') {
-		auto method = parseMethodRest(access, isStatic, std::move(type), name);
+		auto method = parseMethodRest(access, isStatic, isFinal, std::move(type), name);
 		if (!method) {
 			return false;
 		}
@@ -146,6 +161,10 @@ bool Parser::parseClassMember(const std::string& className,
 		return true;
 	}
 
+	if (isFinal) {
+		std::cerr << "Error: Field '" << name << "' is final; final fields aren't supported yet." << std::endl;
+		return false;
+	}
 	return parseFieldDeclaratorsRest(access, isStatic, std::move(type), name, fields);
 }
 
@@ -201,7 +220,8 @@ bool Parser::parseFieldDeclaratorsRest(Access access, bool isStatic, std::unique
 
 // Parses the rest of a method after `T name`, from the '(' of its parameter
 // list to the '}' that closes its body. Moves past the '}'.
-std::unique_ptr<MethodImplAST> Parser::parseMethodRest(Access access, bool isStatic, std::unique_ptr<TypeAST> returnType, const std::string& methodName) {
+std::unique_ptr<MethodImplAST> Parser::parseMethodRest(Access access, bool isStatic, bool isFinal, std::unique_ptr<TypeAST> returnType,
+                                                       const std::string& methodName) {
 	Parser::logln("Parsing Method Implementation...");
 
 	if (dynamic_cast<const ArrayTypeAST*>(returnType.get())) {
@@ -222,7 +242,8 @@ std::unique_ptr<MethodImplAST> Parser::parseMethodRest(Access access, bool isSta
 		methodName,
 		std::move(params),
 		std::move(body),
-		isStatic
+		isStatic,
+		isFinal
 	);
 }
 

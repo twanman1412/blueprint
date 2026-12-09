@@ -50,11 +50,15 @@ class MethodImplAST {
 				const std::string &name,
 				std::vector<std::unique_ptr<TypedIdentifierAST>> params,
 				std::vector<std::unique_ptr<StmtAST>> body,
-				bool isStatic = false)
-				: access(access), returnType(std::move(returnType)), name(name), params(std::move(params)), body(std::move(body)), isStatic(isStatic) {}
+				bool isStatic = false,
+				bool isFinal = false)
+				: access(access), returnType(std::move(returnType)), name(name), params(std::move(params)), body(std::move(body)),
+				  isStatic(isStatic), isFinal(isFinal) {}
 
 		Access getAccess() const { return access; }
 		bool getIsStatic() const { return isStatic; }
+		// A final method can't be overridden.
+		bool getIsFinal() const { return isFinal; }
 		const TypeAST *getReturnType() const { return returnType.get(); }
 		const std::string &getName() const { return name; }
 		const std::vector<std::unique_ptr<TypedIdentifierAST>> &getParams() const { return params; }
@@ -68,12 +72,14 @@ class MethodImplAST {
 		std::vector<std::unique_ptr<TypedIdentifierAST>> params;
 		std::vector<std::unique_ptr<StmtAST>> body;
 		bool isStatic = false;
+		bool isFinal = false;
 };
 
 // A class. Its constructor is a void method named after the class; without
 // one (null), the class has an implicit constructor without parameters.
 // `supertypeNames` is its ':' list: the superclass, if any, comes first.
-// An abstract class can't be created with `new`.
+// An abstract class can't be created with `new`; a final class can't be
+// extended.
 class ClassAST : public ProgramAST {
 	public:
 		ClassAST(const std::string &name,
@@ -81,9 +87,10 @@ class ClassAST : public ProgramAST {
 				std::vector<std::unique_ptr<MethodImplAST>> methodImpls,
 				std::unique_ptr<MethodImplAST> constructor,
 				std::vector<std::string> supertypeNames = {},
-				bool isAbstract = false)
+				bool isAbstract = false,
+				bool isFinal = false)
 			: name(name), fields(std::move(fields)), methodImpls(std::move(methodImpls)), constructor(std::move(constructor)),
-			  supertypeNames(std::move(supertypeNames)), isAbstract(isAbstract) {}
+			  supertypeNames(std::move(supertypeNames)), isAbstract(isAbstract), isFinal(isFinal) {}
 
 		const std::string &getName() const { return name; }
 		const std::vector<std::unique_ptr<FieldDeclAST>> &getFields() const { return fields; }
@@ -91,6 +98,7 @@ class ClassAST : public ProgramAST {
 		MethodImplAST *getConstructor() const { return constructor.get(); }
 		const std::vector<std::string> &getSupertypeNames() const { return supertypeNames; }
 		bool getIsAbstract() const { return isAbstract; }
+		bool getIsFinal() const { return isFinal; }
 		llvm::Value *codegen(CodeGenerator& generator) override;
 
 	private:
@@ -100,5 +108,6 @@ class ClassAST : public ProgramAST {
 		std::unique_ptr<MethodImplAST> constructor;
 		std::vector<std::string> supertypeNames;
 		bool isAbstract;
+		bool isFinal;
 };
 

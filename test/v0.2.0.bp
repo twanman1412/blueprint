@@ -114,8 +114,16 @@ abstract class Shape {                       // abstract: only subclasses can be
         created = created + 1;
     }
 
-    public i32 getSides() {
+    public final i32 getSides() {            // final: subclasses can't override it
         return sides;
+    }
+
+    public i32 area() {                      // every instance method is virtual
+        return 0;
+    }
+
+    public str describe() {
+        return name + " of area " + area();  // runs the override of the object's class
     }
 }
 
@@ -131,16 +139,25 @@ class Square : Shape {
     public i32 outline() {
         return size * sides + corners - super.getSides(); // inherited fields and methods
     }
+
+    public i32 area() {                      // overrides Shape.area
+        return size * size;
+    }
 }
 
-// Superclasses can be declared after their subclasses.
-class Cube : Square {
+// Superclasses can be declared after their subclasses. A final class can't be
+// extended.
+final class Cube : Square {
     public Cube() {
         super(3);
     }
 
     public i32 volume() {
         return size * size * size;
+    }
+
+    public i32 area() {
+        return 6 * super.area();             // super calls Square.area, without dispatch
     }
 }
 
@@ -295,6 +312,9 @@ class Classes : Application {
         DefaultLogger.log(cube.outline());    // 12
         Object anything = cube;               // every class is an Object
         DefaultLogger.log(Cube.created);      // 3: static fields are inherited too
+        DefaultLogger.log(shape.area());      // 54: Cube's area, through a Shape
+        DefaultLogger.log(square.describe()); // square of area 25
+        DefaultLogger.log(shape.describe());  // square of area 54
 
         // the command-line arguments, without the program name
         DefaultLogger.log(args.length);       // 0 when run without arguments

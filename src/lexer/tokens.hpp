@@ -42,6 +42,7 @@ enum Token : int16_t {
 	tok_this  = -152,
 	tok_super = -153,
 	tok_abstract = -154,
+	tok_final = -155,
 
     // Control flow 
     tok_if = -200, 

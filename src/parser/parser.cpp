@@ -35,6 +35,7 @@ bool Parser::parse(CodeGenerator& generator) {
 				Parser::logln("Parsed Identifier");
 				break;
 			case tok_abstract:
+			case tok_final:
 			case tok_class:
 				{
 					auto classAST = parseClassDefinition();
