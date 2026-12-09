@@ -88,8 +88,22 @@ class ArrayNewExprAST : public ExprAST {
         std::unique_ptr<ExprAST> fill;
 };
 
+// `new ClassName(args)`: a new object, set up by the class's constructor.
+class NewExprAST : public ExprAST {
+    public:
+        NewExprAST(const std::string& className, std::vector<std::unique_ptr<ExprAST>> args)
+            : className(className), args(std::move(args)) {}
+        const std::string& getClassName() const { return className; }
+        const std::vector<std::unique_ptr<ExprAST>>& getArgs() const { return args; }
+        llvm::Value *codegen(CodeGenerator& generator) override;
+    private:
+        std::string className;
+        std::vector<std::unique_ptr<ExprAST>> args;
+};
+
 // `e.member`: `length` of an array or str (its number of elements or
-// characters), or `ClassName.field` for a static field.
+// characters), `ClassName.field` for a static field, or `object.field` for a
+// field of an object in a variable.
 class MemberExprAST : public ExprAST {
     public:
         MemberExprAST(std::unique_ptr<ExprAST> operand, const std::string& member)
@@ -125,7 +139,8 @@ class IdentifierExprAST : public ExprAST {
 
 // `name(args)`: a call of a method of the current class (on the current
 // object, unless the method is static), or `Qualifier.name(args)`: a call of a
-// static method of the class `Qualifier`.
+// static method of the class `Qualifier`, or of a method of the object in the
+// variable `Qualifier`.
 class CallExprAST : public ExprAST {
     public:
         CallExprAST(const std::string &qualifier, const std::string &name, std::vector<std::unique_ptr<ExprAST>> args)

@@ -42,7 +42,7 @@ std::unique_ptr<ExprAST> Parser::parsePrimaryExpression() {
 		case tok_str_literal:
 			return parseStrValue();
 		case tok_new:
-			return parseArrayNew();
+			return parseNew();
 		case '{':
 			return parseArrayLiteral();
 		default:
@@ -106,9 +106,27 @@ std::unique_ptr<ArrayLiteralExprAST> Parser::parseArrayLiteral() {
 	return std::make_unique<ArrayLiteralExprAST>(std::move(elements));
 }
 
-std::unique_ptr<ArrayNewExprAST> Parser::parseArrayNew() {
-	// current token is tok_new
-	int16_t typeToken = lexer.getNextToken();
+// `new ClassName(args)`, or an array `new T[n]` / `new T[n](value)`, starting
+// at `new`.
+std::unique_ptr<ExprAST> Parser::parseNew() {
+	if (lexer.getNextToken() != tok_identifier) {
+		return parseArrayNewRest();
+	}
+	const std::string className = lexer.getIdentifierName();
+	if (lexer.getNextToken() != '(') {
+		std::cerr << "Error: Expected '(' after 'new " << className << "'; arrays of objects aren't supported yet." << std::endl;
+		return nullptr;
+	}
+	std::vector<std::unique_ptr<ExprAST>> args;
+	if (!parseArguments(className, args)) {
+		return nullptr;
+	}
+	return std::make_unique<NewExprAST>(className, std::move(args));
+}
+
+// The rest of `new T[n]` or `new T[n](value)`, starting at the element type.
+std::unique_ptr<ArrayNewExprAST> Parser::parseArrayNewRest() {
+	int16_t typeToken = lexer.getCurrentToken();
 	auto elementType = ParserUtils::getPrimitiveTypeFromToken(typeToken);
 	if (!elementType) {
 		std::cerr << "Error: Expected element type after 'new'." << std::endl;

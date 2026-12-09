@@ -4,7 +4,7 @@
 #include "parser.hpp"
 #include "../lexer/tokens.hpp"
 
-// class Name [: Application] { <fields and methods> }
+// class Name [: Application] { <fields, methods and a constructor> }
 std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 	Parser::logln("Parsing Class Definition...");
 
@@ -48,25 +48,29 @@ std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 
 	std::vector<std::unique_ptr<FieldDeclAST>> fields;
 	std::vector<std::unique_ptr<MethodImplAST>> methodImpls;
+	std::unique_ptr<MethodImplAST> constructor;
 	while (lexer.getCurrentToken() != '}') {
 		if (lexer.getCurrentToken() == tok_eof) {
 			std::cerr << "Error: Unterminated body of class '" << className << "'." << std::endl;
 			return nullptr;
 		}
-		if (!parseClassMember(fields, methodImpls)) {
+		if (!parseClassMember(className, fields, methodImpls, constructor)) {
 			return nullptr;
 		}
 	}
 
 	// The current token stays on the closing '}': the top-level loop moves past it.
-	return std::make_unique<ClassAST>(className, std::move(fields), std::move(methodImpls), std::move(blueprintNames));
+	return std::make_unique<ClassAST>(className, std::move(fields), std::move(methodImpls), std::move(constructor),
+	                                  std::move(blueprintNames));
 }
 
-// One member: `[public] [static] T name(params) { body }`, or a field
-// declaration `[public] [static] T a [= value], b [= value];`. Moves past the
-// member.
-bool Parser::parseClassMember(std::vector<std::unique_ptr<FieldDeclAST>>& fields,
-                              std::vector<std::unique_ptr<MethodImplAST>>& methodImpls) {
+// One member: `[public] [static] T name(params) { body }`, a field
+// declaration `[public] [static] T a [= value], b [= value];`, or the
+// constructor `[public] ClassName(params) { body }`. Moves past the member.
+bool Parser::parseClassMember(const std::string& className,
+                              std::vector<std::unique_ptr<FieldDeclAST>>& fields,
+                              std::vector<std::unique_ptr<MethodImplAST>>& methodImpls,
+                              std::unique_ptr<MethodImplAST>& constructor) {
 	// Modifiers, in any order. Visibility isn't enforced yet: `public` is
 	// accepted and every member is reachable.
 	bool hasAccessModifier = false;
@@ -81,8 +85,32 @@ bool Parser::parseClassMember(std::vector<std::unique_ptr<FieldDeclAST>>& fields
 		lexer.getNextToken();
 	}
 
+	if (lexer.getCurrentToken() == tok_identifier) {
+		const std::string name = lexer.getIdentifierName();
+		if (lexer.getNextToken() != '(') {
+			std::cerr << "Error: Field or method of class type '" << name
+			          << "'; fields, parameters and return values of class types aren't supported yet." << std::endl;
+			return false;
+		}
+		if (name != className) {
+			std::cerr << "Error: Method '" << name << "' needs a return type; only the constructor, named after class '"
+			          << className << "', has none." << std::endl;
+			return false;
+		}
+		if (isStatic) {
+			std::cerr << "Error: The constructor of class '" << className << "' can't be static." << std::endl;
+			return false;
+		}
+		if (constructor) {
+			std::cerr << "Error: Class '" << className << "' has two constructors; overloading isn't supported yet." << std::endl;
+			return false;
+		}
+		constructor = parseConstructorRest(className);
+		return constructor != nullptr;
+	}
+
 	if (!TokenUtils::isPrimitiveTypeToken(lexer.getCurrentToken())) {
-		std::cerr << "Error: Expected a field or method declaration (starting with its type)." << std::endl;
+		std::cerr << "Error: Expected a field, method or constructor declaration." << std::endl;
 		return false;
 	}
 	auto type = parseVariableType();
@@ -177,6 +205,28 @@ std::unique_ptr<MethodImplAST> Parser::parseMethodRest(bool isStatic, std::uniqu
 		std::move(params),
 		std::move(body),
 		isStatic
+	);
+}
+
+// Parses the rest of a constructor after `ClassName`, from the '(' of its
+// parameter list to the '}' that closes its body. Moves past the '}'. The
+// constructor is a void method named after its class.
+std::unique_ptr<MethodImplAST> Parser::parseConstructorRest(const std::string& className) {
+	Parser::logln("Parsing Constructor...");
+
+	const std::string owner = "the constructor of class '" + className + "'";
+	std::vector<std::unique_ptr<TypedIdentifierAST>> params;
+	std::vector<std::unique_ptr<StmtAST>> body;
+	if (!parseParameters(owner, params) || !parseBlockBody(owner, body)) {
+		return nullptr;
+	}
+
+	return std::make_unique<MethodImplAST>(
+		std::vector<std::unique_ptr<AccessModifierAST>>{},
+		std::make_unique<PrimitiveTypeAST>(PrimitiveTypeAST::VOID),
+		className,
+		std::move(params),
+		std::move(body)
 	);
 }
 

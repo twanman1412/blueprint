@@ -37,7 +37,7 @@ class VarDeclStmtAST : public StmtAST {
 };
 
 // `name = value;`, or `Qualifier.name = value;` for a static field of the
-// class `Qualifier`.
+// class `Qualifier` or a field of the object in the variable `Qualifier`.
 class AssignmentStmtAST : public StmtAST {
     public:
         AssignmentStmtAST(const std::string &qualifier, const std::string &name, std::unique_ptr<ExprAST> value)

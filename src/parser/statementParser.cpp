@@ -141,6 +141,13 @@ std::unique_ptr<StmtAST> Parser::parseStatement() {
         if (!parseQualifiedName(qualifier, name)) {
             return nullptr;
         }
+        // `ClassName name = value;` declares a variable of a class type.
+        if (qualifier.empty() && lexer.getCurrentToken() == tok_identifier) {
+            const std::string variableName = lexer.getIdentifierName();
+            lexer.getNextToken();
+            return parseVariableDeclarationRest(std::make_unique<ClassTypeAST>(name), variableName);
+        }
+
         std::unique_ptr<StmtAST> statement;
         if (lexer.getCurrentToken() == '(') {
             auto call = parseCallRest(qualifier, name);

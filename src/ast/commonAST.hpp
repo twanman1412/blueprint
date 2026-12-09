@@ -45,6 +45,15 @@ class ArrayTypeAST : public TypeAST {
         std::unique_ptr<TypeAST> elementType;
 };
 
+// A class used as a type: `Counter c`.
+class ClassTypeAST : public TypeAST {
+    public:
+        ClassTypeAST(const std::string& name) : name(name) {}
+        const std::string& getName() const { return name; }
+    private:
+        std::string name;
+};
+
 class TypedIdentifierAST {
 	public:
 		TypedIdentifierAST(std::unique_ptr<TypeAST> type, const std::string &name)

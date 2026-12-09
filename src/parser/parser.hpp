@@ -32,16 +32,20 @@ class Parser {
         std::unique_ptr<CharExprAST> parseCharValue();
         std::unique_ptr<StrExprAST> parseStrValue();
 		std::unique_ptr<ArrayLiteralExprAST> parseArrayLiteral();
-		std::unique_ptr<ArrayNewExprAST> parseArrayNew();
+		std::unique_ptr<ExprAST> parseNew();
+		std::unique_ptr<ArrayNewExprAST> parseArrayNewRest();
 
         std::unique_ptr<IdentifierExprAST> parseIdentifier();
 
 		std::unique_ptr<ClassAST> parseClassDefinition();
-		bool parseClassMember(std::vector<std::unique_ptr<FieldDeclAST>>& fields,
-		                      std::vector<std::unique_ptr<MethodImplAST>>& methodImpls);
+		bool parseClassMember(const std::string& className,
+		                      std::vector<std::unique_ptr<FieldDeclAST>>& fields,
+		                      std::vector<std::unique_ptr<MethodImplAST>>& methodImpls,
+		                      std::unique_ptr<MethodImplAST>& constructor);
 		bool parseFieldDeclaratorsRest(bool isStatic, std::unique_ptr<TypeAST> type, const std::string& firstName,
 		                               std::vector<std::unique_ptr<FieldDeclAST>>& fields);
 		std::unique_ptr<MethodImplAST> parseMethodRest(bool isStatic, std::unique_ptr<TypeAST> returnType, const std::string& methodName);
+		std::unique_ptr<MethodImplAST> parseConstructorRest(const std::string& className);
 		bool parseParameters(const std::string& owner, std::vector<std::unique_ptr<TypedIdentifierAST>>& params);
 		bool parseBlockBody(const std::string& owner, std::vector<std::unique_ptr<StmtAST>>& body);
 		std::unique_ptr<StmtAST> parseStatement();

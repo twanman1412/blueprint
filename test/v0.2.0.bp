@@ -1,9 +1,22 @@
-// A class with instance fields and methods: it compiles, and becomes usable
-// once objects can be created (Constructors).
+// A class with instance fields, methods and a constructor.
 class Counter {
     i32 count;
     public i32 step = 1, limit = step * 10;   // an initializer can read the fields above it
     str label = "count: " + describe();      // and call methods, instance or static
+    str name;                                // a str has no zero value: the constructor must assign it
+
+    // The field initializers run first, then the body.
+    public Counter(str title, i32 start) {
+        count = start;                       // count was 0, so label is "count: zero"
+        created = created + 1;
+        if (start < 0) {
+            name = title + " (negative)";
+            return;                          // name is assigned on this path too
+        } else {
+            name = title;
+        }
+        increment();                         // methods can be called: every field has a value
+    }
 
     public void increment() {
         count = count + step;
@@ -19,6 +32,14 @@ class Counter {
     }
 
     public static i32 created;
+}
+
+// Without a constructor, a class has an implicit one without parameters that
+// only runs the field initializers.
+class Point {
+    i32 x;
+    i32 y = 2;
+    str tag = "p";
 }
 
 // Declared after its use in Classes: classes can refer to each other in any order.
@@ -112,6 +133,35 @@ class Classes : Application {
         logLater();                           // done = true
         DefaultLogger.log(done);              // true
 
+        // objects: new runs the constructor; fields and methods are used through a variable
+        Counter c = new Counter("clicks", 3);
+        DefaultLogger.log(c.current());       // 4: 3, then increment() in the constructor
+        DefaultLogger.log(c.label);           // count: zero
+        DefaultLogger.log(c.name);            // clicks
+        DefaultLogger.log(c.limit);           // 10
+        c.increment();
+        c.step = 5;                           // fields are assigned through the variable too
+        c.increment();
+        DefaultLogger.log(c.count);           // 10
+        DefaultLogger.log(c.name.length);     // 6
+
+        Counter negative = new Counter("down", -2 * Classes.width);
+        DefaultLogger.log(negative.name);     // down (negative)
+        DefaultLogger.log(negative.current());// -6: the constructor returned before increment()
+        DefaultLogger.log(Counter.created);   // 5: each constructor and each increment() adds one
+
+        Counter same = c;                     // both variables hold the same object
+        same.increment();
+        DefaultLogger.log(c.count);           // 15
+        same = negative;
+        DefaultLogger.log(same.name);         // down (negative)
+
+        Point p = new Point();
+        p.x = p.y * 4;
+        DefaultLogger.log(p.x);               // 8
+        DefaultLogger.log(p.tag);             // p
+        DefaultLogger.log(makeCount());       // 7: objects can be created in any method
+
         // the command-line arguments, without the program name
         DefaultLogger.log(args.length);       // 0 when run without arguments
         for (str argument : args) {
@@ -167,6 +217,11 @@ class Classes : Application {
 
     static i32 shadow(i32 total) {
         return total;
+    }
+
+    static i32 makeCount() {
+        Counter local = new Counter("local", 6);
+        return local.current();
     }
 
     static void logLater() {

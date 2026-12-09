@@ -36,6 +36,7 @@ public:
     llvm::Value* visit(UnaryExprAST& node);
     llvm::Value* visit(CastExprAST& node);
     llvm::Value* visit(CallExprAST& node);
+    llvm::Value* visit(NewExprAST& node);
 
     // Visitor methods for statement AST nodes
     llvm::Value* visit(VarDeclStmtAST& node);
@@ -90,6 +91,8 @@ private:
     // Arrays whose length is only known at runtime (so far only the `args` of
     // main), by element kind. Their variables hold a {i64 length, ptr elements}.
     std::map<std::string, PrimitiveTypeAST::PrimitiveKind> NamedRuntimeArrayElementKinds;
+    // Variables that hold an object, by its class name.
+    std::map<std::string, std::string> NamedClasses;
     llvm::Function* CurrentFunction;
 
     // Innermost-last stack of the blocks `break` and `continue` jump to.
@@ -105,8 +108,9 @@ private:
     // declared in a loop header or body are only visible inside the loop.
     class VariableScopeGuard;
 
-    // A class: the layout of its objects and its methods. Methods are declared
-    // before any body is generated, so they can call each other in any order.
+    // A class: the layout of its objects, its methods and its constructor.
+    // They are declared before any body is generated, so they can refer to
+    // each other in any order.
     struct ClassInfo {
         struct Field {
             // The position in the object for an instance field; the position
@@ -117,8 +121,8 @@ private:
             bool isStatic() const { return global != nullptr; }
         };
         struct Method {
-            llvm::Function* function;
-            const MethodImplAST* ast;
+            llvm::Function* function = nullptr;
+            const MethodImplAST* ast = nullptr; // null for an implicit constructor
             bool isStatic() const { return ast->getIsStatic(); }
         };
         std::string name;
@@ -127,6 +131,9 @@ private:
         llvm::Function* staticInitializer = nullptr;
         std::map<std::string, Field> fields;
         std::map<std::string, Method> methods;
+        // `Name.<new>(this, params)`: runs the field initializers, then the
+        // constructor's body.
+        Method constructor;
     };
     std::map<std::string, ClassInfo> Classes;
 
@@ -208,7 +215,15 @@ private:
     llvm::Value* codegenCall(CallExprAST& node, bool valueUsed);
     bool codegenArguments(const std::string& callee, const std::vector<std::unique_ptr<TypedIdentifierAST>>& params,
                           const std::vector<std::unique_ptr<ExprAST>>& args, std::vector<llvm::Value*>& arguments);
-    llvm::Value* codegenMethodBody(MethodImplAST& node, llvm::Function* function);
+    llvm::Value* codegenMethodBody(MethodImplAST& node, llvm::Function* function, llvm::Function* fieldInitializer = nullptr);
+    bool declareConstructor(ClassAST& node, ClassInfo& info);
+    bool codegenConstructor(ClassAST& node, const ClassInfo& info, llvm::Function* fieldInitializer);
+    const ClassInfo* findObjectVariable(const std::string& name) const;
+    const ClassInfo::Field* findInstanceField(const ClassInfo& owner, const std::string& name);
+    llvm::Value* instanceFieldPointer(const ClassInfo& owner, llvm::Value* object, const std::string& name,
+                                      const ClassInfo::Field& field);
+    llvm::Value* codegenObjectValue(ExprAST& expr, const ClassInfo& expected);
+    llvm::Value* codegenNew(NewExprAST& node);
     llvm::Value* codegenWithExpectedType(ExprAST& expr, PrimitiveTypeAST::PrimitiveKind kind);
     PrimitiveTypeAST::PrimitiveKind inferPrimitiveKind(llvm::Value* value) const;
     bool isLosslessWidening(PrimitiveTypeAST::PrimitiveKind from, PrimitiveTypeAST::PrimitiveKind to) const;

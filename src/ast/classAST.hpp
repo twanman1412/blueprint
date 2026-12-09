@@ -72,17 +72,22 @@ class MethodImplAST {
 		bool isStatic = false;
 };
 
+// A class. Its constructor is a void method named after the class; without
+// one (null), the class has an implicit constructor without parameters.
 class ClassAST : public ProgramAST {
 	public:
 		ClassAST(const std::string &name,
 				std::vector<std::unique_ptr<FieldDeclAST>> fields,
 				std::vector<std::unique_ptr<MethodImplAST>> methodImpls,
+				std::unique_ptr<MethodImplAST> constructor,
 				std::vector<std::string> blueprintNames = {})
-			: name(name), fields(std::move(fields)), methodImpls(std::move(methodImpls)), blueprintNames(std::move(blueprintNames)) {}
+			: name(name), fields(std::move(fields)), methodImpls(std::move(methodImpls)), constructor(std::move(constructor)),
+			  blueprintNames(std::move(blueprintNames)) {}
 
 		const std::string &getName() const { return name; }
 		const std::vector<std::unique_ptr<FieldDeclAST>> &getFields() const { return fields; }
 		const std::vector<std::unique_ptr<MethodImplAST>> &getMethodImpls() const { return methodImpls; }
+		MethodImplAST *getConstructor() const { return constructor.get(); }
 		const std::vector<std::string> &getBlueprintNames() const { return blueprintNames; }
 		llvm::Value *codegen(CodeGenerator& generator) override;
 
@@ -90,6 +95,7 @@ class ClassAST : public ProgramAST {
 		std::string name;
 		std::vector<std::unique_ptr<FieldDeclAST>> fields;
 		std::vector<std::unique_ptr<MethodImplAST>> methodImpls;
+		std::unique_ptr<MethodImplAST> constructor;
 		std::vector<std::string> blueprintNames;
 };
 

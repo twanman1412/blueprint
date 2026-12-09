@@ -15,6 +15,7 @@
 
 #include "CodeGenerator.hpp"
 #include "ConstantExpression.hpp"
+#include "DefiniteAssignment.hpp"
 #include "../lexer/utf8.hpp"
 #include "../ast/exprAST.hpp"
 #include "../ast/stmtAST.hpp"
@@ -158,13 +159,15 @@ public:
           namedPrimitiveKinds(generator.NamedPrimitiveKinds),
           namedArrayElementKinds(generator.NamedArrayElementKinds),
           namedArrayTypes(generator.NamedArrayTypes),
-          namedRuntimeArrayElementKinds(generator.NamedRuntimeArrayElementKinds) {
+          namedRuntimeArrayElementKinds(generator.NamedRuntimeArrayElementKinds),
+          namedClasses(generator.NamedClasses) {
         if (startEmpty) {
             generator.NamedValues.clear();
             generator.NamedPrimitiveKinds.clear();
             generator.NamedArrayElementKinds.clear();
             generator.NamedArrayTypes.clear();
             generator.NamedRuntimeArrayElementKinds.clear();
+            generator.NamedClasses.clear();
         }
     }
 
@@ -174,6 +177,7 @@ public:
         generator.NamedArrayElementKinds = std::move(namedArrayElementKinds);
         generator.NamedArrayTypes = std::move(namedArrayTypes);
         generator.NamedRuntimeArrayElementKinds = std::move(namedRuntimeArrayElementKinds);
+        generator.NamedClasses = std::move(namedClasses);
     }
 
     VariableScopeGuard(const VariableScopeGuard&) = delete;
@@ -186,6 +190,7 @@ private:
     std::map<std::string, PrimitiveTypeAST::PrimitiveKind> namedArrayElementKinds;
     std::map<std::string, llvm::ArrayType*> namedArrayTypes;
     std::map<std::string, PrimitiveTypeAST::PrimitiveKind> namedRuntimeArrayElementKinds;
+    std::map<std::string, std::string> namedClasses;
 };
 
 CodeGenerator::CodeGenerator()
@@ -211,8 +216,11 @@ bool CodeGenerator::isCurrentBlockTerminated() const {
     return block && block->getTerminatorOrNull() != nullptr;
 }
 
+// Declares a variable. It holds no object unless the declaration of a class
+// type records one afterwards.
 void CodeGenerator::setNamedValue(const std::string& name, llvm::AllocaInst* value) {
     NamedValues[name] = value;
+    NamedClasses.erase(name);
 }
 
 void CodeGenerator::setNamedPrimitiveKind(const std::string& name, PrimitiveTypeAST::PrimitiveKind kind) {
@@ -1253,7 +1261,36 @@ llvm::Value* CodeGenerator::fieldPointer(const std::string& name, const ClassInf
     if (!CurrentThis) {
         return logError(("Field '" + name + "' is not static, so a static method or static field initializer can't use it").c_str());
     }
-    return Builder.CreateStructGEP(CurrentClass->type, CurrentThis, field.index, name + ".ptr");
+    return instanceFieldPointer(*CurrentClass, CurrentThis, name, field);
+}
+
+// Where the instance field `field` of `object`, of class `owner`, is stored.
+llvm::Value* CodeGenerator::instanceFieldPointer(const ClassInfo& owner, llvm::Value* object, const std::string& name,
+                                                 const ClassInfo::Field& field) {
+    return Builder.CreateStructGEP(owner.type, object, field.index, name + ".ptr");
+}
+
+// The instance field `name` of class `owner`; reports an error and returns
+// null if it has no such field, or only a static one.
+const CodeGenerator::ClassInfo::Field* CodeGenerator::findInstanceField(const ClassInfo& owner, const std::string& name) {
+    auto field = owner.fields.find(name);
+    if (field == owner.fields.end()) {
+        logError(("Class '" + owner.name + "' has no field '" + name + "'").c_str());
+        return nullptr;
+    }
+    if (field->second.isStatic()) {
+        logError(("Field '" + owner.name + "." + name + "' is static, so it is used through its class: "
+                  + owner.name + "." + name).c_str());
+        return nullptr;
+    }
+    return &field->second;
+}
+
+// The class of the object a local variable or parameter holds, or null if it
+// holds none.
+const CodeGenerator::ClassInfo* CodeGenerator::findObjectVariable(const std::string& name) const {
+    auto it = NamedClasses.find(name);
+    return it == NamedClasses.end() ? nullptr : &Classes.at(it->second);
 }
 
 llvm::Value* CodeGenerator::loadField(const std::string& name, const ClassInfo::Field& field) {
@@ -1269,6 +1306,10 @@ llvm::Value* CodeGenerator::loadField(const std::string& name, const ClassInfo::
 // The value of a local variable or parameter, or else of a field of the
 // current object: locals hide fields of the same name.
 llvm::Value* CodeGenerator::loadVariable(const std::string& name) {
+    if (const ClassInfo* objectClass = findObjectVariable(name)) {
+        return logError(("Variable '" + name + "' holds an object of class '" + objectClass->name
+                         + "'; so far an object can only be stored in a variable of its class, and used through its fields and methods").c_str());
+    }
     if (llvm::AllocaInst* alloca = getNamedValue(name)) {
         llvm::Value* loadedValue = Builder.CreateLoad(alloca->getAllocatedType(), alloca, name + ".val");
         PrimitiveTypeAST::PrimitiveKind primitiveKind;
@@ -2458,6 +2499,22 @@ llvm::Value* CodeGenerator::visit(VarDeclStmtAST& node) {
         return codegenArrayDeclaration(node, *arrTypeAST);
     }
 
+    if (const auto* classType = dynamic_cast<const ClassTypeAST*>(node.getType())) {
+        auto objectClass = Classes.find(classType->getName());
+        if (objectClass == Classes.end()) {
+            return logError(("Unknown type '" + classType->getName() + "'").c_str());
+        }
+        llvm::Value* object = codegenObjectValue(*node.getInitializer(), objectClass->second);
+        if (!object) {
+            return nullptr;
+        }
+        llvm::AllocaInst* variableAlloca = createEntryBlockAlloca(CurrentFunction, Builder.getPtrTy(), node.getName());
+        Builder.CreateStore(object, variableAlloca);
+        setNamedValue(node.getName(), variableAlloca);
+        NamedClasses[node.getName()] = objectClass->first;
+        return object;
+    }
+
     llvm::Type* variableType = getLLVMType(node.getType());
     if (!variableType || variableType->isVoidTy()) {
         return logError("Invalid variable type");
@@ -2494,9 +2551,29 @@ llvm::Value* CodeGenerator::visit(VarDeclStmtAST& node) {
 }
 
 llvm::Value* CodeGenerator::visit(AssignmentStmtAST& node) {
+    if (node.getQualifier().empty()) {
+        if (const ClassInfo* objectClass = findObjectVariable(node.getName())) {
+            llvm::Value* object = codegenObjectValue(*node.getValue(), *objectClass);
+            if (!object) {
+                return nullptr;
+            }
+            Builder.CreateStore(object, getNamedValue(node.getName()));
+            return object;
+        }
+    }
+
     llvm::Value* target = node.getQualifier().empty() ? getNamedValue(node.getName()) : nullptr;
     PrimitiveTypeAST::PrimitiveKind variableKind;
-    if (!node.getQualifier().empty()) {
+    if (const ClassInfo* objectClass = findObjectVariable(node.getQualifier())) {
+        // object.field = value
+        const ClassInfo::Field* field = findInstanceField(*objectClass, node.getName());
+        if (!field) {
+            return nullptr;
+        }
+        llvm::Value* object = Builder.CreateLoad(Builder.getPtrTy(), getNamedValue(node.getQualifier()), node.getQualifier() + ".val");
+        target = instanceFieldPointer(*objectClass, object, node.getQualifier() + "." + node.getName(), *field);
+        variableKind = field->kind;
+    } else if (!node.getQualifier().empty()) {
         const ClassInfo::Field* field = findStaticField(node.getQualifier(), node.getName());
         if (!field) {
             return nullptr;
@@ -3221,12 +3298,15 @@ llvm::Value* CodeGenerator::visit(CallStmtAST& node) {
 }
 
 // A call `name(args)` of a method of the current class, on the current
-// object unless the method is static, or `ClassName.name(args)` of a static
-// method of any class. Each argument converts to its parameter's type like an
-// assignment.
+// object unless the method is static, `object.name(args)` of a method of the
+// object in a variable, or `ClassName.name(args)` of a static method of any
+// class. Each argument converts to its parameter's type like an assignment.
 llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed) {
     const ClassInfo* owner = CurrentClass;
-    if (!node.getQualifier().empty()) {
+    const ClassInfo* objectClass = findObjectVariable(node.getQualifier());
+    if (objectClass) {
+        owner = objectClass;
+    } else if (!node.getQualifier().empty()) {
         auto qualifier = Classes.find(node.getQualifier());
         if (qualifier == Classes.end()) {
             return logError(("Unknown class '" + node.getQualifier() + "'").c_str());
@@ -3243,10 +3323,14 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed) {
 
     const std::string methodName = owner->name + "." + node.getName();
     const bool isStatic = method->second.isStatic();
-    if (!isStatic && !node.getQualifier().empty()) {
+    if (isStatic && objectClass) {
+        return logError(("Method '" + methodName + "' is static, so it is called through its class: "
+                         + methodName + "(...)").c_str());
+    }
+    if (!isStatic && !node.getQualifier().empty() && !objectClass) {
         return logError(("Method '" + methodName + "' is not static, so it needs an object").c_str());
     }
-    if (!isStatic && !CurrentThis) {
+    if (!isStatic && !objectClass && !CurrentThis) {
         return logError(("Method '" + methodName + "' is not static, so a static method or static field initializer can't call it").c_str());
     }
 
@@ -3257,7 +3341,9 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed) {
     }
 
     std::vector<llvm::Value*> arguments;
-    if (!isStatic) {
+    if (objectClass) {
+        arguments.push_back(Builder.CreateLoad(Builder.getPtrTy(), getNamedValue(node.getQualifier()), node.getQualifier() + ".val"));
+    } else if (!isStatic) {
         arguments.push_back(CurrentThis);
     }
     if (!codegenArguments("Method '" + methodName + "'", declaration.getParams(), node.getArgs(), arguments)) {
@@ -3313,8 +3399,9 @@ llvm::Value* CodeGenerator::visit(MethodImplAST& node) {
 }
 
 // Generates the body of `node` into the declared `function`. The first LLVM
-// parameter of an instance method is the object it runs on.
-llvm::Value* CodeGenerator::codegenMethodBody(MethodImplAST& node, llvm::Function* function) {
+// parameter of an instance method is the object it runs on. A constructor
+// passes its class's `fieldInitializer`, which runs before the body.
+llvm::Value* CodeGenerator::codegenMethodBody(MethodImplAST& node, llvm::Function* function, llvm::Function* fieldInitializer) {
     const PrimitiveTypeAST::PrimitiveKind returnKind = getPrimitiveType(node.getReturnType())->getKind();
 
     llvm::BasicBlock* entryBlock = llvm::BasicBlock::Create(TheContext, "entry", function);
@@ -3343,6 +3430,9 @@ llvm::Value* CodeGenerator::codegenMethodBody(MethodImplAST& node, llvm::Functio
             setNamedPrimitiveKind(parameter->getName(), getPrimitiveType(parameter->getType())->getKind());
         }
         ++argumentIterator;
+    }
+    if (fieldInitializer) {
+        Builder.CreateCall(fieldInitializer, {CurrentThis});
     }
 
     for (const auto& statement : node.getBody()) {
@@ -3374,6 +3464,59 @@ llvm::Value* CodeGenerator::codegenMethodBody(MethodImplAST& node, llvm::Functio
     return function;
 }
 
+// `new ClassName(args)` outside the places an object can go so far.
+llvm::Value* CodeGenerator::visit(NewExprAST& node) {
+    return logError(("'new " + node.getClassName() + "(...)' can only initialize or be assigned to a variable of class '"
+                     + node.getClassName() + "' so far").c_str());
+}
+
+// `new ClassName(args)`: allocates the object, then runs the constructor on
+// it, which runs the field initializers before its body. Objects are never
+// freed until reference counting exists.
+llvm::Value* CodeGenerator::codegenNew(NewExprAST& node) {
+    auto objectClass = Classes.find(node.getClassName());
+    if (objectClass == Classes.end()) {
+        return logError(("Unknown class '" + node.getClassName() + "'").c_str());
+    }
+    const ClassInfo& info = objectClass->second;
+
+    // At least one byte, so that malloc only returns null when memory runs out.
+    llvm::Value* size = Builder.CreateBinaryIntrinsic(llvm::Intrinsic::umax, llvm::ConstantExpr::getSizeOf(info.type),
+                                                      Builder.getInt64(1));
+    llvm::Value* object = Builder.CreateCall(getMallocFunction(), {size}, "new." + info.name);
+    emitRuntimeCheck(Builder.CreateIsNull(object), "Out of memory for a new " + info.name);
+
+    static const std::vector<std::unique_ptr<TypedIdentifierAST>> noParams;
+    const auto& params = info.constructor.ast ? info.constructor.ast->getParams() : noParams;
+    std::vector<llvm::Value*> arguments = {object};
+    if (!codegenArguments("The constructor of class '" + info.name + "'", params, node.getArgs(), arguments)) {
+        return nullptr;
+    }
+    Builder.CreateCall(info.constructor.function, arguments);
+    return object;
+}
+
+// Generates `expr` for a place that holds an object of class `expected`: so
+// far a new object, or a variable that holds one. Classes must match exactly.
+llvm::Value* CodeGenerator::codegenObjectValue(ExprAST& expr, const ClassInfo& expected) {
+    if (auto* newExpr = dynamic_cast<NewExprAST*>(&expr)) {
+        if (Classes.count(newExpr->getClassName()) && newExpr->getClassName() != expected.name) {
+            return logError(("Cannot convert " + newExpr->getClassName() + " to " + expected.name).c_str());
+        }
+        return codegenNew(*newExpr);
+    }
+    if (const auto* identifier = dynamic_cast<const IdentifierExprAST*>(&expr)) {
+        if (const ClassInfo* actual = findObjectVariable(identifier->getName())) {
+            if (actual != &expected) {
+                return logError(("Cannot convert " + actual->name + " to " + expected.name).c_str());
+            }
+            return Builder.CreateLoad(Builder.getPtrTy(), getNamedValue(identifier->getName()), identifier->getName() + ".val");
+        }
+    }
+    return logError(("Expected an object of class '" + expected.name
+                     + "': so far that is a new object or a variable that holds one").c_str());
+}
+
 // Array visitor implementations
 
 llvm::Value* CodeGenerator::visit(ArrayLiteralExprAST& node) {
@@ -3384,11 +3527,22 @@ llvm::Value* CodeGenerator::visit(ArrayNewExprAST& node) {
     return logError("new[] expression can only be used as a direct initializer in a variable declaration");
 }
 
-// `ClassName.field` reads a static field. Otherwise the member is `length`:
-// `xs.length` is the array's element count, `s.length` the str's character
-// count, both as u32.
+// `ClassName.field` reads a static field, and `object.field` a field of the
+// object in a variable. Otherwise the member is `length`: `xs.length` is the
+// array's element count, `s.length` the str's character count, both as u32.
 llvm::Value* CodeGenerator::visit(MemberExprAST& node) {
     const auto* identifier = dynamic_cast<const IdentifierExprAST*>(node.getOperand());
+    if (const ClassInfo* objectClass = identifier ? findObjectVariable(identifier->getName()) : nullptr) {
+        const ClassInfo::Field* field = findInstanceField(*objectClass, node.getMember());
+        if (!field) {
+            return nullptr;
+        }
+        const std::string name = identifier->getName() + "." + node.getMember();
+        llvm::Value* object = Builder.CreateLoad(Builder.getPtrTy(), getNamedValue(identifier->getName()), identifier->getName() + ".val");
+        llvm::Value* value = Builder.CreateLoad(getLLVMType(field->kind), instanceFieldPointer(*objectClass, object, name, *field), name + ".val");
+        setValuePrimitiveKind(value, field->kind);
+        return value;
+    }
     // A variable or field hides a class of the same name.
     if (identifier && !getNamedValue(identifier->getName()) && !findField(identifier->getName())) {
         if (Classes.count(identifier->getName())) {
@@ -3398,7 +3552,8 @@ llvm::Value* CodeGenerator::visit(MemberExprAST& node) {
         return logError(("Unknown variable or class '" + identifier->getName() + "'").c_str());
     }
     if (node.getMember() != "length") {
-        return logError(("Unknown member '" + node.getMember() + "': only 'length' and static fields (ClassName.field) exist so far").c_str());
+        return logError(("Unknown member '" + node.getMember()
+                         + "': only 'length', static fields (ClassName.field) and fields of objects in variables exist so far").c_str());
     }
 
     if (identifier) {
@@ -3573,8 +3728,8 @@ llvm::Value* CodeGenerator::visit(IndexAssignStmtAST& node) {
 }
 
 // The value a field has before its initializer runs, and that a field
-// without one keeps. A str gets "", although a str field must have an
-// initializer: a method called by an earlier initializer can still read it.
+// without one keeps. A str gets "", although a str field must be initialized
+// or assigned by the constructor: a method called before that can still read it.
 llvm::Constant* CodeGenerator::getZeroValue(PrimitiveTypeAST::PrimitiveKind kind) {
     if (kind == PrimitiveTypeAST::STR) {
         return llvm::cast<llvm::Constant>(createStrLiteral(""));
@@ -3657,7 +3812,64 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
                                                           methodName, TheModule.get());
         info.methods[method->getName()] = {function, method.get()};
     }
+    return declareConstructor(node, info);
+}
+
+// Declares `Name.<new>(this, params)`, the declared or implicit constructor.
+bool CodeGenerator::declareConstructor(ClassAST& node, ClassInfo& info) {
+    const MethodImplAST* constructor = node.getConstructor();
+    std::vector<llvm::Type*> parameterTypes = {llvm::PointerType::getUnqual(TheContext)}; // this
+    if (constructor) {
+        for (const auto& parameter : constructor->getParams()) {
+            if (dynamic_cast<const ArrayTypeAST*>(parameter->getType())) {
+                logError(("The constructor of class '" + info.name + "' has an array parameter; arrays can't be passed yet").c_str());
+                return false;
+            }
+            parameterTypes.push_back(getLLVMType(parameter->getType()));
+        }
+    }
+    llvm::FunctionType* functionType = llvm::FunctionType::get(Builder.getVoidTy(), parameterTypes, false);
+    info.constructor = {llvm::Function::Create(functionType, llvm::Function::ExternalLinkage, info.name + ".<new>", TheModule.get()),
+                        constructor};
     return true;
+}
+
+// Generates the constructor declared by declareConstructor. Fields of types
+// without a zero value (so far str) that have no initializer must be assigned
+// by the end of every constructor; a class without a declared constructor has
+// an implicit one that only runs the field initializers.
+bool CodeGenerator::codegenConstructor(ClassAST& node, const ClassInfo& info, llvm::Function* fieldInitializer) {
+    std::set<std::string> required;
+    for (const auto& field : node.getFields()) {
+        const ClassInfo::Field& layout = info.fields.at(field->getName());
+        if (!layout.isStatic() && !field->getInitializer() && layout.kind == PrimitiveTypeAST::STR) {
+            required.insert(field->getName());
+        }
+    }
+
+    MethodImplAST* constructor = node.getConstructor();
+    const std::set<std::string> unassigned = constructor
+        ? findUnassignedFields(constructor->getBody(), constructor->getParams(), required)
+        : required;
+    for (const auto& field : node.getFields()) {
+        if (!unassigned.count(field->getName())) {
+            continue;
+        }
+        const std::string start = "Field '" + field->getName() + "' of class '" + info.name + "' is a str, which has no zero value";
+        logError((constructor ? start + ", so the constructor must assign it on every path"
+                              : start + ": give it an initializer, or assign it in a constructor").c_str());
+        return false;
+    }
+
+    if (constructor) {
+        return codegenMethodBody(*constructor, info.constructor.function, fieldInitializer) != nullptr;
+    }
+    llvm::Function* function = info.constructor.function;
+    function->getArg(0)->setName("this");
+    llvm::IRBuilder<> builder(llvm::BasicBlock::Create(TheContext, "entry", function));
+    builder.CreateCall(fieldInitializer, {function->getArg(0)});
+    builder.CreateRetVoid();
+    return !llvm::verifyFunction(*function, &llvm::errs());
 }
 
 // The field initializers of a class. For instance fields, `Name.<init>(this)`
@@ -3698,8 +3910,10 @@ llvm::Function* CodeGenerator::codegenFieldInitializers(ClassAST& node, const Cl
         }
         VisibleFieldCount = layout.index;
         if (!field->getInitializer()) {
-            if (layout.kind == PrimitiveTypeAST::STR) {
-                logError(("Field '" + field->getName() + "' of class '" + info.name
+            // An instance field can also be assigned by the constructor, which
+            // checks that it is.
+            if (isStatic && layout.kind == PrimitiveTypeAST::STR) {
+                logError(("Static field '" + field->getName() + "' of class '" + info.name
                           + "' is a str, which has no zero value: give it an initializer").c_str());
                 return nullptr;
             }
@@ -3837,7 +4051,7 @@ llvm::Value* CodeGenerator::visit(ClassAST& node) {
         return nullptr;
     }
     llvm::Function* instanceInitializers = codegenFieldInitializers(node, info, false);
-    if (!instanceInitializers) {
+    if (!instanceInitializers || !codegenConstructor(node, info, instanceInitializers)) {
         return nullptr;
     }
 
