@@ -157,9 +157,11 @@ class ExplicitCleanup {
 
 An explicit destructor call releases resources early, while other references to the object may still exist. Its semantics:
 
+- **The object's destructors.** `obj.~Name()` names the destructor of `obj`'s declared class, which must have one (its own or an inherited one) that the caller may access. It runs the destructors of the object's actual class, subclass first, just like automatic destruction: calling `~Shelf()` on a `Cabinet` also runs `~Cabinet()`.
 - **Run-once.** The destructor body runs at most once. When the reference count later reaches zero, step 1 of the [destruction process](#destruction-process) is skipped; the fields are released and the memory freed as usual.
 - **Destroyed flag.** Every object of a class with a destructor carries a "destroyed" flag. Calling any method on a destroyed object, or calling the destructor a second time, is a **contract violation** (`BluePrintException`). Like other built-in checks, it is removed by `--contracts=off`.
-- Only classes that declare a destructor (or inherit one) pay for the flag and the check. Calls inside the destructor itself are not checked.
+- Only classes that declare a destructor (or inherit one) pay for the flag and the check, and only calls through a reference of such a class are checked. Calls on `this` are not checked, so neither are calls inside the destructors while they run.
+- Until contracts arrive (v1.2), the violation aborts the program with an error instead of throwing.
 
 #### 3. RAII Pattern
 ```blueprint

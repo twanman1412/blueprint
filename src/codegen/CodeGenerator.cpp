@@ -3515,6 +3515,9 @@ llvm::Value* CodeGenerator::visit(CallStmtAST& node) {
 // returns an object is only generated with `objectAllowed` (see
 // codegenObjectValue), or as a statement, which discards its result.
 llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool objectAllowed) {
+    if (node.getName()[0] == '~') {
+        return codegenDestructorCall(node, valueUsed);
+    }
     const ClassInfo* owner = CurrentClass;
     llvm::Value* object = CurrentThis;
     bool throughClass = false;
@@ -3572,6 +3575,17 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
         arguments.push_back(object);
     }
     arguments.insert(arguments.end(), argumentValues.begin(), argumentValues.end());
+
+    // A method called on another object than `this`, of a class with a
+    // destructor, aborts if the object was destroyed by an explicit
+    // destructor call. While its destructors run, it can still be used.
+    const auto* receiver = node.getReceiver();
+    if (!isStatic && receiver && !dynamic_cast<const ThisExprAST*>(receiver) && !dynamic_cast<const SuperExprAST*>(receiver)
+        && owner->stateIndex >= 0) {
+        llvm::Value* state = Builder.CreateLoad(Builder.getInt8Ty(), destructionStatePointer(*owner, object), "state");
+        emitRuntimeCheck(Builder.CreateICmpEQ(state, Builder.getInt8(Destroyed)),
+                         "Method '" + methodName + "' called on an object that was already destroyed");
+    }
 
     // Object's typeName(): the name in the vtable of the object's class.
     if (method == &Classes.at("Object").methods.at("typeName")[0]) {
@@ -3980,11 +3994,21 @@ const CodeGenerator::ClassInfo::Method* CodeGenerator::codegenConstructorArgumen
 
 // The header of a new object of class `info`, Object's fields: the pointer
 // to the vtable of its class (see ClassInfo::vtableFunctions), and the
-// reference count, 1 for the reference `new` gives.
+// reference count, 1 for the reference `new` gives. An object of a class
+// with a destructor also starts Alive.
 void CodeGenerator::initializeObjectHeader(const ClassInfo& info, llvm::Value* object) {
     llvm::StructType* header = Classes.at("Object").type;
     Builder.CreateStore(info.vtable, Builder.CreateStructGEP(header, object, 0, "vtable.ptr"));
     Builder.CreateStore(Builder.getInt64(1), Builder.CreateStructGEP(header, object, 1, "count.ptr"));
+    if (info.stateIndex >= 0) {
+        Builder.CreateStore(Builder.getInt8(Alive), destructionStatePointer(info, object));
+    }
+}
+
+// The DestructionState of `object`, of class `info` (or a subclass), which
+// has a destructor.
+llvm::Value* CodeGenerator::destructionStatePointer(const ClassInfo& info, llvm::Value* object) {
+    return Builder.CreateStructGEP(info.type, object, static_cast<unsigned>(info.stateIndex), "state.ptr");
 }
 
 // void bp.retain(ptr object): one more reference to the object.
@@ -4118,13 +4142,29 @@ llvm::Value* CodeGenerator::codegenObjectOperand(ExprAST& expr, const ClassInfo&
 // fields go before those it inherits. Every destructor can still use every
 // field, even through a method that a subclass overrides.
 bool CodeGenerator::codegenDropFunction(const ClassInfo& info) {
+    if (info.destroy) {
+        info.destroy->getArg(0)->setName("this");
+        Builder.SetInsertPoint(llvm::BasicBlock::Create(TheContext, "entry", info.destroy));
+        emitDestructorChain(info, info.destroy->getArg(0));
+        Builder.CreateRetVoid();
+        if (llvm::verifyFunction(*info.destroy, &llvm::errs())) {
+            return false;
+        }
+    }
+
     llvm::Function* function = info.drop;
     function->getArg(0)->setName("this");
     Builder.SetInsertPoint(llvm::BasicBlock::Create(TheContext, "entry", function));
-    for (const ClassInfo* owner = &info; owner; owner = owner->superclass) {
-        if (owner->destructor) {
-            Builder.CreateCall(owner->destructor, {function->getArg(0)});
-        }
+    // An explicit destructor call already ran the destructors.
+    if (info.stateIndex >= 0) {
+        llvm::BasicBlock* runBlock = llvm::BasicBlock::Create(TheContext, "destructors", function);
+        llvm::BasicBlock* fieldsBlock = llvm::BasicBlock::Create(TheContext, "fields", function);
+        llvm::Value* state = Builder.CreateLoad(Builder.getInt8Ty(), destructionStatePointer(info, function->getArg(0)), "state");
+        Builder.CreateCondBr(Builder.CreateICmpEQ(state, Builder.getInt8(Alive)), runBlock, fieldsBlock);
+        Builder.SetInsertPoint(runBlock);
+        emitDestructorChain(info, function->getArg(0));
+        Builder.CreateBr(fieldsBlock);
+        Builder.SetInsertPoint(fieldsBlock);
     }
     std::vector<std::pair<std::string, const ClassInfo::Field*>> objectFields;
     for (const ClassInfo* owner = &info; owner; owner = owner->superclass) {
@@ -4142,6 +4182,67 @@ bool CodeGenerator::codegenDropFunction(const ClassInfo& info) {
     }
     Builder.CreateRetVoid();
     return !llvm::verifyFunction(*function, &llvm::errs());
+}
+
+// Calls the destructors of `info` and its superclasses on `object`, the
+// class's own first.
+void CodeGenerator::emitDestructorChain(const ClassInfo& info, llvm::Value* object) {
+    for (const ClassInfo* owner = &info; owner; owner = owner->superclass) {
+        if (owner->destructor) {
+            Builder.CreateCall(owner->destructor, {object});
+        }
+    }
+}
+
+// `object.~Name()`: runs the destructors of the object's class (which may be
+// a subclass of Name) early, while other references to it may remain. The
+// object is Destroying while they run, and Destroyed after; its fields stay
+// until its last reference goes, which then skips the destructors. Calling
+// the destructor of an object that is not Alive aborts.
+llvm::Value* CodeGenerator::codegenDestructorCall(CallExprAST& node, bool valueUsed) {
+    const std::string className = node.getName().substr(1);
+    if (valueUsed) {
+        return logError(("The destructor call '" + node.getName() + "()' returns nothing, so it has no value").c_str());
+    }
+    const ClassInfo* owner = nullptr;
+    llvm::Value* object = nullptr;
+    bool owned = false;
+    if (dynamic_cast<SuperExprAST*>(node.getReceiver())) {
+        return logError("A destructor is called on an object, not on 'super'");
+    }
+    if (!codegenMemberOwner(*node.getReceiver(), owner, object, owned)) {
+        return nullptr;
+    }
+    if (!object) {
+        return logError(("The destructor of class '" + owner->name + "' is called on an object, not on the class").c_str());
+    }
+    if (owner->name != className) {
+        return logError(("An object of class '" + owner->name + "' is destroyed with '~" + owner->name + "()', not '"
+                         + node.getName() + "()'").c_str());
+    }
+    const ClassInfo* declaring = owner;
+    while (declaring && !declaring->destructorDeclaration) {
+        declaring = declaring->superclass;
+    }
+    if (!declaring) {
+        return logError(("Class '" + owner->name + "' has no destructor, nor does any of its superclasses").c_str());
+    }
+    if (!checkAccess(*declaring, declaring->destructorDeclaration->getAccess(), "The destructor of class '" + declaring->name + "'")) {
+        return nullptr;
+    }
+
+    llvm::Value* state = destructionStatePointer(*owner, object);
+    emitRuntimeCheck(Builder.CreateICmpNE(Builder.CreateLoad(Builder.getInt8Ty(), state, "state"), Builder.getInt8(Alive)),
+                     "Destructor '" + node.getName() + "()' called on an object that was already destroyed");
+    Builder.CreateStore(Builder.getInt8(Destroying), state);
+    llvm::Value* entry = Builder.CreateConstInBoundsGEP1_32(Builder.getPtrTy(), loadVtable(object), DestroySlot);
+    Builder.CreateCall(llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false),
+                       Builder.CreateLoad(Builder.getPtrTy(), entry, "destroy"), {object});
+    Builder.CreateStore(Builder.getInt8(Destroyed), state);
+    if (owned) {
+        emitRelease(object);
+    }
+    return llvm::ConstantInt::getTrue(TheContext);
 }
 
 // The vtable of the class of `object`, from its header.
@@ -4754,9 +4855,17 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
     info.drop = llvm::Function::Create(llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false),
                                        llvm::Function::ExternalLinkage, info.name + ".<drop>", TheModule.get());
     info.vtableFunctions[DropSlot] = info.drop;
+    info.stateIndex = info.superclass->stateIndex;
     if (node.getDestructor()) {
-        info.destructor = llvm::Function::Create(llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false),
-                                                 llvm::Function::ExternalLinkage, info.name + ".~" + info.name, TheModule.get());
+        auto* type = llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false);
+        info.destructor = llvm::Function::Create(type, llvm::Function::ExternalLinkage, info.name + ".~" + info.name, TheModule.get());
+        info.destructorDeclaration = node.getDestructor();
+        info.destroy = llvm::Function::Create(type, llvm::Function::ExternalLinkage, info.name + ".<destroy>", TheModule.get());
+        info.vtableFunctions[DestroySlot] = info.destroy;
+        if (info.stateIndex < 0) {
+            info.stateIndex = static_cast<int>(fieldTypes.size());
+            fieldTypes.push_back(Builder.getInt8Ty());
+        }
     }
     unsigned staticFieldCount = 0;
     for (const auto& field : node.getFields()) {
@@ -5207,13 +5316,14 @@ bool CodeGenerator::codegenProgram(std::vector<std::unique_ptr<ClassAST>>& class
                                                      "typeName", std::vector<std::unique_ptr<TypedIdentifierAST>>{},
                                                      std::vector<std::unique_ptr<StmtAST>>{}, false, true);
     object.methods["typeName"].push_back({nullptr, TypeNameMethod.get(), &object, NameSlot});
-    object.vtableFunctions.resize(DropSlot + 1);
+    object.vtableFunctions.resize(DestroySlot + 1);
     object.vtableFunctions[NameSlot] = llvm::cast<llvm::Constant>(createStrLiteral("Object"));
     // Object has no fields to release, so its drop function does nothing.
     llvm::Function* objectDrop = llvm::Function::Create(llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false),
                                                         llvm::Function::InternalLinkage, "Object.<drop>", TheModule.get());
     llvm::IRBuilder<>(llvm::BasicBlock::Create(TheContext, "entry", objectDrop)).CreateRetVoid();
     object.vtableFunctions[DropSlot] = objectDrop;
+    object.vtableFunctions[DestroySlot] = objectDrop; // nor destructors to run
     createVtable(object);
 
     // Every class exists before any member is declared, so members can have

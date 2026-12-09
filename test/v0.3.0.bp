@@ -167,7 +167,14 @@ class ReferenceCounting : Application {
         cabinet = new Cabinet();             // the first cabinet still has shelf
         shelf = cabinet;                     // -60, 63, 53, 52, 51
         DefaultLogger.log(0);                // 0
-        // at the end of main: the second cabinet (-60, 63, 53, 52, 51), then first (4)
+
+        // an explicit destructor call runs the destructors early, once
+        Cabinet early = new Cabinet();
+        Shelf sameShelf = early;
+        sameShelf.~Shelf();                  // -60, 63: the destructors of the object's class
+        DefaultLogger.log(1);                // 1; calling a method on early now aborts (see test/aborts)
+        // at the end of main: early, without its destructors (53, 52, 51), the second
+        // cabinet (-60, 63, 53, 52, 51), then first (4)
     }
 
     static i32 swap(Coin x, Coin y) {

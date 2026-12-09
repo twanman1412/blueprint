@@ -1,0 +1,23 @@
+// expect: Error: Method 'Closable.isOpen' called on an object that was already destroyed
+// stdout: 1
+
+class Closable {
+    public Closable() {
+    }
+
+    public bool isOpen() {
+        return true;
+    }
+
+    public ~Closable() {
+        DefaultLogger.log(1);
+    }
+}
+
+class MethodCallAfterDestructorCall : Application {
+    public static void main(str[] args) {
+        Closable closable = new Closable();
+        closable.~Closable();
+        DefaultLogger.log(closable.isOpen());
+    }
+}

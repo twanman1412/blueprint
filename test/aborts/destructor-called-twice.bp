@@ -1,0 +1,20 @@
+// expect: Error: Destructor '~Closable()' called on an object that was already destroyed
+// stdout: 1
+
+class Closable {
+    public Closable() {
+    }
+
+    public ~Closable() {
+        DefaultLogger.log(1);
+    }
+}
+
+class DestructorCalledTwice : Application {
+    public static void main(str[] args) {
+        Closable closable = new Closable();
+        Closable alias = closable;
+        closable.~Closable();
+        alias.~Closable();
+    }
+}

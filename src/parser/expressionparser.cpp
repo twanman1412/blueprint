@@ -105,11 +105,26 @@ std::unique_ptr<ExprAST> Parser::parseUnaryExpression() {
     return parsePostfixExpression(parsePrimaryExpression());
 }
 
-// Member access after a primary expression: `e.member`, or a call
-// `e.method(args)`. The code generator decides what a member means.
+// Member access after a primary expression: `e.member`, a call
+// `e.method(args)`, or a destructor call `e.~Name()`, a call of the method
+// `~Name`. The code generator decides what a member means.
 std::unique_ptr<ExprAST> Parser::parsePostfixExpression(std::unique_ptr<ExprAST> expr) {
     while (expr && lexer.getCurrentToken() == '.') {
-        if (lexer.getNextToken() != tok_identifier) {
+        if (lexer.getNextToken() == '~') {
+            if (lexer.getNextToken() != tok_identifier) {
+                std::cerr << "Error: Expected a class name after '.~'." << std::endl;
+                return nullptr;
+            }
+            const std::string destructor = "~" + lexer.getIdentifierName();
+            if (lexer.getNextToken() != '(' || lexer.getNextToken() != ')') {
+                std::cerr << "Error: Expected '()' after '" << destructor << "': a destructor takes no arguments." << std::endl;
+                return nullptr;
+            }
+            lexer.getNextToken();
+            expr = std::make_unique<CallExprAST>(std::move(expr), destructor, std::vector<std::unique_ptr<ExprAST>>{});
+            continue;
+        }
+        if (lexer.getCurrentToken() != tok_identifier) {
             std::cerr << "Error: Expected a member name after '.'." << std::endl;
             return nullptr;
         }

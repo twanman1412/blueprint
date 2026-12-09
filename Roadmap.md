@@ -45,7 +45,7 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 ### v0.3.0: Memory & Safety
 - [x] **Reference Counting:** Atomic retain/release, with immediate destruction at count zero; fields are released in reverse declaration order.
 - [x] **Destructors:** `~Name()` syntax in classes, automatic invocation, subclass-before-superclass order.
-- [ ] **Explicit Destructor Calls:** `obj.~Name()` runs the destructor once; objects of classes with a destructor carry a "destroyed" flag, and later method calls abort (a contract violation from v1.2).
+- [x] **Explicit Destructor Calls:** `obj.~Name()` runs the destructor once; objects of classes with a destructor carry a "destroyed" flag, and later method calls abort (a contract violation from v1.2).
 - [ ] **Cycle Collector:** Background reclamation of unreachable reference cycles.
 - [ ] **Null Safety:** Non-null by default; nullable types (`T?`), narrowing of locals, parameters and `final` fields after null tests, lifted `==` on nullable values, safe navigation (`?.`) and fallback (`??`).
 - [ ] **Casting:** `instanceof` checks, safe casting (`as`), checked downcasts and `(T)` on a `T?` value; a failed cast aborts.

@@ -105,7 +105,10 @@ private:
     enum VtableSlot : unsigned {
         NameSlot = 0, // the class's name, the str that Object's typeName() returns
         DropSlot = 1, // `Name.<drop>(this)`, which destroys an object of the class
+        DestroySlot = 2, // `Name.<destroy>(this)`, which runs its destructors: see codegenDestructorCall
     };
+    // The destruction state of an object of a class with a destructor.
+    enum DestructionState : uint8_t { Alive = 0, Destroying = 1, Destroyed = 2 };
 
     struct JumpTargets {
         llvm::BasicBlock* breakBlock;
@@ -173,8 +176,17 @@ private:
         llvm::GlobalVariable* vtable = nullptr;
         // `Name.<drop>(this)`, in its vtable slot: see codegenDropFunction.
         llvm::Function* drop = nullptr;
-        // `Name.~Name(this)`, the class's own destructor; null without one.
+        // `Name.~Name(this)`, the class's own destructor, and its declaration;
+        // null without one.
         llvm::Function* destructor = nullptr;
+        const MethodImplAST* destructorDeclaration = nullptr;
+        // `Name.<destroy>(this)`, which runs the class's destructor and then
+        // those of its superclasses; null without an own destructor.
+        llvm::Function* destroy = nullptr;
+        // The index of the object's DestructionState, an i8 field that the
+        // first class with a destructor adds; -1 when no class in the chain
+        // has one.
+        int stateIndex = -1;
         // `Name.<zero>(this)`: see codegenZeroFields. Null for Object.
         llvm::Function* zeroFields = nullptr;
         // The members the class declares itself, with the overloads of each
@@ -313,6 +325,9 @@ private:
     void releaseObjectScope(const std::vector<llvm::AllocaInst*>& scope);
     bool codegenDropFunction(const ClassInfo& info);
     llvm::Value* codegenObjectOperand(ExprAST& expr, const ClassInfo& expected, bool& owned);
+    void emitDestructorChain(const ClassInfo& info, llvm::Value* object);
+    llvm::Value* destructionStatePointer(const ClassInfo& info, llvm::Value* object);
+    llvm::Value* codegenDestructorCall(CallExprAST& node, bool valueUsed);
     llvm::Value* codegenObjectEquality(BinaryExprAST& node, const ClassInfo* leftClass, const ClassInfo* rightClass);
     static bool isSubclassOf(const ClassInfo* subclass, const ClassInfo& superclass);
     static bool sameType(const TypeAST* a, const TypeAST* b);
