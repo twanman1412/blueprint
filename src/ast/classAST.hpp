@@ -75,8 +75,8 @@ class MethodImplAST {
 		bool isFinal = false;
 };
 
-// A class. Its constructor is a void method named after the class; without
-// one (null), the class has an implicit constructor without parameters.
+// A class. Its constructors are void methods named after the class; without
+// any, the class has an implicit constructor without parameters.
 // `supertypeNames` is its ':' list: the superclass, if any, comes first.
 // An abstract class can't be created with `new`; a final class can't be
 // extended.
@@ -85,17 +85,17 @@ class ClassAST : public ProgramAST {
 		ClassAST(const std::string &name,
 				std::vector<std::unique_ptr<FieldDeclAST>> fields,
 				std::vector<std::unique_ptr<MethodImplAST>> methodImpls,
-				std::unique_ptr<MethodImplAST> constructor,
+				std::vector<std::unique_ptr<MethodImplAST>> constructors,
 				std::vector<std::string> supertypeNames = {},
 				bool isAbstract = false,
 				bool isFinal = false)
-			: name(name), fields(std::move(fields)), methodImpls(std::move(methodImpls)), constructor(std::move(constructor)),
+			: name(name), fields(std::move(fields)), methodImpls(std::move(methodImpls)), constructors(std::move(constructors)),
 			  supertypeNames(std::move(supertypeNames)), isAbstract(isAbstract), isFinal(isFinal) {}
 
 		const std::string &getName() const { return name; }
 		const std::vector<std::unique_ptr<FieldDeclAST>> &getFields() const { return fields; }
 		const std::vector<std::unique_ptr<MethodImplAST>> &getMethodImpls() const { return methodImpls; }
-		MethodImplAST *getConstructor() const { return constructor.get(); }
+		const std::vector<std::unique_ptr<MethodImplAST>> &getConstructors() const { return constructors; }
 		const std::vector<std::string> &getSupertypeNames() const { return supertypeNames; }
 		bool getIsAbstract() const { return isAbstract; }
 		bool getIsFinal() const { return isFinal; }
@@ -105,7 +105,7 @@ class ClassAST : public ProgramAST {
 		std::string name;
 		std::vector<std::unique_ptr<FieldDeclAST>> fields;
 		std::vector<std::unique_ptr<MethodImplAST>> methodImpls;
-		std::unique_ptr<MethodImplAST> constructor;
+		std::vector<std::unique_ptr<MethodImplAST>> constructors;
 		std::vector<std::string> supertypeNames;
 		bool isAbstract;
 		bool isFinal;

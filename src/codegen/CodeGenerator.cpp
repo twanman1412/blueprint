@@ -1246,16 +1246,62 @@ const CodeGenerator::ClassInfo::Field* CodeGenerator::lookupField(const ClassInf
     return nullptr;
 }
 
-// The method `name` of class `owner`, declared there or inherited, or null if
-// it has none.
-const CodeGenerator::ClassInfo::Method* CodeGenerator::lookupMethod(const ClassInfo& owner, const std::string& name) const {
+// The overloads of the method `name` of class `owner`, declared there or
+// inherited, without the inherited ones it overrides. Empty if it has none.
+std::vector<const CodeGenerator::ClassInfo::Method*> CodeGenerator::lookupMethods(const ClassInfo& owner,
+                                                                                  const std::string& name) const {
+    std::vector<const ClassInfo::Method*> overloads;
     for (const ClassInfo* info = &owner; info; info = info->superclass) {
-        auto method = info->methods.find(name);
-        if (method != info->methods.end()) {
-            return &method->second;
+        auto declared = info->methods.find(name);
+        if (declared == info->methods.end()) {
+            continue;
+        }
+        for (const ClassInfo::Method& method : declared->second) {
+            const bool overridden = std::any_of(overloads.begin(), overloads.end(), [&](const ClassInfo::Method* other) {
+                return sameParameterTypes(other->params(), method.params());
+            });
+            if (!overridden) {
+                overloads.push_back(&method);
+            }
         }
     }
-    return nullptr;
+    return overloads;
+}
+
+// Whether two parameter lists have the same types, in the same order.
+bool CodeGenerator::sameParameterTypes(const std::vector<std::unique_ptr<TypedIdentifierAST>>& a,
+                                       const std::vector<std::unique_ptr<TypedIdentifierAST>>& b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (!sameType(a[i]->getType(), b[i]->getType())) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The name of a type, as written in a program.
+std::string CodeGenerator::typeName(const TypeAST* type) {
+    if (const auto* classType = dynamic_cast<const ClassTypeAST*>(type)) {
+        return classType->getName();
+    }
+    if (const auto* arrayType = dynamic_cast<const ArrayTypeAST*>(type)) {
+        return typeName(arrayType->getElementType()) + "[]";
+    }
+    const PrimitiveTypeAST* primitiveType = getPrimitiveType(type);
+    return primitiveType ? getPrimitiveTypeName(primitiveType->getKind()) : "?";
+}
+
+// `name` with the parameter types of `method`, as "C.f(i32, str)": tells
+// overloads apart in error messages.
+std::string CodeGenerator::describeSignature(const std::string& name, const ClassInfo::Method& method) {
+    std::string signature = name + "(";
+    for (size_t i = 0; i < method.params().size(); ++i) {
+        signature += (i ? ", " : "") + typeName(method.params()[i]->getType());
+    }
+    return signature + ")";
 }
 
 // The parameters of a method or constructor; none for an implicit constructor.
@@ -3438,9 +3484,17 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
     if (!owner) {
         return logError(("Call of '" + node.getName() + "' outside of a class").c_str());
     }
-    const ClassInfo::Method* method = lookupMethod(*owner, node.getName());
-    if (!method) {
+    const std::vector<const ClassInfo::Method*> overloads = lookupMethods(*owner, node.getName());
+    if (overloads.empty()) {
         return logError(("Class '" + owner->name + "' has no method '" + node.getName() + "'").c_str());
+    }
+    std::vector<llvm::Value*> argumentValues;
+    const ClassInfo::Method* method = codegenOverloadArguments(
+        "method '" + owner->name + "." + node.getName() + "'", overloads,
+        [&](const ClassInfo::Method& overload) { return describeSignature(overload.owner->name + "." + node.getName(), overload); },
+        node.getArgs(), argumentValues);
+    if (!method) {
+        return nullptr;
     }
 
     const std::string methodName = method->owner->name + "." + node.getName();
@@ -3473,9 +3527,7 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
     if (!isStatic) {
         arguments.push_back(object);
     }
-    if (!codegenArguments("Method '" + methodName + "'", declaration.getParams(), node.getArgs(), arguments)) {
-        return nullptr;
-    }
+    arguments.insert(arguments.end(), argumentValues.begin(), argumentValues.end());
 
     // An instance method runs the implementation of the object's class, from
     // its vtable. A final method, a method of a final class, and a method
@@ -3537,12 +3589,158 @@ bool CodeGenerator::codegenArguments(const std::string& callee,
     return true;
 }
 
+// Picks the overload of `candidates` that a call with `args` runs, and
+// generates its arguments into `arguments`. `what` names the overloads in
+// error messages ("method 'C.f'"), and `signature` one of them ("C.f(i32)").
+//
+// Only the candidates with as many parameters as there are arguments count.
+// A single one is called like any method: each argument converts to its
+// parameter's type, or the conversion's error is reported. Among several,
+// the one whose parameter types the arguments have exactly wins; otherwise
+// the one each argument reaches with at most one lossless widening (an
+// object of a subclass, for a class). A constant argument has its default
+// type (i32, f64, ...), and also reaches every type its value fits. More than
+// one such candidate is an ambiguity error, never a silent choice.
+//
+// The arguments are generated once, in order, before the choice; constants,
+// which have no effects, are generated after it with the parameter's type.
+const CodeGenerator::ClassInfo::Method* CodeGenerator::codegenOverloadArguments(
+    const std::string& what, const std::vector<const ClassInfo::Method*>& candidates,
+    const std::function<std::string(const ClassInfo::Method&)>& signature,
+    const std::vector<std::unique_ptr<ExprAST>>& args, std::vector<llvm::Value*>& arguments) {
+    std::vector<const ClassInfo::Method*> sized;
+    for (const ClassInfo::Method* candidate : candidates) {
+        if (candidate->params().size() == args.size()) {
+            sized.push_back(candidate);
+        }
+    }
+    if (sized.empty() && candidates.size() == 1) {
+        sized = candidates; // reports the number of arguments it takes
+    }
+    if (sized.size() == 1) {
+        const std::string callee = static_cast<char>(std::toupper(static_cast<unsigned char>(what[0]))) + what.substr(1);
+        return codegenArguments(callee, sized[0]->params(), args, arguments) ? sized[0] : nullptr;
+    }
+    if (sized.empty()) {
+        logError(("No overload of " + what + " takes " + std::to_string(args.size()) + " argument(s)").c_str());
+        return nullptr;
+    }
+
+    // What each argument is: an object, a constant, or a primitive value.
+    struct Argument {
+        const ClassInfo* objectClass = nullptr;
+        std::optional<ConstantValue> constant;
+        llvm::Value* value = nullptr;
+        PrimitiveTypeAST::PrimitiveKind kind = PrimitiveTypeAST::VOID;
+    };
+    std::vector<Argument> typed(args.size());
+    std::string argumentTypes;
+    for (size_t i = 0; i < args.size(); ++i) {
+        Argument& argument = typed[i];
+        const ConstantResult constant = evaluateConstantExpression(*args[i]);
+        if (constant.state == ConstantResult::Error) {
+            logError(constant.error.c_str());
+            return nullptr;
+        }
+        if (constant.state == ConstantResult::Value) {
+            argument.constant = constant.value;
+            argument.kind = defaultConstantKind(constant.value);
+        } else if ((argument.objectClass = objectClassOf(*args[i]))) {
+            argument.value = codegenObjectValue(*args[i], *argument.objectClass);
+        } else if (auto* newExpr = dynamic_cast<NewExprAST*>(args[i].get())) {
+            codegenNew(*newExpr); // reports the unknown class
+            return nullptr;
+        } else {
+            argument.value = args[i]->codegen(*this);
+            if (argument.value) {
+                argument.kind = inferPrimitiveKind(argument.value);
+            }
+        }
+        if (!argument.constant && !argument.value) {
+            return nullptr;
+        }
+        argumentTypes += (i ? ", " : "") + (argument.objectClass ? argument.objectClass->name : getPrimitiveTypeName(argument.kind));
+    }
+
+    // How well each argument matches a parameter: 0 exactly, 1 with a
+    // widening, -1 not at all.
+    auto match = [&](const Argument& argument, const TypeAST* type) {
+        if (const ClassInfo* parameterClass = classOfType(type)) {
+            if (!argument.objectClass || !isSubclassOf(argument.objectClass, *parameterClass)) {
+                return -1;
+            }
+            return argument.objectClass == parameterClass ? 0 : 1;
+        }
+        const PrimitiveTypeAST* parameterType = getPrimitiveType(type);
+        if (argument.objectClass || !parameterType) {
+            return -1;
+        }
+        const PrimitiveTypeAST::PrimitiveKind kind = parameterType->getKind();
+        if (argument.kind == kind) {
+            return 0;
+        }
+        if (argument.constant) {
+            return constantFitsKind(*argument.constant, kind, false, nullptr) ? 1 : -1;
+        }
+        return isLosslessWidening(argument.kind, kind) ? 1 : -1;
+    };
+    std::vector<const ClassInfo::Method*> exact;
+    std::vector<const ClassInfo::Method*> widened;
+    for (const ClassInfo::Method* candidate : sized) {
+        int worst = 0;
+        for (size_t i = 0; i < args.size() && worst >= 0; ++i) {
+            const int quality = match(typed[i], candidate->params()[i]->getType());
+            worst = quality < 0 ? -1 : std::max(worst, quality);
+        }
+        if (worst == 0) {
+            exact.push_back(candidate);
+        } else if (worst == 1) {
+            widened.push_back(candidate);
+        }
+    }
+    const std::vector<const ClassInfo::Method*>& chosen = exact.empty() ? widened : exact;
+    if (chosen.size() != 1) {
+        if (chosen.empty()) {
+            logError(("No overload of " + what + " takes arguments of types (" + argumentTypes + ")").c_str());
+            return nullptr;
+        }
+        std::string names;
+        for (size_t i = 0; i < chosen.size(); ++i) {
+            names += std::string(i == 0 ? "" : i + 1 == chosen.size() ? " and " : ", ") + "'" + signature(*chosen[i]) + "'";
+        }
+        logError(("The call of " + what + " with arguments of types (" + argumentTypes + ") is ambiguous: "
+                  + names + " fit equally well").c_str());
+        return nullptr;
+    }
+
+    const ClassInfo::Method* method = chosen[0];
+    for (size_t i = 0; i < args.size(); ++i) {
+        const Argument& argument = typed[i];
+        if (argument.objectClass) {
+            arguments.push_back(argument.value); // an object of a subclass is also one of the superclass
+            continue;
+        }
+        const PrimitiveTypeAST::PrimitiveKind kind = getPrimitiveType(method->params()[i]->getType())->getKind();
+        llvm::Value* value = argument.constant ? materializeConstant(*argument.constant, kind, false)
+                                               : convertImplicitly(argument.value, kind);
+        if (!value) {
+            return nullptr;
+        }
+        arguments.push_back(value);
+    }
+    return method;
+}
+
 // Generates the body of a method declared by declareClassMembers.
 llvm::Value* CodeGenerator::visit(MethodImplAST& node) {
-    if (!CurrentClass || !CurrentClass->methods.count(node.getName())) {
-        return logError("Method outside of a class");
+    if (CurrentClass && CurrentClass->methods.count(node.getName())) {
+        for (const ClassInfo::Method& method : CurrentClass->methods.at(node.getName())) {
+            if (method.ast == &node) {
+                return codegenMethodBody(node, method.function);
+            }
+        }
     }
-    return codegenMethodBody(node, CurrentClass->methods.at(node.getName()).function);
+    return logError("Method outside of a class");
 }
 
 // Generates the body of `node` into the declared `function`. The first LLVM
@@ -3591,7 +3789,7 @@ llvm::Value* CodeGenerator::codegenMethodBody(MethodImplAST& node, llvm::Functio
     if (fieldInitializer) {
         const auto* superCall = node.getBody().empty() ? nullptr : dynamic_cast<const SuperCallStmtAST*>(node.getBody()[0].get());
         firstStatement = superCall ? 1 : 0;
-        if (!codegenSuperConstructorCall(*CurrentClass, superCall)) {
+        if (!codegenSuperConstructorCall(*CurrentClass, superCall, false)) {
             return nullptr;
         }
         Builder.CreateCall(fieldInitializer, {CurrentThis});
@@ -3645,9 +3843,6 @@ llvm::Value* CodeGenerator::codegenNew(NewExprAST& node) {
     if (info.isAbstract) {
         return logError(("Class '" + info.name + "' is abstract, so it can't be created with new").c_str());
     }
-    if (!checkAccess(info, info.constructor.access(), "The constructor of class '" + info.name + "'")) {
-        return nullptr;
-    }
 
     // At least one byte, so that malloc only returns null when memory runs out.
     llvm::Value* size = Builder.CreateBinaryIntrinsic(llvm::Intrinsic::umax, llvm::ConstantExpr::getSizeOf(info.type),
@@ -3655,19 +3850,37 @@ llvm::Value* CodeGenerator::codegenNew(NewExprAST& node) {
     llvm::Value* object = Builder.CreateCall(getMallocFunction(), {size}, "new." + info.name);
     emitRuntimeCheck(Builder.CreateIsNull(object), "Out of memory for a new " + info.name);
 
-    const auto& params = info.constructor.params();
     std::vector<llvm::Value*> arguments = {object};
-    if (!codegenArguments("The constructor of class '" + info.name + "'", params, node.getArgs(), arguments)) {
+    const ClassInfo::Method* constructor = codegenConstructorArguments(info, node.getArgs(), arguments);
+    if (!constructor) {
         return nullptr;
     }
     Builder.CreateStore(info.vtable, object); // the object's first field: see ClassInfo::vtableFunctions
     if (info.zeroFields) {
         Builder.CreateCall(info.zeroFields, {object});
     }
-    if (info.constructor.function) {
-        Builder.CreateCall(info.constructor.function, arguments);
+    if (constructor->function) {
+        Builder.CreateCall(constructor->function, arguments);
     }
     return object;
+}
+
+// Picks the constructor of class `info` for `args` and generates the
+// arguments after `arguments[0]`, the object; reports an error if there is
+// none, or it isn't accessible.
+const CodeGenerator::ClassInfo::Method* CodeGenerator::codegenConstructorArguments(
+    const ClassInfo& info, const std::vector<std::unique_ptr<ExprAST>>& args, std::vector<llvm::Value*>& arguments) {
+    std::vector<const ClassInfo::Method*> candidates;
+    for (const ClassInfo::Method& constructor : info.constructors) {
+        candidates.push_back(&constructor);
+    }
+    const ClassInfo::Method* constructor = codegenOverloadArguments(
+        "the constructor of class '" + info.name + "'", candidates,
+        [&](const ClassInfo::Method& overload) { return describeSignature(info.name, overload); }, args, arguments);
+    if (!constructor || !checkAccess(info, constructor->access(), "Constructor '" + describeSignature(info.name, *constructor) + "'")) {
+        return nullptr;
+    }
+    return constructor;
 }
 
 // `this` outside the places an object can go so far.
@@ -3778,8 +3991,14 @@ const CodeGenerator::ClassInfo* CodeGenerator::objectClassOf(ExprAST& expr) {
         if (!owner) {
             return nullptr;
         }
-        const ClassInfo::Method* method = lookupMethod(*owner, call->getName());
-        return method ? classOfType(method->ast->getReturnType()) : nullptr;
+        // Overloads with as many parameters as there are arguments return the
+        // same class (see declareClassMembers), so any of them tells.
+        for (const ClassInfo::Method* method : lookupMethods(*owner, call->getName())) {
+            if (method->params().size() == call->getArgs().size()) {
+                return classOfType(method->ast->getReturnType());
+            }
+        }
+        return nullptr;
     }
     return nullptr;
 }
@@ -4160,13 +4379,13 @@ bool CodeGenerator::sameType(const TypeAST* a, const TypeAST* b) {
 }
 
 // Whether `method`, declared in class `info`, can override the method it
-// inherits with its name; reports an error if not. Only instance methods
-// that aren't private or final are overridden, by a method with the same
-// parameter and return types that is at least as accessible.
+// inherits with its name and parameter types; reports an error if not. Only
+// instance methods that aren't private or final are overridden, by a method
+// with the same return type that is at least as accessible.
 bool CodeGenerator::checkOverride(const ClassInfo& info, const MethodImplAST& method, const ClassInfo::Method& inherited) {
-    const std::string name = info.name + "." + method.getName();
-    const std::string inheritedName = inherited.owner->name + "." + method.getName();
-    const std::string start = "Method '" + name + "' has the name of method '" + inheritedName + "', ";
+    const std::string name = describeSignature(info.name + "." + method.getName(), inherited);
+    const std::string inheritedName = describeSignature(inherited.owner->name + "." + method.getName(), inherited);
+    const std::string start = "Method '" + name + "' has the parameter types of method '" + inheritedName + "', ";
     if (method.getIsStatic() || inherited.isStatic()) {
         logError((start + "but static methods can't be overridden or hidden").c_str());
         return false;
@@ -4180,15 +4399,8 @@ bool CodeGenerator::checkOverride(const ClassInfo& info, const MethodImplAST& me
         return false;
     }
 
-    const auto& params = method.getParams();
-    const auto& inheritedParams = inherited.ast->getParams();
-    bool same = params.size() == inheritedParams.size() && sameType(method.getReturnType(), inherited.ast->getReturnType());
-    for (size_t i = 0; same && i < params.size(); ++i) {
-        same = sameType(params[i]->getType(), inheritedParams[i]->getType());
-    }
-    if (!same) {
-        logError(("Method '" + name + "' overrides '" + inheritedName
-                  + "', so it must have the same parameter types and return type; overloading isn't supported yet").c_str());
+    if (!sameType(method.getReturnType(), inherited.ast->getReturnType())) {
+        logError(("Method '" + name + "' overrides '" + inheritedName + "', so it must have the same return type").c_str());
         return false;
     }
     if (method.getAccess() < inherited.access()) {
@@ -4251,19 +4463,43 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
 
     for (const auto& method : node.getMethodImpls()) {
         const std::string methodName = info.name + "." + method->getName();
-        if (info.methods.count(method->getName())) {
-            logError(("Method '" + method->getName() + "' is declared twice in class '" + info.name
-                      + "'; overloading isn't supported yet").c_str());
-            return false;
-        }
-        const ClassInfo::Method* inherited = lookupMethod(*info.superclass, method->getName());
-        if (inherited && !checkOverride(info, *method, *inherited)) {
-            return false;
-        }
-
+        const ClassInfo::Method candidate{nullptr, method.get(), &info};
+        const std::string signature = describeSignature(methodName, candidate);
         if (!checkTypeExists(method->getReturnType(), "the return type of method '" + methodName + "'")) {
             return false;
         }
+
+        // An overload needs other parameter types than those of the class's
+        // other overloads; an inherited method with the same ones is
+        // overridden. Overloads with the same number of parameters return
+        // the same class, or all a primitive type, so the class of a call's
+        // result is known before its overload is chosen (see objectClassOf).
+        for (const ClassInfo::Method& other : info.methods[method->getName()]) {
+            if (sameParameterTypes(other.params(), method->getParams())) {
+                logError(("Method '" + signature + "' is declared twice in class '" + info.name
+                          + "'; return types never tell overloads apart").c_str());
+                return false;
+            }
+        }
+        const ClassInfo::Method* inherited = nullptr;
+        for (const ClassInfo::Method* other : lookupMethods(*info.superclass, method->getName())) {
+            if (sameParameterTypes(other->params(), method->getParams())) {
+                inherited = other;
+            }
+        }
+        if (inherited && !checkOverride(info, *method, *inherited)) {
+            return false;
+        }
+        for (const ClassInfo::Method* other : lookupMethods(info, method->getName())) {
+            if (other != inherited && other->params().size() == method->getParams().size()
+                && classOfType(other->ast->getReturnType()) != classOfType(method->getReturnType())) {
+                logError(("Overloads '" + describeSignature(other->owner->name + "." + method->getName(), *other) + "' and '"
+                          + signature + "' take the same number of arguments, so they must return the same class, or both "
+                          "a primitive type, so far").c_str());
+                return false;
+            }
+        }
+
         llvm::Type* returnType = getLLVMType(method->getReturnType());
         if (!returnType) {
             logError("Unknown method return type");
@@ -4298,7 +4534,7 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
         llvm::FunctionType* functionType = llvm::FunctionType::get(returnType, parameterTypes, false);
         llvm::Function* function = llvm::Function::Create(functionType, llvm::Function::ExternalLinkage,
                                                           methodName, TheModule.get());
-        ClassInfo::Method& declared = info.methods[method->getName()] = {function, method.get(), &info};
+        ClassInfo::Method& declared = info.methods[method->getName()].emplace_back(ClassInfo::Method{function, method.get(), &info});
         if (inherited) {
             declared.slot = inherited->slot;
             info.vtableFunctions[declared.slot] = function;
@@ -4311,9 +4547,30 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
     return declareConstructor(node, info);
 }
 
-// Declares `Name.<new>(this, params)`, the declared or implicit constructor.
+// Declares `Name.<new>(this, params)` for each declared constructor, or for
+// the implicit one. Constructors are overloads: their parameter types differ.
 bool CodeGenerator::declareConstructor(ClassAST& node, ClassInfo& info) {
-    const MethodImplAST* constructor = node.getConstructor();
+    if (node.getConstructors().empty()) {
+        return declareConstructor(info, nullptr);
+    }
+    for (const auto& constructor : node.getConstructors()) {
+        for (const ClassInfo::Method& other : info.constructors) {
+            if (sameParameterTypes(other.params(), constructor->getParams())) {
+                logError(("Constructor '" + describeSignature(info.name, other) + "' is declared twice in class '"
+                          + info.name + "'").c_str());
+                return false;
+            }
+        }
+        if (!declareConstructor(info, constructor.get())) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Declares one constructor of class `info`: `constructor`, or the implicit
+// one when it is null.
+bool CodeGenerator::declareConstructor(ClassInfo& info, const MethodImplAST* constructor) {
     std::vector<llvm::Type*> parameterTypes = {llvm::PointerType::getUnqual(TheContext)}; // this
     if (constructor) {
         for (const auto& parameter : constructor->getParams()) {
@@ -4329,8 +4586,9 @@ bool CodeGenerator::declareConstructor(ClassAST& node, ClassInfo& info) {
         }
     }
     llvm::FunctionType* functionType = llvm::FunctionType::get(Builder.getVoidTy(), parameterTypes, false);
-    info.constructor = {llvm::Function::Create(functionType, llvm::Function::ExternalLinkage, info.name + ".<new>", TheModule.get()),
-                        constructor, &info};
+    info.constructors.push_back({llvm::Function::Create(functionType, llvm::Function::ExternalLinkage, info.name + ".<new>",
+                                                        TheModule.get()),
+                                 constructor, &info});
     return true;
 }
 
@@ -4341,11 +4599,22 @@ std::string CodeGenerator::describeNoZeroValue(const ClassInfo::Field& field) co
                              : "is a str, which has no zero value";
 }
 
-// Generates the constructor declared by declareConstructor. Fields of types
-// without a zero value (str and classes) that have no initializer must be assigned
-// by the end of every constructor; a class without a declared constructor has
-// an implicit one that only runs the field initializers.
+// Generates the constructors declared by declareConstructor. Fields of types
+// without a zero value (str and classes) that have no initializer must be
+// assigned by the end of every constructor; a class without a declared
+// constructor has an implicit one that only runs the superclass's
+// constructor and the field initializers.
 bool CodeGenerator::codegenConstructor(ClassAST& node, const ClassInfo& info, llvm::Function* fieldInitializer) {
+    for (const ClassInfo::Method& constructor : info.constructors) {
+        if (!codegenConstructor(node, info, constructor, fieldInitializer)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CodeGenerator::codegenConstructor(ClassAST& node, const ClassInfo& info, const ClassInfo::Method& declared,
+                                       llvm::Function* fieldInitializer) {
     std::set<std::string> required;
     for (const auto& field : node.getFields()) {
         const ClassInfo::Field& layout = info.fields.at(field->getName());
@@ -4354,7 +4623,7 @@ bool CodeGenerator::codegenConstructor(ClassAST& node, const ClassInfo& info, ll
         }
     }
 
-    MethodImplAST* constructor = node.getConstructor();
+    MethodImplAST* constructor = const_cast<MethodImplAST*>(declared.ast);
     const std::set<std::string> unassigned = constructor
         ? findUnassignedFields(constructor->getBody(), constructor->getParams(), required)
         : required;
@@ -4370,14 +4639,14 @@ bool CodeGenerator::codegenConstructor(ClassAST& node, const ClassInfo& info, ll
     }
 
     if (constructor) {
-        return codegenMethodBody(*constructor, info.constructor.function, fieldInitializer) != nullptr;
+        return codegenMethodBody(*constructor, declared.function, fieldInitializer) != nullptr;
     }
-    llvm::Function* function = info.constructor.function;
+    llvm::Function* function = declared.function;
     function->getArg(0)->setName("this");
     Builder.SetInsertPoint(llvm::BasicBlock::Create(TheContext, "entry", function));
     ScopedValue<llvm::Function*> functionGuard(CurrentFunction, function);
     ScopedValue<llvm::Value*> thisGuard(CurrentThis, function->getArg(0));
-    if (!codegenSuperConstructorCall(info, nullptr)) {
+    if (!codegenSuperConstructorCall(info, nullptr, true)) {
         return false;
     }
     Builder.CreateCall(fieldInitializer, {CurrentThis});
@@ -4387,34 +4656,33 @@ bool CodeGenerator::codegenConstructor(ClassAST& node, const ClassInfo& info, ll
 
 // The start of the constructor of `info`: the superclass's constructor, with
 // the arguments of `call` (a constructor's first statement, `super(args);`),
-// or without arguments when there is no such call. The arguments can't use
-// the object, whose fields aren't set up yet.
-bool CodeGenerator::codegenSuperConstructorCall(const ClassInfo& info, const SuperCallStmtAST* call) {
+// or without arguments when there is no such call (in an implicit
+// constructor, with `isImplicit`). The arguments can't use the object, whose
+// fields aren't set up yet.
+bool CodeGenerator::codegenSuperConstructorCall(const ClassInfo& info, const SuperCallStmtAST* call, bool isImplicit) {
     const ClassInfo& superclass = *info.superclass;
-    const std::string callee = "The constructor of class '" + superclass.name + "'";
-    if (!checkAccess(superclass, superclass.constructor.access(), callee)) {
-        return false;
-    }
     static const std::vector<std::unique_ptr<ExprAST>> noArgs;
-    const auto& params = superclass.constructor.params();
-    if (!call && !params.empty()) {
-        const std::string start = info.constructor.ast ? "The constructor of class '" + info.name + "' must start with super(...)"
-                                                       : "Class '" + info.name + "' needs a constructor that starts with super(...)";
-        logError((start + ": the constructor of class '" + superclass.name + "' takes " + std::to_string(params.size())
-                  + " argument(s)").c_str());
+    const bool hasDefaultConstructor = std::any_of(superclass.constructors.begin(), superclass.constructors.end(),
+                                                   [](const ClassInfo::Method& constructor) { return constructor.params().empty(); });
+    if (!call && !hasDefaultConstructor) {
+        const std::string start = isImplicit ? "Class '" + info.name + "' needs a constructor that starts with super(...)"
+                                             : "The constructor of class '" + info.name + "' must start with super(...)";
+        logError((start + ": class '" + superclass.name + "' has no constructor without parameters").c_str());
         return false;
     }
 
     std::vector<llvm::Value*> arguments = {CurrentThis};
+    const ClassInfo::Method* constructor = nullptr;
     {
         ScopedValue<llvm::Value*> thisGuard(CurrentThis, nullptr);
         ScopedValue<bool> superGuard(InSuperArguments, true);
-        if (!codegenArguments(callee, params, call ? call->getArgs() : noArgs, arguments)) {
-            return false;
-        }
+        constructor = codegenConstructorArguments(superclass, call ? call->getArgs() : noArgs, arguments);
     }
-    if (superclass.constructor.function) {
-        Builder.CreateCall(superclass.constructor.function, arguments);
+    if (!constructor) {
+        return false;
+    }
+    if (constructor->function) {
+        Builder.CreateCall(constructor->function, arguments);
     }
     return true;
 }
@@ -4524,8 +4792,17 @@ bool CodeGenerator::codegenApplicationEntry(const std::vector<std::unique_ptr<Cl
         return true;
     }
 
-    auto main = application->methods.find("main");
-    const MethodImplAST* mainAST = main == application->methods.end() ? nullptr : main->second.ast;
+    // main(str[] args) among the overloads of main: the only method with an
+    // array parameter.
+    const ClassInfo::Method* main = nullptr;
+    if (application->methods.count("main")) {
+        for (const ClassInfo::Method& overload : application->methods.at("main")) {
+            if (overload.params().size() == 1 && dynamic_cast<const ArrayTypeAST*>(overload.params()[0]->getType())) {
+                main = &overload;
+            }
+        }
+    }
+    const MethodImplAST* mainAST = main ? main->ast : nullptr;
     if (!mainAST || mainAST->getAccess() != Access::Public || !mainAST->getIsStatic() || mainAST->getParams().size() != 1
         || !dynamic_cast<const ArrayTypeAST*>(mainAST->getParams()[0]->getType())
         || !getPrimitiveType(mainAST->getReturnType())
@@ -4579,7 +4856,7 @@ bool CodeGenerator::codegenApplicationEntry(const std::vector<std::unique_ptr<Cl
     llvm::Value* args = llvm::UndefValue::get(getRuntimeArrayType());
     args = builder.CreateInsertValue(args, count, 0);
     args = builder.CreateInsertValue(args, elements, 1, "args");
-    builder.CreateCall(main->second.function, {args});
+    builder.CreateCall(main->function, {args});
     builder.CreateRetVoid();
     return !llvm::verifyFunction(*entry, &llvm::errs());
 }
@@ -4590,6 +4867,7 @@ bool CodeGenerator::codegenProgram(std::vector<std::unique_ptr<ClassAST>>& class
     ClassInfo& object = Classes["Object"];
     object.name = "Object";
     object.type = llvm::StructType::create(TheContext, {Builder.getPtrTy()}, "class.Object");
+    object.constructors.push_back({nullptr, nullptr, &object});
     createVtable(object);
 
     // Every class exists before any member is declared, so members can have

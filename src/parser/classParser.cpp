@@ -56,19 +56,19 @@ std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 
 	std::vector<std::unique_ptr<FieldDeclAST>> fields;
 	std::vector<std::unique_ptr<MethodImplAST>> methodImpls;
-	std::unique_ptr<MethodImplAST> constructor;
+	std::vector<std::unique_ptr<MethodImplAST>> constructors;
 	while (lexer.getCurrentToken() != '}') {
 		if (lexer.getCurrentToken() == tok_eof) {
 			std::cerr << "Error: Unterminated body of class '" << className << "'." << std::endl;
 			return nullptr;
 		}
-		if (!parseClassMember(className, fields, methodImpls, constructor)) {
+		if (!parseClassMember(className, fields, methodImpls, constructors)) {
 			return nullptr;
 		}
 	}
 
 	// The current token stays on the closing '}': the top-level loop moves past it.
-	return std::make_unique<ClassAST>(className, std::move(fields), std::move(methodImpls), std::move(constructor),
+	return std::make_unique<ClassAST>(className, std::move(fields), std::move(methodImpls), std::move(constructors),
 	                                  std::move(supertypeNames), isAbstract, isFinal);
 }
 
@@ -78,7 +78,7 @@ std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 bool Parser::parseClassMember(const std::string& className,
                               std::vector<std::unique_ptr<FieldDeclAST>>& fields,
                               std::vector<std::unique_ptr<MethodImplAST>>& methodImpls,
-                              std::unique_ptr<MethodImplAST>& constructor) {
+                              std::vector<std::unique_ptr<MethodImplAST>>& constructors) {
 	// Modifiers, in any order: at most one access modifier, `static` and `final`.
 	bool hasAccessModifier = false;
 	Access access = Access::Private;
@@ -125,12 +125,12 @@ bool Parser::parseClassMember(const std::string& className,
 				          << "." << std::endl;
 				return false;
 			}
-			if (constructor) {
-				std::cerr << "Error: Class '" << className << "' has two constructors; overloading isn't supported yet." << std::endl;
+			auto constructor = parseConstructorRest(access, className);
+			if (!constructor) {
 				return false;
 			}
-			constructor = parseConstructorRest(access, className);
-			return constructor != nullptr;
+			constructors.push_back(std::move(constructor));
+			return true;
 		}
 	}
 

@@ -159,13 +159,15 @@ private:
         llvm::GlobalVariable* vtable = nullptr;
         // `Name.<zero>(this)`: see codegenZeroFields. Null for Object.
         llvm::Function* zeroFields = nullptr;
-        // The members the class declares itself; see lookupField and
-        // lookupMethod for inherited ones.
+        // The members the class declares itself, with the overloads of each
+        // method name in declaration order; see lookupField and lookupMethods
+        // for inherited ones.
         std::map<std::string, Field> fields;
-        std::map<std::string, Method> methods;
-        // `Name.<new>(this, params)`: runs the superclass's constructor, the
-        // field initializers, then the constructor's body.
-        Method constructor;
+        std::map<std::string, std::vector<Method>> methods;
+        // `Name.<new>(this, params)`, one per declared constructor, or else
+        // the implicit one: runs the superclass's constructor, the field
+        // initializers, then the constructor's body.
+        std::vector<Method> constructors;
     };
     std::map<std::string, ClassInfo> Classes;
 
@@ -259,12 +261,24 @@ private:
     llvm::Value* codegenMethodBody(MethodImplAST& node, llvm::Function* function, llvm::Function* fieldInitializer = nullptr);
     bool declareConstructor(ClassAST& node, ClassInfo& info);
     bool codegenConstructor(ClassAST& node, const ClassInfo& info, llvm::Function* fieldInitializer);
+    bool codegenConstructor(ClassAST& node, const ClassInfo& info, const ClassInfo::Method& declared, llvm::Function* fieldInitializer);
+    bool declareConstructor(ClassInfo& info, const MethodImplAST* constructor);
+    const ClassInfo::Method* codegenConstructorArguments(const ClassInfo& info, const std::vector<std::unique_ptr<ExprAST>>& args,
+                                                         std::vector<llvm::Value*>& arguments);
     std::string describeNoZeroValue(const ClassInfo::Field& field) const;
     const ClassInfo* findObjectVariable(const std::string& name) const;
     bool checkAccess(const ClassInfo& owner, Access access, const std::string& member);
     const ClassInfo::Field* findInstanceField(const ClassInfo& owner, const std::string& name);
     const ClassInfo::Field* lookupField(const ClassInfo& owner, const std::string& name) const;
-    const ClassInfo::Method* lookupMethod(const ClassInfo& owner, const std::string& name) const;
+    std::vector<const ClassInfo::Method*> lookupMethods(const ClassInfo& owner, const std::string& name) const;
+    static bool sameParameterTypes(const std::vector<std::unique_ptr<TypedIdentifierAST>>& a,
+                                   const std::vector<std::unique_ptr<TypedIdentifierAST>>& b);
+    std::string typeName(const TypeAST* type);
+    std::string describeSignature(const std::string& name, const ClassInfo::Method& method);
+    const ClassInfo::Method* codegenOverloadArguments(const std::string& what, const std::vector<const ClassInfo::Method*>& candidates,
+                                                      const std::function<std::string(const ClassInfo::Method&)>& signature,
+                                                      const std::vector<std::unique_ptr<ExprAST>>& args,
+                                                      std::vector<llvm::Value*>& arguments);
     bool checkConvertible(const ClassInfo& actual, const ClassInfo& expected);
     static bool isSubclassOf(const ClassInfo* subclass, const ClassInfo& superclass);
     static bool sameType(const TypeAST* a, const TypeAST* b);
@@ -273,7 +287,7 @@ private:
     std::string codeWithoutObject() const;
     bool resolveSupertypes(ClassAST& node, ClassInfo& info);
     bool declareClassAndSuperclasses(ClassInfo& info, std::map<std::string, ClassAST*>& declarations);
-    bool codegenSuperConstructorCall(const ClassInfo& info, const SuperCallStmtAST* call);
+    bool codegenSuperConstructorCall(const ClassInfo& info, const SuperCallStmtAST* call, bool isImplicit);
     llvm::Value* instanceFieldPointer(llvm::Value* object, const std::string& name,
                                       const ClassInfo::Field& field);
     llvm::Value* codegenObjectValue(ExprAST& expr, const ClassInfo& expected);

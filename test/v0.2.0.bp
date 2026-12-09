@@ -176,6 +176,48 @@ class MathUtil {
         }
         return n * factorial(n - 1);   // a static method calls static methods by name
     }
+
+    // Overloads: one name, different parameter types.
+    public static str describe(i32 x) {
+        return "i32";
+    }
+
+    public static str describe(f64 x) {
+        return "f64";
+    }
+
+    public static str describe(str x) {
+        return "str " + x;
+    }
+
+    public static str describe(i32 a, i32 b) {
+        return "two";
+    }
+
+    public static str describe(Shape shape) {
+        return "shape";
+    }
+}
+
+// Constructors can be overloaded too.
+class Temperature {
+    public f64 celsius;
+
+    public Temperature() {
+        celsius = 20.0;
+    }
+
+    public Temperature(f64 celsius) {
+        this.celsius = celsius;
+    }
+
+    public Temperature(bool fahrenheit, f64 degrees) {
+        if (fahrenheit) {
+            celsius = (degrees - 32.0) * 5.0 / 9.0;
+        } else {
+            celsius = degrees;
+        }
+    }
 }
 
 class Classes : Application {
@@ -315,6 +357,21 @@ class Classes : Application {
         DefaultLogger.log(shape.area());      // 54: Cube's area, through a Shape
         DefaultLogger.log(square.describe()); // square of area 25
         DefaultLogger.log(shape.describe());  // square of area 54
+
+        // overloading: an exact match first, then one lossless widening per argument
+        i16 narrow = 3;
+        f32 single = 1.5;
+        DefaultLogger.log(MathUtil.describe(7));        // i32: a literal has its default type
+        DefaultLogger.log(MathUtil.describe(2.5));      // f64
+        DefaultLogger.log(MathUtil.describe((i32) narrow)); // i32: a cast picks the overload
+        // MathUtil.describe(narrow) is ambiguous: i16 widens to both i32 and f64
+        DefaultLogger.log(MathUtil.describe(single));   // f64: f32 widens to f64
+        DefaultLogger.log(MathUtil.describe("x"));      // str x
+        DefaultLogger.log(MathUtil.describe(1, 2));     // two
+        DefaultLogger.log(MathUtil.describe(cube));     // shape: a Cube is a Shape
+        DefaultLogger.log(new Temperature().celsius);           // 20.000000
+        DefaultLogger.log(new Temperature(-4.5).celsius);       // -4.500000
+        DefaultLogger.log(new Temperature(true, 212.0).celsius); // 100.000000
 
         // the command-line arguments, without the program name
         DefaultLogger.log(args.length);       // 0 when run without arguments
