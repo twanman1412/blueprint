@@ -11,10 +11,12 @@
 
 class CodeGenerator;
 
-// Where a member can be used from. A member without an access modifier is
-// private.
+// Where a member can be used from: private members only in their own class,
+// protected ones also in its subclasses (once inheritance exists), public
+// ones everywhere. A member without an access modifier is private.
 enum class Access {
 	Private,
+	Protected,
 	Public,
 };
 

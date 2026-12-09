@@ -56,6 +56,8 @@ enum Token : int16_t {
 	// Access modifiers
 	tok_public = -250,
 	tok_static = -251,
+	tok_private = -252,
+	tok_protected = -253,
 
 	// Operators
 	tok_equal_equal = -300,
@@ -137,8 +139,8 @@ namespace TokenUtils {
 		return false;
 	}
 
-	inline std::array<Token, 1> getAccessModifierTokens() {
-		return {tok_public};
+	inline std::array<Token, 3> getAccessModifierTokens() {
+		return {tok_public, tok_private, tok_protected};
 	}
 
 	inline static bool isAccessModifierToken(int16_t token) {

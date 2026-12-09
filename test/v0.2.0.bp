@@ -1,9 +1,11 @@
-// A class with instance fields, methods and a constructor.
+// A class with instance fields, methods and a constructor. Members without an
+// access modifier are private: only code in the class itself can use them.
 class Counter {
-    i32 count;
+    i32 count;                               // private: other classes read it through current()
     public i32 step = 1, limit = step * 10;   // an initializer can read the fields above it
-    str label = "count: " + describe();      // and call methods, instance or static
-    str name;                                // a str has no zero value: the constructor must assign it
+    public str label = "count: " + describe(); // and call methods, instance or static, private ones too
+    public str name;                         // a str has no zero value: the constructor must assign it
+    private i32 resets;
 
     // The field initializers run first, then the body.
     public Counter(str title, i32 start) {
@@ -27,8 +29,19 @@ class Counter {
         return count;
     }
 
+    public i32 reset() {
+        clear();
+        return resets;
+    }
+
+    // Protected: usable in this class, and in its subclasses once inheritance exists.
+    protected void clear() {
+        count = 0;
+        resets = resets + 1;
+    }
+
     str describe() {
-        return Classes.describe(count);
+        return Classes.describe(count);      // public static methods of other classes can be called
     }
 
     public static i32 created;
@@ -37,9 +50,9 @@ class Counter {
 // Without a constructor, a class has an implicit one without parameters that
 // only runs the field initializers.
 class Point {
-    i32 x;
-    i32 y = 2;
-    str tag = "p";
+    public i32 x;
+    public i32 y = 2;
+    public str tag = "p";
 }
 
 // Declared after its use in Classes: classes can refer to each other in any order.
@@ -142,7 +155,7 @@ class Classes : Application {
         c.increment();
         c.step = 5;                           // fields are assigned through the variable too
         c.increment();
-        DefaultLogger.log(c.count);           // 10
+        DefaultLogger.log(c.current());       // 10
         DefaultLogger.log(c.name.length);     // 6
 
         Counter negative = new Counter("down", -2 * Classes.width);
@@ -152,7 +165,9 @@ class Classes : Application {
 
         Counter same = c;                     // both variables hold the same object
         same.increment();
-        DefaultLogger.log(c.count);           // 15
+        DefaultLogger.log(c.current());       // 15
+        DefaultLogger.log(c.reset());         // 1
+        DefaultLogger.log(c.current());       // 0
         same = negative;
         DefaultLogger.log(same.name);         // down (negative)
 

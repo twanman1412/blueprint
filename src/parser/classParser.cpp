@@ -71,20 +71,23 @@ bool Parser::parseClassMember(const std::string& className,
                               std::vector<std::unique_ptr<FieldDeclAST>>& fields,
                               std::vector<std::unique_ptr<MethodImplAST>>& methodImpls,
                               std::unique_ptr<MethodImplAST>& constructor) {
-	// Modifiers, in any order. Visibility isn't enforced yet: the access is
-	// recorded, and every member is reachable.
+	// Modifiers, in any order: at most one access modifier, and `static`.
 	bool hasAccessModifier = false;
 	Access access = Access::Private;
 	bool isStatic = false;
 	while (TokenUtils::isAccessModifierToken(lexer.getCurrentToken()) || lexer.getCurrentToken() == tok_static) {
-		bool& seen = lexer.getCurrentToken() == tok_static ? isStatic : hasAccessModifier;
+		const int16_t modifier = lexer.getCurrentToken();
+		bool& seen = modifier == tok_static ? isStatic : hasAccessModifier;
 		if (seen) {
-			std::cerr << "Error: Repeated modifier in a member declaration." << std::endl;
+			std::cerr << (modifier == tok_static ? "Error: Repeated 'static' in a member declaration."
+			                                     : "Error: A member can have only one access modifier.") << std::endl;
 			return false;
 		}
 		seen = true;
-		if (lexer.getCurrentToken() == tok_public) {
+		if (modifier == tok_public) {
 			access = Access::Public;
+		} else if (modifier == tok_protected) {
+			access = Access::Protected;
 		}
 		lexer.getNextToken();
 	}

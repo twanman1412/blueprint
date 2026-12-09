@@ -118,12 +118,15 @@ private:
             unsigned index;
             PrimitiveTypeAST::PrimitiveKind kind;
             llvm::GlobalVariable* global = nullptr; // set for a static field
+            Access access = Access::Private;
             bool isStatic() const { return global != nullptr; }
         };
         struct Method {
             llvm::Function* function = nullptr;
             const MethodImplAST* ast = nullptr; // null for an implicit constructor
             bool isStatic() const { return ast->getIsStatic(); }
+            // An implicit constructor is public.
+            Access access() const { return ast ? ast->getAccess() : Access::Public; }
         };
         std::string name;
         bool isApplication = false;
@@ -219,6 +222,7 @@ private:
     bool declareConstructor(ClassAST& node, ClassInfo& info);
     bool codegenConstructor(ClassAST& node, const ClassInfo& info, llvm::Function* fieldInitializer);
     const ClassInfo* findObjectVariable(const std::string& name) const;
+    bool checkAccess(const ClassInfo& owner, Access access, const std::string& member);
     const ClassInfo::Field* findInstanceField(const ClassInfo& owner, const std::string& name);
     llvm::Value* instanceFieldPointer(const ClassInfo& owner, llvm::Value* object, const std::string& name,
                                       const ClassInfo::Field& field);

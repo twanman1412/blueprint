@@ -1249,6 +1249,9 @@ const CodeGenerator::ClassInfo::Field* CodeGenerator::findStaticField(const std:
         logError(("Field '" + className + "." + name + "' is not static, so it needs an object").c_str());
         return nullptr;
     }
+    if (!checkAccess(owner->second, field->second.access, "Field '" + className + "." + name + "'")) {
+        return nullptr;
+    }
     return &field->second;
 }
 
@@ -1283,6 +1286,9 @@ const CodeGenerator::ClassInfo::Field* CodeGenerator::findInstanceField(const Cl
                   + owner.name + "." + name).c_str());
         return nullptr;
     }
+    if (!checkAccess(owner, field->second.access, "Field '" + owner.name + "." + name + "'")) {
+        return nullptr;
+    }
     return &field->second;
 }
 
@@ -1291,6 +1297,19 @@ const CodeGenerator::ClassInfo::Field* CodeGenerator::findInstanceField(const Cl
 const CodeGenerator::ClassInfo* CodeGenerator::findObjectVariable(const std::string& name) const {
     auto it = NamedClasses.find(name);
     return it == NamedClasses.end() ? nullptr : &Classes.at(it->second);
+}
+
+// Whether the code being generated can use a member of class `owner` with
+// `access`; reports an error if not. `member` describes it, as "Field 'C.x'".
+// Without inheritance, a protected member is only usable in its own class,
+// like a private one.
+bool CodeGenerator::checkAccess(const ClassInfo& owner, Access access, const std::string& member) {
+    if (access == Access::Public || CurrentClass == &owner) {
+        return true;
+    }
+    logError((member + " is " + (access == Access::Private ? "private, so only class '" + owner.name + "' can use it"
+                                                           : "protected, so only class '" + owner.name + "' and its subclasses can use it")).c_str());
+    return false;
 }
 
 llvm::Value* CodeGenerator::loadField(const std::string& name, const ClassInfo::Field& field) {
@@ -3322,6 +3341,9 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed) {
     }
 
     const std::string methodName = owner->name + "." + node.getName();
+    if (!checkAccess(*owner, method->second.access(), "Method '" + methodName + "'")) {
+        return nullptr;
+    }
     const bool isStatic = method->second.isStatic();
     if (isStatic && objectClass) {
         return logError(("Method '" + methodName + "' is static, so it is called through its class: "
@@ -3479,6 +3501,9 @@ llvm::Value* CodeGenerator::codegenNew(NewExprAST& node) {
         return logError(("Unknown class '" + node.getClassName() + "'").c_str());
     }
     const ClassInfo& info = objectClass->second;
+    if (!checkAccess(info, info.constructor.access(), "The constructor of class '" + info.name + "'")) {
+        return nullptr;
+    }
 
     // At least one byte, so that malloc only returns null when memory runs out.
     llvm::Value* size = Builder.CreateBinaryIntrinsic(llvm::Intrinsic::umax, llvm::ConstantExpr::getSizeOf(info.type),
@@ -3761,9 +3786,9 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
         if (field->getIsStatic()) {
             auto* global = new llvm::GlobalVariable(*TheModule, getLLVMType(kind), false, llvm::GlobalValue::InternalLinkage,
                                                     getZeroValue(kind), info.name + "." + field->getName());
-            info.fields[field->getName()] = {staticFieldCount++, kind, global};
+            info.fields[field->getName()] = {staticFieldCount++, kind, global, field->getAccess()};
         } else {
-            info.fields[field->getName()] = {static_cast<unsigned>(fieldTypes.size()), kind};
+            info.fields[field->getName()] = {static_cast<unsigned>(fieldTypes.size()), kind, nullptr, field->getAccess()};
             fieldTypes.push_back(getLLVMType(kind));
         }
     }
@@ -3963,7 +3988,7 @@ bool CodeGenerator::codegenApplicationEntry(const std::vector<std::unique_ptr<Cl
 
     auto main = application->methods.find("main");
     const MethodImplAST* mainAST = main == application->methods.end() ? nullptr : main->second.ast;
-    if (!mainAST || !mainAST->getIsStatic() || mainAST->getParams().size() != 1
+    if (!mainAST || mainAST->getAccess() != Access::Public || !mainAST->getIsStatic() || mainAST->getParams().size() != 1
         || !dynamic_cast<const ArrayTypeAST*>(mainAST->getParams()[0]->getType())
         || getPrimitiveType(mainAST->getReturnType())->getKind() != PrimitiveTypeAST::VOID) {
         logError(("Class '" + application->name + "' lists Application, so it needs a method 'public static void main(str[] args)'").c_str());
