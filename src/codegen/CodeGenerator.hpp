@@ -101,6 +101,12 @@ private:
     // Innermost-last stack of the blocks `break` and `continue` jump to.
     // A switch pushes a target without a continue block, so `continue` inside
     // a switch goes to the enclosing loop.
+    // The slots every vtable starts with, before those of the methods.
+    enum VtableSlot : unsigned {
+        NameSlot = 0, // the class's name, the str that Object's typeName() returns
+        DropSlot = 1, // `Name.<drop>(this)`, which destroys an object of the class
+    };
+
     struct JumpTargets {
         llvm::BasicBlock* breakBlock;
         llvm::BasicBlock* continueBlock;
@@ -161,11 +167,11 @@ private:
         llvm::Function* staticInitializer = nullptr;
         // The implementation of every instance method, by slot, in
         // `Name.<vtable>`; every object starts with a pointer to the vtable
-        // of its class. See codegenCall. Slot 0 holds the class's name, the
-        // str that Object's typeName() returns, and slot 1 its drop function.
+        // of its class. See codegenCall. The slots before the methods' hold
+        // what every class has: see VtableSlot.
         std::vector<llvm::Constant*> vtableFunctions;
         llvm::GlobalVariable* vtable = nullptr;
-        // `Name.<drop>(this)`, in vtable slot 1: see codegenDropFunction.
+        // `Name.<drop>(this)`, in its vtable slot: see codegenDropFunction.
         llvm::Function* drop = nullptr;
         // `Name.~Name(this)`, the class's own destructor; null without one.
         llvm::Function* destructor = nullptr;

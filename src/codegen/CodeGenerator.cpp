@@ -3573,11 +3573,11 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
     }
     arguments.insert(arguments.end(), argumentValues.begin(), argumentValues.end());
 
-    // Object's typeName(): the name in slot 0 of the vtable of the object's
-    // class.
+    // Object's typeName(): the name in the vtable of the object's class.
     if (method == &Classes.at("Object").methods.at("typeName")[0]) {
         llvm::Value* vtable = loadVtable(object);
-        llvm::Value* name = Builder.CreateLoad(Builder.getPtrTy(), vtable, "typeName");
+        llvm::Value* name = Builder.CreateLoad(Builder.getPtrTy(), Builder.CreateConstInBoundsGEP1_32(Builder.getPtrTy(), vtable, NameSlot),
+                                               "typeName");
         setValuePrimitiveKind(name, PrimitiveTypeAST::STR);
         if (ownsObject) {
             emitRelease(object);
@@ -4023,7 +4023,7 @@ llvm::Function* CodeGenerator::getReleaseFunction() {
         b.SetInsertPoint(destroyBlock);
         b.CreateStore(b.getInt64(1), count);
         llvm::Value* vtable = b.CreateLoad(b.getPtrTy(), b.CreateStructGEP(header, object, 0, "vtable.ptr"), "vtable");
-        llvm::Value* drop = b.CreateLoad(b.getPtrTy(), b.CreateConstInBoundsGEP1_32(b.getPtrTy(), vtable, 1), "drop");
+        llvm::Value* drop = b.CreateLoad(b.getPtrTy(), b.CreateConstInBoundsGEP1_32(b.getPtrTy(), vtable, DropSlot), "drop");
         b.CreateCall(llvm::FunctionType::get(b.getVoidTy(), {b.getPtrTy()}, false), drop, {object});
         llvm::BasicBlock* keptBlock = llvm::BasicBlock::Create(TheContext, "kept", function);
         llvm::BasicBlock* freeBlock = llvm::BasicBlock::Create(TheContext, "free", function);
@@ -4750,10 +4750,10 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
     // places in an object of this class.
     std::vector<llvm::Type*> fieldTypes = info.superclass->type->elements().vec();
     info.vtableFunctions = info.superclass->vtableFunctions; // overrides replace their entries
-    info.vtableFunctions[0] = llvm::cast<llvm::Constant>(createStrLiteral(info.name));
+    info.vtableFunctions[NameSlot] = llvm::cast<llvm::Constant>(createStrLiteral(info.name));
     info.drop = llvm::Function::Create(llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false),
                                        llvm::Function::ExternalLinkage, info.name + ".<drop>", TheModule.get());
-    info.vtableFunctions[1] = info.drop;
+    info.vtableFunctions[DropSlot] = info.drop;
     if (node.getDestructor()) {
         info.destructor = llvm::Function::Create(llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false),
                                                  llvm::Function::ExternalLinkage, info.name + ".~" + info.name, TheModule.get());
@@ -5206,13 +5206,14 @@ bool CodeGenerator::codegenProgram(std::vector<std::unique_ptr<ClassAST>>& class
     TypeNameMethod = std::make_unique<MethodImplAST>(Access::Public, std::make_unique<PrimitiveTypeAST>(PrimitiveTypeAST::STR),
                                                      "typeName", std::vector<std::unique_ptr<TypedIdentifierAST>>{},
                                                      std::vector<std::unique_ptr<StmtAST>>{}, false, true);
-    object.methods["typeName"].push_back({nullptr, TypeNameMethod.get(), &object, 0});
-    object.vtableFunctions.push_back(llvm::cast<llvm::Constant>(createStrLiteral("Object")));
+    object.methods["typeName"].push_back({nullptr, TypeNameMethod.get(), &object, NameSlot});
+    object.vtableFunctions.resize(DropSlot + 1);
+    object.vtableFunctions[NameSlot] = llvm::cast<llvm::Constant>(createStrLiteral("Object"));
     // Object has no fields to release, so its drop function does nothing.
     llvm::Function* objectDrop = llvm::Function::Create(llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false),
                                                         llvm::Function::InternalLinkage, "Object.<drop>", TheModule.get());
     llvm::IRBuilder<>(llvm::BasicBlock::Create(TheContext, "entry", objectDrop)).CreateRetVoid();
-    object.vtableFunctions.push_back(objectDrop);
+    object.vtableFunctions[DropSlot] = objectDrop;
     createVtable(object);
 
     // Every class exists before any member is declared, so members can have
