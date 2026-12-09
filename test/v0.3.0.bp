@@ -1,9 +1,9 @@
 // v0.3.0: Memory & Safety.
 //
 // Reference counting: every object counts the references to it, and the last
-// one to go destroys it, releasing the objects in its fields. The output
-// below doesn't show when objects go (destructors will), so run this program
-// under valgrind as well: no object may be lost or freed twice. Only main's
+// one to go destroys it: its destructors run, then the objects in its fields
+// are released. Destructors show when objects go; run this program under
+// valgrind as well: no object may be lost or freed twice. Only main's
 // empty argument array (0 bytes) and Registry.latest, a static field that
 // keeps its object until the program ends, remain at exit.
 
@@ -46,6 +46,51 @@ class Vault : Purse {
 
     public Vault() {
         super(new Coin(1), new Coin(2));
+    }
+}
+
+// Destructors: a subclass's runs before its superclass's, and every
+// destructor runs before the fields are released.
+class Tag {
+    public i32 id;
+
+    public Tag(i32 id) {
+        this.id = id;
+    }
+
+    public ~Tag() {
+        DefaultLogger.log(id);
+    }
+}
+
+class Shelf {
+    protected Tag left = new Tag(51);
+    protected Tag right = new Tag(52);
+
+    public Shelf() {
+    }
+
+    public i32 label() {
+        return 50;
+    }
+
+    public ~Shelf() {
+        DefaultLogger.log(label());          // dispatches to Cabinet's label
+    }
+}
+
+class Cabinet : Shelf {
+    private Tag door = new Tag(53);
+
+    public Cabinet() {
+    }
+
+    public i32 label() {
+        return door.id + 10;                 // the fields are still there
+    }
+
+    public ~Cabinet() {
+        DefaultLogger.log(-60);
     }
 }
 
@@ -109,6 +154,20 @@ class ReferenceCounting : Application {
         Registry.latest = new Coin(40);
         Registry.latest = new Coin(41);
         DefaultLogger.log(Registry.latest.value); // 41
+
+        // destructors run when the last reference goes
+        {
+            Tag tag = new Tag(1);            // 1, at the end of the block
+        }
+        DefaultLogger.log(new Tag(2).id);    // 2 (the destructor, right after the read), 2
+        Tag first = new Tag(3);
+        first = new Tag(4);                  // 3
+        Cabinet cabinet = new Cabinet();
+        Shelf shelf = cabinet;
+        cabinet = new Cabinet();             // the first cabinet still has shelf
+        shelf = cabinet;                     // -60, 63, 53, 52, 51
+        DefaultLogger.log(0);                // 0
+        // at the end of main: the second cabinet (-60, 63, 53, 52, 51), then first (4)
     }
 
     static i32 swap(Coin x, Coin y) {

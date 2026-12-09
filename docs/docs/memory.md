@@ -18,7 +18,7 @@ When an object's reference count reaches zero, BluePrint follows this destructio
 2. **Release the references held by its fields** (in reverse declaration order). Each referenced object's count drops, and those that reach zero are destroyed in turn
 3. **Deallocate the object's memory**
 
-This ensures proper cleanup order and prevents resource leaks. In a subclass, the fields it declares are released before those it inherits.
+This ensures proper cleanup order and prevents resource leaks. In a subclass, its destructor runs before its superclass's, and every destructor runs before any field is released: a destructor can use every field, also through a method a subclass overrides. The fields a subclass declares are released before those it inherits.
 
 ### When References Go
 
@@ -116,6 +116,8 @@ class FileManager : FileHandler {
 
 Rules for destructors:
 
+- A class has at most one destructor. It takes no parameters, returns nothing, and can't be `static` or `final`.
+- A destructor may use `this`, but it may not keep a reference to it: storing `this` in a field or static field that outlives the destructor aborts the program when the destructor ends.
 - A destructor may not let an exception escape. The compiler rejects a destructor whose [inferred throw set](exceptions.md#checked-exceptions-and-blueprints) isn't empty: catch inside it.
 - A subclass destructor runs before its superclass's destructor.
 - [Pure](blueprints.md#pure-methods) code may not create objects of a class that has a destructor (or whose superclass has one), because releasing them would run the destructor's side effects.

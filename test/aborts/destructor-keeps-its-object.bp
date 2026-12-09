@@ -1,0 +1,19 @@
+// expect: Error: A destructor kept a reference to its object, which outlives it
+// stdout: 1
+
+class Lingering {
+    public ~Lingering() {
+        Keeper.kept = this;
+    }
+}
+
+class Keeper {
+    public static Lingering kept = new Lingering();
+}
+
+class DestructorKeepsItsObject : Application {
+    public static void main(str[] args) {
+        DefaultLogger.log(1);
+        Keeper.kept = new Lingering(); // destroys the first one, which stores itself
+    }
+}

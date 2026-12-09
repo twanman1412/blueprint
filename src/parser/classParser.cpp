@@ -4,7 +4,7 @@
 #include "parser.hpp"
 #include "../lexer/tokens.hpp"
 
-// [abstract | final] class Name [: Superclass, Application] { <fields, methods and a constructor> }
+// [abstract | final] class Name [: Superclass, Application] { <fields, methods, constructors and a destructor> }
 std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 	Parser::logln("Parsing Class Definition...");
 
@@ -57,28 +57,31 @@ std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 	std::vector<std::unique_ptr<FieldDeclAST>> fields;
 	std::vector<std::unique_ptr<MethodImplAST>> methodImpls;
 	std::vector<std::unique_ptr<MethodImplAST>> constructors;
+	std::unique_ptr<MethodImplAST> destructor;
 	while (lexer.getCurrentToken() != '}') {
 		if (lexer.getCurrentToken() == tok_eof) {
 			std::cerr << "Error: Unterminated body of class '" << className << "'." << std::endl;
 			return nullptr;
 		}
-		if (!parseClassMember(className, fields, methodImpls, constructors)) {
+		if (!parseClassMember(className, fields, methodImpls, constructors, destructor)) {
 			return nullptr;
 		}
 	}
 
 	// The current token stays on the closing '}': the top-level loop moves past it.
 	return std::make_unique<ClassAST>(className, std::move(fields), std::move(methodImpls), std::move(constructors),
-	                                  std::move(supertypeNames), isAbstract, isFinal);
+	                                  std::move(supertypeNames), isAbstract, isFinal, std::move(destructor));
 }
 
 // One member: `[public] [static] T name(params) { body }`, a field
-// declaration `[public] [static] T a [= value], b [= value];`, or the
-// constructor `[public] ClassName(params) { body }`. Moves past the member.
+// declaration `[public] [static] T a [= value], b [= value];`, a
+// constructor `[public] ClassName(params) { body }`, or the destructor
+// `[public] ~ClassName() { body }`. Moves past the member.
 bool Parser::parseClassMember(const std::string& className,
                               std::vector<std::unique_ptr<FieldDeclAST>>& fields,
                               std::vector<std::unique_ptr<MethodImplAST>>& methodImpls,
-                              std::vector<std::unique_ptr<MethodImplAST>>& constructors) {
+                              std::vector<std::unique_ptr<MethodImplAST>>& constructors,
+                              std::unique_ptr<MethodImplAST>& destructor) {
 	// Modifiers, in any order: at most one access modifier, `static` and `final`.
 	bool hasAccessModifier = false;
 	Access access = Access::Private;
@@ -101,6 +104,20 @@ bool Parser::parseClassMember(const std::string& className,
 			access = Access::Protected;
 		}
 		lexer.getNextToken();
+	}
+
+	if (lexer.getCurrentToken() == '~') {
+		if (isStatic || isFinal) {
+			std::cerr << "Error: The destructor of class '" << className << "' can't be " << (isStatic ? "static" : "final")
+			          << "." << std::endl;
+			return false;
+		}
+		if (destructor) {
+			std::cerr << "Error: Class '" << className << "' declares two destructors; a class has at most one." << std::endl;
+			return false;
+		}
+		destructor = parseDestructor(access, className);
+		return destructor != nullptr;
 	}
 
 	// A member that starts with a name is the constructor `Name(...)`, or a
@@ -264,6 +281,43 @@ std::unique_ptr<MethodImplAST> Parser::parseConstructorRest(Access access, const
 		access,
 		std::make_unique<PrimitiveTypeAST>(PrimitiveTypeAST::VOID),
 		className,
+		std::move(params),
+		std::move(body)
+	);
+}
+
+// Parses the destructor `~ClassName() { body }`, starting at the '~'. Moves
+// past the '}'. The destructor is a void method without parameters named
+// `~ClassName`.
+std::unique_ptr<MethodImplAST> Parser::parseDestructor(Access access, const std::string& className) {
+	Parser::logln("Parsing Destructor...");
+
+	if (lexer.getNextToken() != tok_identifier || lexer.getIdentifierName() != className) {
+		std::cerr << "Error: The destructor of class '" << className << "' must be named '~" << className << "'." << std::endl;
+		return nullptr;
+	}
+	if (lexer.getNextToken() != '(') {
+		std::cerr << "Error: Expected '()' after '~" << className << "'." << std::endl;
+		return nullptr;
+	}
+	const std::string owner = "the destructor of class '" + className + "'";
+	std::vector<std::unique_ptr<TypedIdentifierAST>> params;
+	if (!parseParameters(owner, params)) {
+		return nullptr;
+	}
+	if (!params.empty()) {
+		std::cerr << "Error: The destructor of class '" << className << "' can't have parameters." << std::endl;
+		return nullptr;
+	}
+	std::vector<std::unique_ptr<StmtAST>> body;
+	if (!parseBlockBody(owner, body)) {
+		return nullptr;
+	}
+
+	return std::make_unique<MethodImplAST>(
+		access,
+		std::make_unique<PrimitiveTypeAST>(PrimitiveTypeAST::VOID),
+		"~" + className,
 		std::move(params),
 		std::move(body)
 	);

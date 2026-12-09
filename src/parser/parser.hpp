@@ -42,12 +42,14 @@ class Parser {
 		bool parseClassMember(const std::string& className,
 		                      std::vector<std::unique_ptr<FieldDeclAST>>& fields,
 		                      std::vector<std::unique_ptr<MethodImplAST>>& methodImpls,
-		                      std::vector<std::unique_ptr<MethodImplAST>>& constructors);
+		                      std::vector<std::unique_ptr<MethodImplAST>>& constructors,
+		                      std::unique_ptr<MethodImplAST>& destructor);
 		bool parseFieldDeclaratorsRest(Access access, bool isStatic, std::unique_ptr<TypeAST> type, const std::string& firstName,
 		                               std::vector<std::unique_ptr<FieldDeclAST>>& fields);
 		std::unique_ptr<MethodImplAST> parseMethodRest(Access access, bool isStatic, bool isFinal, std::unique_ptr<TypeAST> returnType,
 		                                               const std::string& methodName);
 		std::unique_ptr<MethodImplAST> parseConstructorRest(Access access, const std::string& className);
+		std::unique_ptr<MethodImplAST> parseDestructor(Access access, const std::string& className);
 		bool parseParameters(const std::string& owner, std::vector<std::unique_ptr<TypedIdentifierAST>>& params);
 		bool parseBlockBody(const std::string& owner, std::vector<std::unique_ptr<StmtAST>>& body);
 		std::unique_ptr<StmtAST> parseStatement();

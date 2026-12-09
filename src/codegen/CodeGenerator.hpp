@@ -167,6 +167,8 @@ private:
         llvm::GlobalVariable* vtable = nullptr;
         // `Name.<drop>(this)`, in vtable slot 1: see codegenDropFunction.
         llvm::Function* drop = nullptr;
+        // `Name.~Name(this)`, the class's own destructor; null without one.
+        llvm::Function* destructor = nullptr;
         // `Name.<zero>(this)`: see codegenZeroFields. Null for Object.
         llvm::Function* zeroFields = nullptr;
         // The members the class declares itself, with the overloads of each

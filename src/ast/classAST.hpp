@@ -88,9 +88,10 @@ class ClassAST : public ProgramAST {
 				std::vector<std::unique_ptr<MethodImplAST>> constructors,
 				std::vector<std::string> supertypeNames = {},
 				bool isAbstract = false,
-				bool isFinal = false)
+				bool isFinal = false,
+				std::unique_ptr<MethodImplAST> destructor = nullptr)
 			: name(name), fields(std::move(fields)), methodImpls(std::move(methodImpls)), constructors(std::move(constructors)),
-			  supertypeNames(std::move(supertypeNames)), isAbstract(isAbstract), isFinal(isFinal) {}
+			  supertypeNames(std::move(supertypeNames)), isAbstract(isAbstract), isFinal(isFinal), destructor(std::move(destructor)) {}
 
 		const std::string &getName() const { return name; }
 		const std::vector<std::unique_ptr<FieldDeclAST>> &getFields() const { return fields; }
@@ -99,6 +100,9 @@ class ClassAST : public ProgramAST {
 		const std::vector<std::string> &getSupertypeNames() const { return supertypeNames; }
 		bool getIsAbstract() const { return isAbstract; }
 		bool getIsFinal() const { return isFinal; }
+		// `~Name() { ... }`: a void method without parameters named `~Name`.
+		// Null when the class declares none.
+		MethodImplAST *getDestructor() const { return destructor.get(); }
 		llvm::Value *codegen(CodeGenerator& generator) override;
 
 	private:
@@ -109,5 +113,6 @@ class ClassAST : public ProgramAST {
 		std::vector<std::string> supertypeNames;
 		bool isAbstract;
 		bool isFinal;
+		std::unique_ptr<MethodImplAST> destructor;
 };
 

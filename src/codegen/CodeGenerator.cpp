@@ -4016,10 +4016,26 @@ llvm::Function* CodeGenerator::getReleaseFunction() {
                                                 llvm::AtomicOrdering::AcquireRelease);
         b.CreateCondBr(b.CreateICmpEQ(before, b.getInt64(1)), destroyBlock, doneBlock);
 
+        // While the drop function runs, the destructors may retain and
+        // release the object: the count stays 1, so that never destroys it
+        // again. If it is more than 1 when they are done, one of them kept
+        // a reference to the object, which would outlive it.
         b.SetInsertPoint(destroyBlock);
+        b.CreateStore(b.getInt64(1), count);
         llvm::Value* vtable = b.CreateLoad(b.getPtrTy(), b.CreateStructGEP(header, object, 0, "vtable.ptr"), "vtable");
         llvm::Value* drop = b.CreateLoad(b.getPtrTy(), b.CreateConstInBoundsGEP1_32(b.getPtrTy(), vtable, 1), "drop");
         b.CreateCall(llvm::FunctionType::get(b.getVoidTy(), {b.getPtrTy()}, false), drop, {object});
+        llvm::BasicBlock* keptBlock = llvm::BasicBlock::Create(TheContext, "kept", function);
+        llvm::BasicBlock* freeBlock = llvm::BasicBlock::Create(TheContext, "free", function);
+        llvm::Value* after = b.CreateLoad(b.getInt64Ty(), count, "count.after");
+        b.CreateCondBr(b.CreateICmpNE(after, b.getInt64(1)), keptBlock, freeBlock);
+
+        b.SetInsertPoint(keptBlock);
+        b.CreateCall(getOrCreatePanicFunction(),
+                     {b.CreateGlobalString("A destructor kept a reference to its object, which outlives it", "kept.message")});
+        b.CreateUnreachable();
+
+        b.SetInsertPoint(freeBlock);
         b.CreateCall(getFreeFunction(), {object});
         b.CreateBr(doneBlock);
 
@@ -4096,13 +4112,20 @@ llvm::Value* CodeGenerator::codegenObjectOperand(ExprAST& expr, const ClassInfo&
 }
 
 // `Name.<drop>(this)`, which the last release of an object of the class runs:
+// first the destructors, the class's own before its superclass's, then
 // releases the objects in the object's fields in reverse declaration order.
 // The fields of a superclass come first in an object, so the class's own
-// fields go before those it inherits.
+// fields go before those it inherits. Every destructor can still use every
+// field, even through a method that a subclass overrides.
 bool CodeGenerator::codegenDropFunction(const ClassInfo& info) {
     llvm::Function* function = info.drop;
     function->getArg(0)->setName("this");
     Builder.SetInsertPoint(llvm::BasicBlock::Create(TheContext, "entry", function));
+    for (const ClassInfo* owner = &info; owner; owner = owner->superclass) {
+        if (owner->destructor) {
+            Builder.CreateCall(owner->destructor, {function->getArg(0)});
+        }
+    }
     std::vector<std::pair<std::string, const ClassInfo::Field*>> objectFields;
     for (const ClassInfo* owner = &info; owner; owner = owner->superclass) {
         for (const auto& [name, field] : owner->fields) {
@@ -4731,6 +4754,10 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
     info.drop = llvm::Function::Create(llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false),
                                        llvm::Function::ExternalLinkage, info.name + ".<drop>", TheModule.get());
     info.vtableFunctions[1] = info.drop;
+    if (node.getDestructor()) {
+        info.destructor = llvm::Function::Create(llvm::FunctionType::get(Builder.getVoidTy(), {Builder.getPtrTy()}, false),
+                                                 llvm::Function::ExternalLinkage, info.name + ".~" + info.name, TheModule.get());
+    }
     unsigned staticFieldCount = 0;
     for (const auto& field : node.getFields()) {
         if (!checkTypeExists(field->getType(), "field '" + info.name + "." + field->getName() + "'")) {
@@ -5240,6 +5267,9 @@ llvm::Value* CodeGenerator::visit(ClassAST& node) {
         if (!method->codegen(*this)) {
             return nullptr;
         }
+    }
+    if (node.getDestructor() && !codegenMethodBody(*node.getDestructor(), info.destructor)) {
+        return nullptr;
     }
     return instanceInitializers;
 }
