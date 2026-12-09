@@ -129,7 +129,7 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 - [ ] **Iteration:** `Iterable<T>` / `Iterator<T>`; `T[]` and `str` are `Iterable`; `Range<T>` (`a..b`, `a..=b`) as a value for `T : Step & Ord<self>`.
 - [ ] **For-Each Loops:** The built-in array loops of v0.1 become ordinary `Iterable<T>` loops, so `for (x : xs)` works over any `Iterable`, including user classes; the counting-loop lowering stays as an optimization for arrays and `str`.
 - [ ] **Ranges as Values:** The range syntax of v0.1 loops and v1.4 quantifiers becomes a `Range<T>` expression (`Range<i32> r = -5..5;`), so range loops and quantifiers work over any `Iterable`, including ranges of `char` and user types; the counting-loop lowering stays as an optimization for integer ranges.
-- [ ] **Migration:** Bring `stdlib/core` in line with the current design (remove `String`, `Equatable` and `Comparable` in favour of `str`, `Eq` and `Ord`).
+- [ ] **Core Library:** Write `stdlib/core` from scratch to the current design (the old library was removed after v0.2.0): `str`, `Eq` and `Ord` replace its `String`, `Equatable` and `Comparable`.
 
 ---
 
@@ -148,7 +148,7 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 - [ ] **Implementations:** `ArrayList`, plus set and map implementations; `ArrayList.of(T[])`.
 - [ ] **Operations:** `+` and `[]` on collections through the operation blueprints.
 - [ ] **Higher-Order Methods:** `filter`, `map`, `reduce`, `sortBy`.
-- [ ] **Migration:** Bring `stdlib/collections` in line with the current design.
+- [ ] **Collections Library:** Write `stdlib/collections` from scratch to the current design.
 
 ### v2.2.0: Error Handling
 - [ ] **Exception System:** `try`, `catch`, `finally` blocks; contract violations become catchable `BluePrintException`s.
@@ -174,7 +174,7 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 ### v3.0.0: Standard Library
 - [ ] **I/O:** `FileSystem` / `NativeFileSystem` / `Files` in `std.io`, built on exceptions and `AutoCloseable`.
 - [ ] **Text, Math, Time:** Text formatting, `MathFunctions` / `Math`, `DateTime`.
-- [ ] **Migration:** Bring the remaining `stdlib/` bundles (`io`, `math`, `text`, `time`, `network`, `concurrent`) in line with the current design.
+- [ ] **Remaining Libraries:** Write the remaining `stdlib/` bundles (`io`, `math`, `text`, `time`, `network`, `concurrent`) from scratch to the current design.
 
 ### v3.1.0: Compilation Polish
 - [ ] **Contract Modes:** `--contracts=on|off`. `off` removes all runtime checks, built-in ones included (undefined behaviour on violation); `default` clauses always run.

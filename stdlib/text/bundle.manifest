@@ -1,8 +1,0 @@
-# bundle.manifest for std/text
-bundle: std.text
-version: 1.0.0
-exports:
-  - TextProcessor
-
-dependencies:
-  - std.core >= 1.0.0
