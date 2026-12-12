@@ -3798,7 +3798,7 @@ llvm::Value* CodeGenerator::codegenCall(CallExprAST& node, bool valueUsed, bool 
     // called through `super` have only one.
     llvm::Value* callee = method->function;
     const bool throughSuper = dynamic_cast<SuperExprAST*>(node.getReceiver()) != nullptr;
-    if (!isStatic && !throughSuper && !method->ast->getIsFinal() && !owner->isFinal) {
+    if (!isStatic && !throughSuper && !method->ast->getIsFinal() && !owner->isFinal && !method->isInstance) {
         llvm::Value* vtable = loadVtable(object);
         llvm::Value* entry = Builder.CreateConstInBoundsGEP1_32(Builder.getPtrTy(), vtable, method->slot);
         callee = Builder.CreateLoad(Builder.getPtrTy(), entry, node.getName() + ".impl");
@@ -3897,7 +3897,7 @@ const CodeGenerator::ClassInfo::Method* CodeGenerator::codegenOverloadArguments(
     if (sized.empty() && candidates.size() == 1) {
         sized = candidates; // reports the number of arguments it takes
     }
-    if (sized.size() == 1) {
+    if (sized.size() == 1 && !sized[0]->isGeneric()) {
         const std::string callee = static_cast<char>(std::toupper(static_cast<unsigned char>(what[0]))) + what.substr(1);
         return codegenArguments(callee, sized[0]->params(), args, arguments) ? sized[0] : nullptr;
     }
@@ -3959,6 +3959,34 @@ const CodeGenerator::ClassInfo::Method* CodeGenerator::codegenOverloadArguments(
             return nullptr;
         }
         argumentTypes += (i ? ", " : "") + (argument.objectClass ? argument.objectClass->name : getPrimitiveTypeName(argument.kind));
+    }
+
+    // A generic method is the only candidate (see declareClassMembers): the
+    // types of the arguments tell its type arguments, and so the instance to
+    // call.
+    if (sized.size() == 1 && sized[0]->isGeneric()) {
+        std::vector<InferenceArgument> inference(args.size());
+        for (size_t i = 0; i < args.size(); ++i) {
+            const Argument& argument = typed[i];
+            if (argument.isNull) {
+                continue;
+            }
+            ValueType type;
+            type.objectClass = argument.objectClass;
+            type.kind = argument.kind;
+            type.nullable = argument.nullable;
+            inference[i].type = typeOfValue(type);
+            inference[i].isConstant = argument.constant.has_value();
+        }
+        std::vector<std::unique_ptr<TypeAST>> typeArguments;
+        if (inferTypeArguments(*sized[0], inference, typeArguments, true) != Inference::Inferred) {
+            return nullptr;
+        }
+        const ClassInfo::Method* instance = instantiateGenericMethod(*sized[0], typeArguments);
+        if (!instance) {
+            return nullptr;
+        }
+        sized = {instance};
     }
 
     // How well each argument matches a parameter: 0 exactly, 1 with a
@@ -4783,12 +4811,8 @@ const CodeGenerator::ClassInfo* CodeGenerator::objectClassOf(ExprAST& expr) {
         }
         // Overloads with as many parameters as there are arguments return the
         // same class (see declareClassMembers), so any of them tells.
-        for (const ClassInfo::Method* method : lookupMethods(*owner, call->getName())) {
-            if (method->params().size() == call->getArgs().size()) {
-                return valueTypeOf(method->ast->getReturnType()).objectClass;
-            }
-        }
-        return nullptr;
+        const ClassInfo::Method* method = sizedMethod(*call, *owner);
+        return method ? valueTypeOf(method->ast->getReturnType()).objectClass : nullptr;
     }
     return nullptr;
 }
@@ -5308,6 +5332,22 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
     for (const auto& method : node.getMethodImpls()) {
         const std::string methodName = info.name + "." + method->getName();
         const ClassInfo::Method candidate{nullptr, method.get(), &info};
+        // A generic method is the only method of its name with its number of
+        // parameters, in its class and its superclasses, so far: the class of
+        // a call's result is known before code is generated (see
+        // objectClassOf), and instances are never overridden.
+        for (const ClassInfo::Method* other : lookupMethods(info, method->getName())) {
+            if (other->params().size() == method->getParams().size() && (other->isGeneric() || candidate.isGeneric())) {
+                logError(("Methods '" + describeSignature(other->owner->name + "." + method->getName(), *other) + "' and '"
+                          + describeSignature(methodName, candidate) + "' take the same number of arguments, and one of them is "
+                          "generic; a generic method can't have overloads or overrides with as many parameters, so far").c_str());
+                return false;
+            }
+        }
+        if (candidate.isGeneric()) {
+            info.methods[method->getName()].push_back(candidate); // its instances are declared when calls need them
+            continue;
+        }
         const std::string signature = describeSignature(methodName, candidate);
         if (!checkTypeExists(method->getReturnType(), "the return type of method '" + methodName + "'")) {
             return false;
@@ -5365,9 +5405,10 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
 }
 
 // Declares `Name.method(this, params)`, the function of method `method` of
-// class `info`, after checking its parameter types. Null on an error.
-llvm::Function* CodeGenerator::declareMethodFunction(const ClassInfo& info, const MethodImplAST& method) {
-    const std::string methodName = info.name + "." + method.getName();
+// class `info`, after checking its parameter types; `functionName` replaces
+// its name (for an instance of a generic method). Null on an error.
+llvm::Function* CodeGenerator::declareMethodFunction(const ClassInfo& info, const MethodImplAST& method, const std::string& functionName) {
+    const std::string methodName = functionName.empty() ? info.name + "." + method.getName() : functionName;
     llvm::Type* returnType = getLLVMType(method.getReturnType());
     if (!returnType) {
         logError("Unknown method return type");
@@ -5768,6 +5809,7 @@ bool CodeGenerator::codegenProgram(std::vector<std::unique_ptr<ClassAST>>& class
             return false;
         }
         Classes[classAST->getName()].name = classAST->getName();
+        Classes[classAST->getName()].instanceType = classAST->getInstanceType();
         ClassDeclarations[classAST->getName()] = classAST.get();
     }
     for (const auto& classAST : classes) {
@@ -5786,7 +5828,32 @@ bool CodeGenerator::codegenProgram(std::vector<std::unique_ptr<ClassAST>>& class
             return false;
         }
     }
-    return codegenApplicationEntry(classes);
+    return codegenPendingBodies() && codegenApplicationEntry(classes);
+}
+
+// Generates the bodies of the instances of generic methods, and of the
+// classes they brought along, that calls needed so far. Those bodies can
+// need more.
+bool CodeGenerator::codegenPendingBodies() {
+    while (!PendingClassBodies.empty() || !PendingMethodBodies.empty()) {
+        std::vector<ClassAST*> classes;
+        classes.swap(PendingClassBodies);
+        for (ClassAST* classAST : classes) {
+            if (!classAST->codegen(*this)) {
+                return false;
+            }
+        }
+        std::vector<const ClassInfo::Method*> methods;
+        methods.swap(PendingMethodBodies);
+        for (const ClassInfo::Method* method : methods) {
+            ScopedValue<const ClassInfo*> classGuard(CurrentClass, method->owner);
+            if (!codegenMethodBody(const_cast<MethodImplAST&>(*method->ast), method->function)) {
+                logError(("In '" + method->function->getName().str() + "', the instance of a generic method that a call needs").c_str());
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 // Generates the field initializers and method bodies of a class declared by
@@ -5805,7 +5872,7 @@ llvm::Value* CodeGenerator::visit(ClassAST& node) {
     }
 
     for (const auto& method : node.getMethodImpls()) {
-        if (!method->codegen(*this)) {
+        if (method->getTypeParameters().empty() && !method->codegen(*this)) {
             return nullptr;
         }
     }

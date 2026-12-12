@@ -251,10 +251,11 @@ std::unique_ptr<TypeAST> Parser::parseClassTypeRest(const std::string& name) {
         instanceName += (i ? ", " : "") + spellType(*arguments[i]);
     }
     instanceName += ">";
+    auto type = std::make_unique<ClassTypeAST>(instanceName, name, std::move(arguments));
     if (recordInstances && genericInstanceNames.insert(instanceName).second) {
-        genericInstances.push_back({instanceName, name, std::move(arguments)});
+        genericInstances.push_back({instanceName, name, cloneType(*type)});
     }
-    return std::make_unique<ClassTypeAST>(instanceName);
+    return type;
 }
 
 // Parses a variable type `T`, `T?` or `T[]`, starting at the primitive type

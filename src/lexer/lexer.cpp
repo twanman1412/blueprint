@@ -417,9 +417,10 @@ Token Lexer::finishIntegerLiteral(const std::string& digits, int base) {
     return tok_integer_literal;
 }
 
-void Lexer::reset(Position position) {
+void Lexer::reset(const Position& position) {
 	this->currentIndex = position.index;
 	this->currentToken = position.token;
+	this->identifierName = position.identifier;
 }
 
 void Lexer::splitShiftRight() {

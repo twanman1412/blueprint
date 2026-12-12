@@ -77,6 +77,13 @@ bool Parser::parse(CodeGenerator& generator) {
 		return false;
 	}
 
+	// Instances of generic methods are made while code is generated, once a
+	// call tells their type arguments.
+	generator.setMethodInstantiator([this](const MethodImplAST& method, const std::vector<std::unique_ptr<TypeAST>>& typeArguments,
+	                                       const std::string& instanceName, std::vector<std::unique_ptr<ClassAST>>& newClasses) {
+		return instantiateMethod(method, typeArguments, instanceName, newClasses);
+	});
+
 	// Code is generated only once every class is parsed, so classes can refer
 	// to classes declared after them.
 	if (!generator.codegenProgram(classes)) {
@@ -92,14 +99,18 @@ bool Parser::parse(CodeGenerator& generator) {
 
 // Parses each generic class again for every set of type arguments it is used
 // with, adding the instances to `classes`. An instance can use more of them.
+// The first call gets every class parsed; later ones, made while generating
+// code for an instance of a generic method, only get the new instances.
 bool Parser::instantiateGenericClasses(std::vector<std::unique_ptr<ClassAST>>& classes) {
-	std::set<std::string> classNames{"Object"};
-	for (const auto& classAST : classes) {
-		if (genericClasses.count(classAST->getName())) {
-			std::cerr << "Error: Class '" << classAST->getName() << "' is declared twice, once as a generic class." << std::endl;
-			return false;
+	if (classNames.empty()) {
+		classNames.insert("Object");
+		for (const auto& classAST : classes) {
+			if (genericClasses.count(classAST->getName())) {
+				std::cerr << "Error: Class '" << classAST->getName() << "' is declared twice, once as a generic class." << std::endl;
+				return false;
+			}
+			classNames.insert(classAST->getName());
 		}
-		classNames.insert(classAST->getName());
 	}
 
 	// Every class in a type argument exists; an instance in one is checked as
@@ -120,8 +131,8 @@ bool Parser::instantiateGenericClasses(std::vector<std::unique_ptr<ClassAST>>& c
 	// `class A<T> { A<A<T>> next; }` does, would never stop.
 	const size_t maxNesting = 16;
 	// Parsing an instance can add instances, but leaves the earlier ones in place.
-	for (size_t i = 0; i < genericInstances.size(); ++i) {
-		const GenericInstance& instance = genericInstances[i];
+	for (; nextGenericInstance < genericInstances.size(); ++nextGenericInstance) {
+		const GenericInstance& instance = genericInstances[nextGenericInstance];
 		size_t depth = 0;
 		size_t maxDepth = 0;
 		for (char c : instance.name) {
@@ -146,12 +157,12 @@ bool Parser::instantiateGenericClasses(std::vector<std::unique_ptr<ClassAST>>& c
 			return false;
 		}
 		const size_t expected = generic->second.typeParameters.size();
-		if (instance.typeArguments.size() != expected) {
+		if (instance.typeArguments().size() != expected) {
 			std::cerr << "Error: Class '" << instance.genericName << "' takes " << expected << " type argument" << (expected == 1 ? "" : "s")
-			          << ", but '" << instance.name << "' gives " << instance.typeArguments.size() << "." << std::endl;
+			          << ", but '" << instance.name << "' gives " << instance.typeArguments().size() << "." << std::endl;
 			return false;
 		}
-		for (const auto& argument : instance.typeArguments) {
+		for (const auto& argument : instance.typeArguments()) {
 			if (!checkTypeArgument(*argument, instance.name)) {
 				return false;
 			}
@@ -165,6 +176,7 @@ bool Parser::instantiateGenericClasses(std::vector<std::unique_ptr<ClassAST>>& c
 			std::cerr << "Error: Failed to parse '" << instance.name << "'." << std::endl;
 			return false;
 		}
+		classAST->setInstanceType(std::unique_ptr<ClassTypeAST>(static_cast<ClassTypeAST*>(cloneType(*instance.type).release())));
 		classes.push_back(std::move(classAST));
 	}
 
@@ -180,4 +192,36 @@ bool Parser::instantiateGenericClasses(std::vector<std::unique_ptr<ClassAST>>& c
 		}
 	}
 	return true;
+}
+
+// Parses generic method `method` again with its type parameters standing for
+// `typeArguments`, for the instance `instanceName` ("C.max<i32>"). The
+// instances of generic classes it uses for the first time are added to
+// `newClasses`. Null on an error.
+std::unique_ptr<MethodImplAST> Parser::instantiateMethod(const MethodImplAST& method, const std::vector<std::unique_ptr<TypeAST>>& typeArguments,
+                                                         const std::string& instanceName,
+                                                         std::vector<std::unique_ptr<ClassAST>>& newClasses) {
+	const MethodTemplate& methodTemplate = methodTemplates.at(&method);
+	this->typeArguments.clear();
+	for (const auto& [parameter, argument] : methodTemplate.classTypeArguments) {
+		this->typeArguments[parameter] = cloneType(*argument);
+	}
+	for (size_t i = 0; i < typeArguments.size(); ++i) {
+		this->typeArguments[method.getTypeParameters()[i]] = cloneType(*typeArguments[i]);
+	}
+	recordInstances = true;
+	instantiatingMethod = true;
+	lexer.reset(methodTemplate.start);
+	std::vector<std::unique_ptr<FieldDeclAST>> fields;
+	std::vector<std::unique_ptr<MethodImplAST>> methodImpls;
+	std::vector<std::unique_ptr<MethodImplAST>> constructors;
+	std::unique_ptr<MethodImplAST> destructor;
+	const bool parsed = parseClassMember(methodTemplate.className, fields, methodImpls, constructors, destructor);
+	instantiatingMethod = false;
+	this->typeArguments.clear();
+	if (!parsed || methodImpls.size() != 1 || !instantiateGenericClasses(newClasses)) {
+		std::cerr << "Error: Failed to parse '" << instanceName << "'." << std::endl;
+		return nullptr;
+	}
+	return std::move(methodImpls[0]);
 }

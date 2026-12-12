@@ -351,6 +351,19 @@ blueprint Utilities {
 }
 ```
 
+A class declares a generic method with its type parameters after the name, `public static T larger<T>(T a, T b)`, and a call infers them from the types of its arguments:
+
+```blueprint
+i64 big = 10;
+i32 small = 20;
+Choose.larger(3, 9);          // T = i32
+Choose.larger(big, small);    // T = i64: the i32 widens to it
+Choose.larger(1, 2.5);        // T = f64: the type both constants reach
+Choose.unwrap(new Box<i32>(5));   // T = i32, from a parameter of type Box<T>
+```
+
+Each parameter type that mentions a type parameter (`T`, `T?`, `Box<T>`) takes it from its argument's type. When two arguments give it different types, it is the one the other reaches: the wider number, or the superclass. A constant argument only gives a type parameter that no other argument gives, so `larger(small, 1)` is `larger<i32>`. A type parameter that no argument gives, as in `T make<T>()`, is a compile error, for now: calls with explicit type arguments (`parse<i32>(s)`) aren't supported yet.
+
 ### Bounded Generics
 
 Generics can be constrained to implement specific blueprints. Several bounds on one parameter are joined with `&`; a comma always starts the next type parameter. A type argument must satisfy all of its bounds. Generics are invariant in BluePrint:
@@ -450,11 +463,11 @@ Generic code is **monomorphized**: each combination of type arguments gets its o
 Rules in detail:
 
 - **Each instance is a class.** `Box<i32>` and `Box<str>` are two unrelated classes, with their own static fields; `typeName()` gives `Box<i32>`, and `x instanceof Box<i32>` tests for that instance. A class can extend an instance (`class IntBox : Box<i32>`), and a generic class another generic class (`class LabeledBox<T> : Box<T>`), but not its own type parameter.
-- **Checked per instance.** The methods of a generic class are checked for each set of type arguments it is used with, so `(T) value` compiles in a `Narrowing<i8>` but not in a `Narrowing<Dog>`. Until bounds exist (v1.0), a generic class that is never used is only checked for its syntax.
+- **Checked per instance.** The methods of a generic class are checked for each set of type arguments it is used with, so `(T) value` compiles in a `Narrowing<i8>` but not in a `Narrowing<Dog>`; a generic method is checked for each set its calls infer. Until bounds exist (v1.0), a generic class or method that is never used is only checked for its syntax.
 - **No objects of `T`.** `new T()` is a compile error: `T` may stand for a type without that constructor, or for a primitive type.
 - **Syntax.** `>>` closes two type argument lists, as in `Box<Box<i32>>`. A generic class whose instances keep growing, such as `class A<T> { A<A<T>>? next; }`, is a compile error once its type arguments nest more than 16 deep.
 
-So far, the static members of an instance are only used from inside its class (not as `Box<i32>.count`), a cast to an instance is written with `as` (not `(Box<i32>) x`), and arrays can't be type arguments.
+So far, a generic method is not virtual: it can't be overridden, and it can't have overloads with as many parameters, in its class or its superclasses. The static members of an instance are only used from inside its class (not as `Box<i32>.count`), a cast to an instance is written with `as` (not `(Box<i32>) x`), and arrays can't be type arguments.
 
 ## Multiple Inheritance
 

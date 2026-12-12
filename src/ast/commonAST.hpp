@@ -2,6 +2,7 @@
 
 #include <string>
 #include <memory>
+#include <vector>
 
 class TypeAST {
     public:
@@ -54,13 +55,21 @@ class NullableTypeAST : public TypeAST {
         std::unique_ptr<TypeAST> inner;
 };
 
-// A class used as a type: `Counter c`.
+// A class used as a type: `Counter c`. An instance of a generic class,
+// `Box<i32>`, is named after its type arguments, and also keeps them.
 class ClassTypeAST : public TypeAST {
     public:
         ClassTypeAST(const std::string& name) : name(name) {}
+        ClassTypeAST(const std::string& name, const std::string& genericName, std::vector<std::unique_ptr<TypeAST>> typeArguments)
+            : name(name), genericName(genericName), typeArguments(std::move(typeArguments)) {}
         const std::string& getName() const { return name; }
+        // "Box" for `Box<i32>`; empty for a class that isn't an instance.
+        const std::string& getGenericName() const { return genericName; }
+        const std::vector<std::unique_ptr<TypeAST>>& getTypeArguments() const { return typeArguments; }
     private:
         std::string name;
+        std::string genericName;
+        std::vector<std::unique_ptr<TypeAST>> typeArguments;
 };
 
 // The name of a primitive type, as written: "i32", "str", ...

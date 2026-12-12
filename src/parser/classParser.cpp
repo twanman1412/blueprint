@@ -40,7 +40,7 @@ std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 	std::vector<std::string> typeParameters;
 	int16_t currentToken = lexer.getNextToken();
 	if (currentToken == '<') {
-		if (!parseTypeParameters(className, typeParameters)) {
+		if (!parseTypeParameters("class '" + className + "'", className, typeParameters)) {
 			return nullptr;
 		}
 		currentToken = lexer.getCurrentToken();
@@ -50,7 +50,7 @@ std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 	// first checked.
 	typeArguments.clear();
 	for (size_t i = 0; i < typeParameters.size(); ++i) {
-		typeArguments[typeParameters[i]] = instantiating ? cloneType(*instantiating->typeArguments[i])
+		typeArguments[typeParameters[i]] = instantiating ? cloneType(*instantiating->typeArguments()[i])
 		                                                 : std::make_unique<ClassTypeAST>(typeParameters[i]);
 	}
 	recordInstances = typeParameters.empty() || instantiating;
@@ -119,29 +119,62 @@ std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 	                                  std::move(supertypeNames), isAbstract, isFinal, std::move(destructor), std::move(typeParameters));
 }
 
-// The type parameters `<T, U>` of generic class `className`, starting at the
-// '<'. Moves past the '>'.
-bool Parser::parseTypeParameters(const std::string& className, std::vector<std::string>& typeParameters) {
+// The type parameters `<T, U>` of `owner` ("class 'Box'", "method 'max'"),
+// starting at the '<'. None may be named `reserved`. Moves past the '>'.
+bool Parser::parseTypeParameters(const std::string& owner, const std::string& reserved, std::vector<std::string>& typeParameters) {
 	do {
 		if (lexer.getNextToken() != tok_identifier) {
-			std::cerr << "Error: Expected a type parameter name in the header of class '" << className << "'." << std::endl;
+			std::cerr << "Error: Expected a type parameter name in the header of " << owner << "." << std::endl;
 			return false;
 		}
 		const std::string name = lexer.getIdentifierName();
-		if (name == className || std::find(typeParameters.begin(), typeParameters.end(), name) != typeParameters.end()) {
-			std::cerr << "Error: Class '" << className << "' can't have a type parameter named '" << name << "'; "
-			          << (name == className ? "it is the name of the class." : "it has one already.") << std::endl;
+		if (name == reserved || std::find(typeParameters.begin(), typeParameters.end(), name) != typeParameters.end()) {
+			std::cerr << "Error: The type parameters of " << owner << " can't include '" << name << "'; "
+			          << (name == reserved ? "it is the name of the " + owner.substr(0, owner.find(' ')) + "." : "it is there already.")
+			          << std::endl;
 			return false;
 		}
 		typeParameters.push_back(name);
 	} while (lexer.getNextToken() == ',');
 	if (lexer.getCurrentToken() != '>') {
-		std::cerr << "Error: Expected ',' or '>' after type parameter '" << typeParameters.back() << "' of class '" << className << "'."
-		          << std::endl;
+		std::cerr << "Error: Expected ',' or '>' after type parameter '" << typeParameters.back() << "' of " << owner << "." << std::endl;
 		return false;
 	}
 	lexer.getNextToken();
 	return true;
+}
+
+// The type parameters of the member at the current token if it is a generic
+// method, `T max<T>(...)`, found by reading ahead to its '('; none otherwise.
+// They are needed before the return type, which may use them. Stays at the
+// current token.
+std::vector<std::string> Parser::scanMethodTypeParameters() {
+	const Lexer::Position start = lexer.mark();
+	std::vector<std::pair<int16_t, std::string>> tokens;
+	int16_t token = lexer.getCurrentToken();
+	while (token != '(' && token != ';' && token != '=' && token != '{' && token != '}' && token != tok_eof) {
+		tokens.emplace_back(token, token == tok_identifier ? lexer.getIdentifierName() : "");
+		token = lexer.getNextToken();
+	}
+	lexer.reset(start);
+
+	// `name < T , U > (`: identifiers and commas back to the '<'.
+	std::vector<std::string> parameters;
+	if (token != '(' || tokens.empty() || tokens.back().first != '>') {
+		return parameters;
+	}
+	size_t i = tokens.size() - 1;
+	while (i-- > 0 && tokens[i].first != '<') {
+		if (tokens[i].first == tok_identifier) {
+			parameters.insert(parameters.begin(), tokens[i].second);
+		} else if (tokens[i].first != ',') {
+			return {};
+		}
+	}
+	if (i == 0 || i == static_cast<size_t>(-1) || tokens[i - 1].first != tok_identifier) {
+		return {};
+	}
+	return parameters;
 }
 
 // One member: `[public] [static] T name(params) { body }`, a field
@@ -153,6 +186,38 @@ bool Parser::parseClassMember(const std::string& className,
                               std::vector<std::unique_ptr<MethodImplAST>>& methodImpls,
                               std::vector<std::unique_ptr<MethodImplAST>>& constructors,
                               std::unique_ptr<MethodImplAST>& destructor) {
+	// A generic method is checked with its type parameters standing for
+	// themselves, and no instances are recorded; the code generator asks for
+	// its instances (see instantiateMethod), when its type parameters stand
+	// for their type arguments already.
+	const Lexer::Position start = lexer.mark();
+	const std::vector<std::string> methodTypeParameters = instantiatingMethod ? std::vector<std::string>{} : scanMethodTypeParameters();
+	const bool recordTemplate = recordInstances;
+	for (const std::string& parameter : methodTypeParameters) {
+		if (typeArguments.count(parameter)) {
+			std::cerr << "Error: A method of class '" << className << "' can't have a type parameter '" << parameter
+			          << "'; the class has one with that name." << std::endl;
+			return false;
+		}
+	}
+	for (const std::string& parameter : methodTypeParameters) {
+		typeArguments[parameter] = std::make_unique<ClassTypeAST>(parameter); // parseTypeParameters reports a repeated one
+	}
+	if (!methodTypeParameters.empty()) {
+		recordInstances = false;
+	}
+	struct MethodScope {
+		Parser& parser;
+		const std::vector<std::string>& parameters;
+		bool recordInstances;
+		~MethodScope() {
+			for (const std::string& parameter : parameters) {
+				parser.typeArguments.erase(parameter);
+			}
+			parser.recordInstances = recordInstances;
+		}
+	} methodScope{*this, methodTypeParameters, recordTemplate};
+
 	// Modifiers, in any order: at most one access modifier, `static` and `final`.
 	bool hasAccessModifier = false;
 	Access access = Access::Private;
@@ -246,12 +311,37 @@ bool Parser::parseClassMember(const std::string& className,
 	}
 	const std::string name = lexer.getIdentifierName();
 
-	if (lexer.getNextToken() == '(') {
-		auto method = parseMethodRest(access, isStatic, isFinal, std::move(type), name);
+	// `T max<T>(...)`: an instance has no type parameters of its own.
+	std::vector<std::string> typeParameters;
+	if (lexer.getNextToken() == '<') {
+		if (!parseTypeParameters("method '" + name + "'", "", typeParameters)) {
+			return false;
+		}
+		if (lexer.getCurrentToken() != '(') {
+			std::cerr << "Error: Expected '(' after the type parameters of method '" << name << "'." << std::endl;
+			return false;
+		}
+		if (instantiatingMethod) {
+			typeParameters.clear();
+		}
+	}
+	if (lexer.getCurrentToken() == '(') {
+		auto method = parseMethodRest(access, isStatic, isFinal, std::move(type), name, typeParameters);
 		if (!method) {
 			return false;
 		}
 		Parser::logln("Parsed Method Implementation");
+		if (!typeParameters.empty() && recordTemplate) {
+			MethodTemplate& methodTemplate = methodTemplates[method.get()];
+			methodTemplate.start = start;
+			methodTemplate.className = className;
+			methodTemplate.classTypeArguments.clear();
+			for (const auto& [parameter, argument] : typeArguments) {
+				if (std::find(typeParameters.begin(), typeParameters.end(), parameter) == typeParameters.end()) {
+					methodTemplate.classTypeArguments[parameter] = cloneType(*argument);
+				}
+			}
+		}
 		methodImpls.push_back(std::move(method));
 		return true;
 	}
@@ -309,7 +399,7 @@ bool Parser::parseFieldDeclaratorsRest(Access access, bool isStatic, std::unique
 // Parses the rest of a method after `T name`, from the '(' of its parameter
 // list to the '}' that closes its body. Moves past the '}'.
 std::unique_ptr<MethodImplAST> Parser::parseMethodRest(Access access, bool isStatic, bool isFinal, std::unique_ptr<TypeAST> returnType,
-                                                       const std::string& methodName) {
+                                                       const std::string& methodName, std::vector<std::string> typeParameters) {
 	Parser::logln("Parsing Method Implementation...");
 
 	if (dynamic_cast<const ArrayTypeAST*>(returnType.get())) {
@@ -331,7 +421,8 @@ std::unique_ptr<MethodImplAST> Parser::parseMethodRest(Access access, bool isSta
 		std::move(params),
 		std::move(body),
 		isStatic,
-		isFinal
+		isFinal,
+		std::move(typeParameters)
 	);
 }
 

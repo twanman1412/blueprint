@@ -51,9 +51,10 @@ class MethodImplAST {
 				std::vector<std::unique_ptr<TypedIdentifierAST>> params,
 				std::vector<std::unique_ptr<StmtAST>> body,
 				bool isStatic = false,
-				bool isFinal = false)
+				bool isFinal = false,
+				std::vector<std::string> typeParameters = {})
 				: access(access), returnType(std::move(returnType)), name(name), params(std::move(params)), body(std::move(body)),
-				  isStatic(isStatic), isFinal(isFinal) {}
+				  isStatic(isStatic), isFinal(isFinal), typeParameters(std::move(typeParameters)) {}
 
 		Access getAccess() const { return access; }
 		bool getIsStatic() const { return isStatic; }
@@ -63,6 +64,10 @@ class MethodImplAST {
 		const std::string &getName() const { return name; }
 		const std::vector<std::unique_ptr<TypedIdentifierAST>> &getParams() const { return params; }
 		const std::vector<std::unique_ptr<StmtAST>> &getBody() const { return body; }
+		// A generic method `T name<T, U>(...)` lists its type parameters; the
+		// code generator asks the parser for an instance, with the type
+		// parameters replaced, for each set of type arguments a call infers.
+		const std::vector<std::string> &getTypeParameters() const { return typeParameters; }
 		llvm::Value *codegen(CodeGenerator& generator);
 
 	private:
@@ -73,6 +78,7 @@ class MethodImplAST {
 		std::vector<std::unique_ptr<StmtAST>> body;
 		bool isStatic = false;
 		bool isFinal = false;
+		std::vector<std::string> typeParameters;
 };
 
 // A class. Its constructors are void methods named after the class; without
@@ -108,6 +114,10 @@ class ClassAST : public ProgramAST {
 		// Null when the class declares none.
 		MethodImplAST *getDestructor() const { return destructor.get(); }
 		const std::vector<std::string> &getTypeParameters() const { return typeParameters; }
+		// For an instance of a generic class: its type, `Box<i32>`, with the
+		// type arguments. Null for any other class.
+		const ClassTypeAST *getInstanceType() const { return instanceType.get(); }
+		void setInstanceType(std::unique_ptr<ClassTypeAST> type) { instanceType = std::move(type); }
 		llvm::Value *codegen(CodeGenerator& generator) override;
 
 	private:
@@ -120,5 +130,6 @@ class ClassAST : public ProgramAST {
 		bool isFinal;
 		std::unique_ptr<MethodImplAST> destructor;
 		std::vector<std::string> typeParameters;
+		std::unique_ptr<ClassTypeAST> instanceType;
 };
 

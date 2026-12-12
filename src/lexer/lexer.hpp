@@ -17,15 +17,15 @@ class Lexer {
 		void ungetCurrentToken();
         int16_t getCurrentToken();
 
-        // Where the lexer is: `mark` it at a keyword, and `reset` to the mark
-        // to read the same tokens again (the values of the token at the mark
-        // aren't restored, so it must be one without a value).
+        // Where the lexer is: `mark` it at a keyword or an identifier, and
+        // `reset` to the mark to read the same tokens again.
         struct Position {
             size_t index;
             int16_t token;
+            std::string identifier;
         };
-        Position mark() const { return {currentIndex, currentToken}; }
-        void reset(Position position);
+        Position mark() const { return {currentIndex, currentToken, identifierName}; }
+        void reset(const Position& position);
         // Makes a current `>>` a single `>`, as if its first `>` was read
         // already: `Box<Box<i32>>` closes two type argument lists.
         void splitShiftRight();

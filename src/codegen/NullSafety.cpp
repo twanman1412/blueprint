@@ -182,11 +182,9 @@ std::optional<CodeGenerator::ValueType> CodeGenerator::nullableTypeOfExpr(ExprAS
         }
         // Overloads with as many parameters as there are arguments return the
         // same type (see declareClassMembers), so any of them tells.
-        for (const ClassInfo::Method* method : lookupMethods(*owner, call->getName())) {
-            if (method->params().size() == call->getArgs().size()) {
-                const ValueType result = valueTypeOf(method->ast->getReturnType());
-                return result.nullable ? std::optional<ValueType>(result) : std::nullopt;
-            }
+        if (const ClassInfo::Method* method = sizedMethod(*call, *owner)) {
+            const ValueType result = valueTypeOf(method->ast->getReturnType());
+            return result.nullable ? std::optional<ValueType>(result) : std::nullopt;
         }
         return std::nullopt;
     }

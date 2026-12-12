@@ -79,6 +79,15 @@ public:
     // Declares the members of every class, then generates their code.
     bool codegenProgram(std::vector<std::unique_ptr<ClassAST>>& classes);
 
+    // Parses generic method `method` again for the instance `instanceName`
+    // ("C.max<i32>"), with its type parameters standing for `typeArguments`,
+    // and adds the instances of generic classes it uses for the first time to
+    // `newClasses`. Null on an error. The parser provides it.
+    using MethodInstantiator = std::function<std::unique_ptr<MethodImplAST>(
+        const MethodImplAST& method, const std::vector<std::unique_ptr<TypeAST>>& typeArguments, const std::string& instanceName,
+        std::vector<std::unique_ptr<ClassAST>>& newClasses)>;
+    void setMethodInstantiator(MethodInstantiator instantiator) { InstantiateMethod = std::move(instantiator); }
+
     // Utility methods
     llvm::LLVMContext& getContext() { return TheContext; }
     llvm::IRBuilder<>& getBuilder() { return Builder; }
@@ -187,12 +196,19 @@ private:
             // An instance method's place in the vtable of its class, which
             // an override takes over.
             unsigned slot = 0;
+            // An instance of a generic method, called without dispatch.
+            bool isInstance = false;
             bool isStatic() const { return ast->getIsStatic(); }
+            // A generic method has no function of its own, only instances:
+            // see GenericMethods.cpp.
+            bool isGeneric() const { return ast && !ast->getTypeParameters().empty(); }
             const std::vector<std::unique_ptr<TypedIdentifierAST>>& params() const;
             // An implicit constructor is public.
             Access access() const { return ast ? ast->getAccess() : Access::Public; }
         };
         std::string name;
+        // `Box<i32>` with its type arguments, for an instance of a generic class.
+        const ClassTypeAST* instanceType = nullptr;
         bool isApplication = false;
         bool isAbstract = false;
         bool isFinal = false;
@@ -241,6 +257,16 @@ private:
     std::map<std::string, ClassInfo> Classes;
     // The declaration of each class, by name.
     std::map<std::string, ClassAST*> ClassDeclarations;
+    // Generic methods: see GenericMethods.cpp. The instances made so far, by
+    // generic method and type arguments, and what they brought along: the
+    // instances of generic classes they use first. Their bodies are generated
+    // after those of the classes before them.
+    MethodInstantiator InstantiateMethod;
+    std::map<std::pair<const MethodImplAST*, std::string>, ClassInfo::Method> MethodInstances;
+    std::vector<std::unique_ptr<MethodImplAST>> MethodInstanceASTs;
+    std::vector<std::unique_ptr<ClassAST>> LateClasses;
+    std::vector<ClassAST*> PendingClassBodies;
+    std::vector<const ClassInfo::Method*> PendingMethodBodies;
     // `public final str typeName()` of Object: see codegenTypeName.
     std::unique_ptr<MethodImplAST> TypeNameMethod;
 
@@ -319,7 +345,25 @@ private:
                                      StmtAST& body);
     llvm::Value* codegenArrayDeclaration(VarDeclStmtAST& node, const ArrayTypeAST& arrayType);
     bool declareClassMembers(ClassAST& node, ClassInfo& info);
-    llvm::Function* declareMethodFunction(const ClassInfo& info, const MethodImplAST& method);
+    llvm::Function* declareMethodFunction(const ClassInfo& info, const MethodImplAST& method, const std::string& functionName = "");
+    bool codegenPendingBodies();
+    // Generic methods: see GenericMethods.cpp.
+    enum class Inference { Inferred, Unknown, Failed };
+    struct InferenceArgument {
+        std::unique_ptr<TypeAST> type; // null for the null literal, or a primitive of unknown kind
+        bool isConstant = false; // takes the type a non-constant argument gives
+        bool unknownKind = false;
+    };
+    Inference inferTypeArguments(const ClassInfo::Method& method, const std::vector<InferenceArgument>& arguments,
+                                 std::vector<std::unique_ptr<TypeAST>>& typeArguments, bool report);
+    std::unique_ptr<TypeAST> typeOfValue(const ValueType& type) const;
+    std::unique_ptr<TypeAST> typeOfClass(const ClassInfo& info) const;
+    const ClassInfo::Method* instantiateGenericMethod(const ClassInfo::Method& method, const std::vector<std::unique_ptr<TypeAST>>& typeArguments);
+    const ClassInfo::Method* staticGenericInstance(const ClassInfo::Method& method, const std::vector<std::unique_ptr<ExprAST>>& args,
+                                                   bool& unknown);
+    std::optional<PrimitiveTypeAST::PrimitiveKind> staticPrimitiveKind(ExprAST& expr);
+    const ClassInfo::Method* sizedMethod(const CallExprAST& call, const ClassInfo& owner);
+    bool addLateClasses(std::vector<std::unique_ptr<ClassAST>>& classes);
     llvm::Function* codegenFieldInitializers(ClassAST& node, const ClassInfo& info, bool isStatic);
     bool codegenZeroFields(ClassAST& node, const ClassInfo& info);
     bool codegenApplicationEntry(const std::vector<std::unique_ptr<ClassAST>>& classes);

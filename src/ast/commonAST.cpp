@@ -41,7 +41,11 @@ std::unique_ptr<TypeAST> cloneType(const TypeAST& type) {
         return std::make_unique<NullableTypeAST>(cloneType(*nullableType->getInner()));
     }
     if (const auto* classType = dynamic_cast<const ClassTypeAST*>(&type)) {
-        return std::make_unique<ClassTypeAST>(classType->getName());
+        std::vector<std::unique_ptr<TypeAST>> typeArguments;
+        for (const auto& argument : classType->getTypeArguments()) {
+            typeArguments.push_back(cloneType(*argument));
+        }
+        return std::make_unique<ClassTypeAST>(classType->getName(), classType->getGenericName(), std::move(typeArguments));
     }
     if (const auto* arrayType = dynamic_cast<const ArrayTypeAST*>(&type)) {
         return std::make_unique<ArrayTypeAST>(cloneType(*arrayType->getElementType()));

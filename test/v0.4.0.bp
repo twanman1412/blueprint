@@ -8,6 +8,10 @@
 // a nullable type; `T?` with a nullable T is T itself. Run this program under
 // valgrind as well: no object may be lost or freed twice. Only main's empty
 // argument array and the strs made at runtime, which aren't counted yet, remain.
+//
+// Generic methods: a method can have type parameters too, `T max<T>(T a, T b)`.
+// A call infers them from the types of its arguments, and calls the instance
+// for them, made the first time a call needs it.
 
 class Main : Application {
     public static void main(str[] args) {
@@ -79,6 +83,8 @@ class Main : Application {
         ring = new Node<i32>(3, null);
         System.collectCycles();              // the ring of 1 and 2 goes, without any output
         DefaultLogger.log(ring.value);       // 3
+
+        Methods.run();
         // at the end of main: coin 2 (top), coin 1 (still in coins), coin 6
     }
 }
@@ -115,6 +121,10 @@ class Box<T> {
 
     public i32 made() {
         return count;
+    }
+
+    public Pair<T, U> with<U>(U other) {
+        return new Pair<T, U>(item, other);
     }
 }
 
@@ -213,5 +223,87 @@ class Holder<T> {
 
     ~Holder() {
         DefaultLogger.log("holder of " + typeName() + " goes");
+    }
+}
+
+// Generic methods.
+class Methods {
+    public static void run() {
+        // the arguments' types tell the type arguments
+        DefaultLogger.log(Choose.larger(3, 9)); // 9: T = i32
+        i64 big = 10;
+        i32 small = 20;
+        DefaultLogger.log(Choose.larger(big, small)); // 20: T = i64, which an i32 widens to
+        DefaultLogger.log(Choose.larger(1, 2.5)); // 2.500000: constants give the type both reach, f64
+        DefaultLogger.log(Choose.pick(false, small * 2, big + 1)); // 11
+        DefaultLogger.log(Choose.pick(true, "first", "second")); // first
+        Animal animal = Choose.pick(true, new Dog(), new Animal()); // T = Animal
+        DefaultLogger.log(animal.sound());   // woof
+
+        // type parameters inside other types: T?, Box<T>
+        Box<str> box = Choose.wrap("hi");
+        DefaultLogger.log(box.get());        // hi
+        DefaultLogger.log(Choose.unwrap(new Box<i32>(5)) + 1); // 6: T = i32, from Box<i32>
+        DefaultLogger.log(Choose.unwrap(new IntBox(7))); // 7: an IntBox is a Box<i32>
+        DefaultLogger.log(Choose.wrap(Choose.wrap(true)).typeName()); // Box<Box<bool>>, first used here
+        str? missing = Choose.when(false, "x");
+        DefaultLogger.log(missing ?? "null"); // null
+
+        // instance methods, in generic classes too, and recursion
+        DefaultLogger.log(new Counter().depth(new Coin(8), 3)); // coin 8 goes (the argument, after the call), 3
+        Pair<i32, str> pair = new Box<i32>(1).with("one");
+        DefaultLogger.log(pair.first + " " + pair.second); // 1 one
+    }
+}
+
+class Animal {
+    public str sound() {
+        return "...";
+    }
+}
+
+class Dog : Animal {
+    public str sound() {
+        return "woof";
+    }
+}
+
+class Choose {
+    public static T larger<T>(T a, T b) {
+        if (a > b) {
+            return a;
+        }
+        return b;
+    }
+
+    public static T pick<T>(bool first, T a, T b) {
+        if (first) {
+            return a;
+        }
+        return b;
+    }
+
+    public static Box<T> wrap<T>(T item) {
+        return new Box<T>(item);
+    }
+
+    public static T unwrap<T>(Box<T> box) {
+        return box.get();
+    }
+
+    public static T? when<T>(bool present, T value) {
+        if (present) {
+            return value;
+        }
+        return null;
+    }
+}
+
+class Counter {
+    public i32 depth<T>(T item, i32 n) {
+        if (n == 0) {
+            return 0;
+        }
+        return depth(item, n - 1) + 1;   // the same instance
     }
 }

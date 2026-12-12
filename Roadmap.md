@@ -52,7 +52,7 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 
 ### v0.4.0: Generics & Inference
 - [x] **Generics:** Type parameter syntax (`<T>`) for classes, compiled by monomorphization.
-- [ ] **Generic Methods:** Type parameters at the method level, with type-argument inference from the arguments.
+- [x] **Generic Methods:** Type parameters at the method level, with type-argument inference from the arguments.
 - [ ] **Generic Arrays:** `T[]`, `new T?[n]` and the fill form for type parameters; arrays and generics are invariant; nullable type arguments (`Box<str?>`).
 - [ ] **Inference:** `var` for local variable type deduction, and the diamond form `new Box<>()`.
 - [ ] **Static Types:** A type-checking pass that infers the type of every expression, and the type its context expects, before code generation. Overload resolution then uses these inferred argument types instead of generating the arguments first, which lifts the v0.2 limit: overloads with the same number of parameters may return different kinds of results (`Wallet find(i32 id)` next to `i32 find(str name)`).

@@ -50,7 +50,7 @@ class Parser {
 		bool parseFieldDeclaratorsRest(Access access, bool isStatic, std::unique_ptr<TypeAST> type, const std::string& firstName,
 		                               std::vector<std::unique_ptr<FieldDeclAST>>& fields);
 		std::unique_ptr<MethodImplAST> parseMethodRest(Access access, bool isStatic, bool isFinal, std::unique_ptr<TypeAST> returnType,
-		                                               const std::string& methodName);
+		                                               const std::string& methodName, std::vector<std::string> typeParameters = {});
 		std::unique_ptr<MethodImplAST> parseConstructorRest(Access access, const std::string& className);
 		std::unique_ptr<MethodImplAST> parseDestructor(Access access, const std::string& className);
 		bool parseParameters(const std::string& owner, std::vector<std::unique_ptr<TypedIdentifierAST>>& params);
@@ -66,7 +66,10 @@ class Parser {
 		std::unique_ptr<TypeAST> parseVariableType();
 		bool parseClassDeclarationType(const std::string& name, std::unique_ptr<TypeAST>& type);
 		std::unique_ptr<TypeAST> parseClassTypeRest(const std::string& name);
-		bool parseTypeParameters(const std::string& className, std::vector<std::string>& typeParameters);
+		bool parseTypeParameters(const std::string& owner, const std::string& reserved, std::vector<std::string>& typeParameters);
+		std::vector<std::string> scanMethodTypeParameters();
+		std::unique_ptr<MethodImplAST> instantiateMethod(const MethodImplAST& method, const std::vector<std::unique_ptr<TypeAST>>& typeArguments,
+		                                                 const std::string& instanceName, std::vector<std::unique_ptr<ClassAST>>& newClasses);
 		bool instantiateGenericClasses(std::vector<std::unique_ptr<ClassAST>>& classes);
 		std::unique_ptr<StmtAST> parseVariableDeclarationRest(std::unique_ptr<TypeAST> type, const std::string &name);
 		std::unique_ptr<StmtAST> parseForColonRest(std::unique_ptr<TypeAST> type, const std::string &name);
@@ -99,10 +102,17 @@ class Parser {
 		struct GenericInstance {
 			std::string name; // as spelled: "Box<i32>"
 			std::string genericName;
-			std::vector<std::unique_ptr<TypeAST>> typeArguments;
+			std::unique_ptr<TypeAST> type; // the ClassTypeAST, with the type arguments
+			const std::vector<std::unique_ptr<TypeAST>>& typeArguments() const {
+				return static_cast<const ClassTypeAST&>(*type).getTypeArguments();
+			}
 		};
 		std::deque<GenericInstance> genericInstances;
 		std::set<std::string> genericInstanceNames;
+		size_t nextGenericInstance = 0; // the first that isn't parsed yet
+		// The classes that aren't generic, and Object; filled by the first
+		// call of instantiateGenericClasses.
+		std::set<std::string> classNames;
 		// The instance being parsed, null outside of one.
 		const GenericInstance* instantiating = nullptr;
 		// While a generic class is parsed: what each type parameter stands
@@ -111,6 +121,16 @@ class Parser {
 		// instances are recorded.
 		std::map<std::string, std::unique_ptr<TypeAST>> typeArguments;
 		bool recordInstances = true;
+		// Where each generic method starts, with what the type parameters of
+		// its class stand for there, so it can be parsed again for an instance.
+		struct MethodTemplate {
+			Lexer::Position start;
+			std::string className;
+			std::map<std::string, std::unique_ptr<TypeAST>> classTypeArguments;
+		};
+		std::map<const MethodImplAST*, MethodTemplate> methodTemplates;
+		// While an instance of a generic method is parsed.
+		bool instantiatingMethod = false;
 		// The classes named without type arguments: none may be generic.
 		std::set<std::string> plainClassNames;
 };
