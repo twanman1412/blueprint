@@ -239,6 +239,8 @@ private:
         std::vector<Method> constructors;
     };
     std::map<std::string, ClassInfo> Classes;
+    // The declaration of each class, by name.
+    std::map<std::string, ClassAST*> ClassDeclarations;
     // `public final str typeName()` of Object: see codegenTypeName.
     std::unique_ptr<MethodImplAST> TypeNameMethod;
 
@@ -317,6 +319,7 @@ private:
                                      StmtAST& body);
     llvm::Value* codegenArrayDeclaration(VarDeclStmtAST& node, const ArrayTypeAST& arrayType);
     bool declareClassMembers(ClassAST& node, ClassInfo& info);
+    llvm::Function* declareMethodFunction(const ClassInfo& info, const MethodImplAST& method);
     llvm::Function* codegenFieldInitializers(ClassAST& node, const ClassInfo& info, bool isStatic);
     bool codegenZeroFields(ClassAST& node, const ClassInfo& info);
     bool codegenApplicationEntry(const std::vector<std::unique_ptr<ClassAST>>& classes);
@@ -420,7 +423,7 @@ private:
     void createVtable(ClassInfo& info);
     std::string codeWithoutObject() const;
     bool resolveSupertypes(ClassAST& node, ClassInfo& info);
-    bool declareClassAndSuperclasses(ClassInfo& info, std::map<std::string, ClassAST*>& declarations);
+    bool declareClassAndSuperclasses(ClassInfo& info);
     bool codegenSuperConstructorCall(const ClassInfo& info, const SuperCallStmtAST* call, bool isImplicit);
     llvm::Value* instanceFieldPointer(llvm::Value* object, const std::string& name,
                                       const ClassInfo::Field& field);

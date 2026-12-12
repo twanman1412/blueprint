@@ -5235,13 +5235,12 @@ bool CodeGenerator::checkOverride(const ClassInfo& info, const MethodImplAST& me
 
 // Declares the members of a class after those of its superclasses, whose
 // fields start its objects.
-bool CodeGenerator::declareClassAndSuperclasses(ClassInfo& info, std::map<std::string, ClassAST*>& declarations) {
+bool CodeGenerator::declareClassAndSuperclasses(ClassInfo& info) {
     if (info.type) {
         return true; // already declared, or Object
     }
     ClassInfo& superclass = Classes.at(info.superclass->name);
-    return declareClassAndSuperclasses(superclass, declarations)
-        && declareClassMembers(*declarations.at(info.name), info);
+    return declareClassAndSuperclasses(superclass) && declareClassMembers(*ClassDeclarations.at(info.name), info);
 }
 
 bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
@@ -5348,40 +5347,10 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
             }
         }
 
-        llvm::Type* returnType = getLLVMType(method->getReturnType());
-        if (!returnType) {
-            logError("Unknown method return type");
+        llvm::Function* function = declareMethodFunction(info, *method);
+        if (!function) {
             return false;
         }
-        std::vector<llvm::Type*> parameterTypes;
-        if (!method->getIsStatic()) {
-            parameterTypes.push_back(llvm::PointerType::getUnqual(TheContext)); // this
-        }
-        for (const auto& parameter : method->getParams()) {
-            if (const auto* arrayType = dynamic_cast<const ArrayTypeAST*>(parameter->getType())) {
-                const PrimitiveTypeAST* elementType = getPrimitiveType(arrayType->getElementType());
-                if (!info.isApplication || !method->getIsStatic() || method->getName() != "main"
-                    || !elementType || elementType->getKind() != PrimitiveTypeAST::STR) {
-                    logError(("Method '" + methodName + "' has an array parameter; only main(str[] args) can have one so far").c_str());
-                    return false;
-                }
-                parameterTypes.push_back(getRuntimeArrayType());
-                continue;
-            }
-            if (!checkTypeExists(parameter->getType(), "parameter '" + parameter->getName() + "' of method '" + methodName + "'")) {
-                return false;
-            }
-            llvm::Type* parameterType = getLLVMType(parameter->getType());
-            if (!parameterType || parameterType->isVoidTy()) {
-                logError("Invalid method parameter type");
-                return false;
-            }
-            parameterTypes.push_back(parameterType);
-        }
-
-        llvm::FunctionType* functionType = llvm::FunctionType::get(returnType, parameterTypes, false);
-        llvm::Function* function = llvm::Function::Create(functionType, llvm::Function::ExternalLinkage,
-                                                          methodName, TheModule.get());
         ClassInfo::Method& declared = info.methods[method->getName()].emplace_back(ClassInfo::Method{function, method.get(), &info});
         if (inherited) {
             declared.slot = inherited->slot;
@@ -5393,6 +5362,45 @@ bool CodeGenerator::declareClassMembers(ClassAST& node, ClassInfo& info) {
     }
     createVtable(info);
     return declareConstructor(node, info);
+}
+
+// Declares `Name.method(this, params)`, the function of method `method` of
+// class `info`, after checking its parameter types. Null on an error.
+llvm::Function* CodeGenerator::declareMethodFunction(const ClassInfo& info, const MethodImplAST& method) {
+    const std::string methodName = info.name + "." + method.getName();
+    llvm::Type* returnType = getLLVMType(method.getReturnType());
+    if (!returnType) {
+        logError("Unknown method return type");
+        return nullptr;
+    }
+    std::vector<llvm::Type*> parameterTypes;
+    if (!method.getIsStatic()) {
+        parameterTypes.push_back(llvm::PointerType::getUnqual(TheContext)); // this
+    }
+    for (const auto& parameter : method.getParams()) {
+        if (const auto* arrayType = dynamic_cast<const ArrayTypeAST*>(parameter->getType())) {
+            const PrimitiveTypeAST* elementType = getPrimitiveType(arrayType->getElementType());
+            if (!info.isApplication || !method.getIsStatic() || method.getName() != "main"
+                || !elementType || elementType->getKind() != PrimitiveTypeAST::STR) {
+                logError(("Method '" + methodName + "' has an array parameter; only main(str[] args) can have one so far").c_str());
+                return nullptr;
+            }
+            parameterTypes.push_back(getRuntimeArrayType());
+            continue;
+        }
+        if (!checkTypeExists(parameter->getType(), "parameter '" + parameter->getName() + "' of method '" + methodName + "'")) {
+            return nullptr;
+        }
+        llvm::Type* parameterType = getLLVMType(parameter->getType());
+        if (!parameterType || parameterType->isVoidTy()) {
+            logError("Invalid method parameter type");
+            return nullptr;
+        }
+        parameterTypes.push_back(parameterType);
+    }
+
+    llvm::FunctionType* functionType = llvm::FunctionType::get(returnType, parameterTypes, false);
+    return llvm::Function::Create(functionType, llvm::Function::ExternalLinkage, methodName, TheModule.get());
 }
 
 // Declares `Name.<new>(this, params)` for each declared constructor, or for
@@ -5750,7 +5758,6 @@ bool CodeGenerator::codegenProgram(std::vector<std::unique_ptr<ClassAST>>& class
 
     // Every class exists before any member is declared, so members can have
     // the type of any class.
-    std::map<std::string, ClassAST*> declarations;
     for (const auto& classAST : classes) {
         if (classAST->getName() == "Object") {
             logError("Class 'Object' is built in, so it can't be declared");
@@ -5761,7 +5768,7 @@ bool CodeGenerator::codegenProgram(std::vector<std::unique_ptr<ClassAST>>& class
             return false;
         }
         Classes[classAST->getName()].name = classAST->getName();
-        declarations[classAST->getName()] = classAST.get();
+        ClassDeclarations[classAST->getName()] = classAST.get();
     }
     for (const auto& classAST : classes) {
         if (!resolveSupertypes(*classAST, Classes.at(classAST->getName()))) {
@@ -5769,7 +5776,7 @@ bool CodeGenerator::codegenProgram(std::vector<std::unique_ptr<ClassAST>>& class
         }
     }
     for (const auto& classAST : classes) {
-        if (!declareClassAndSuperclasses(Classes.at(classAST->getName()), declarations)) {
+        if (!declareClassAndSuperclasses(Classes.at(classAST->getName()))) {
             return false;
         }
     }
