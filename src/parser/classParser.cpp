@@ -1,10 +1,13 @@
+#include <algorithm>
 #include <iostream>
 #include <memory>
 
 #include "parser.hpp"
 #include "../lexer/tokens.hpp"
 
-// [abstract | final] class Name [: Superclass, Application] { <fields, methods, constructors and a destructor> }
+// [abstract | final] class Name [<T, U>] [: Superclass, Application] { <fields, methods, constructors and a destructor> }
+// Parsing an instance of a generic class (see instantiateGenericClasses)
+// gives a class named after the instance, with its type parameters replaced.
 std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 	Parser::logln("Parsing Class Definition...");
 
@@ -34,9 +37,33 @@ std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 	}
 	const std::string className = lexer.getIdentifierName();
 
+	std::vector<std::string> typeParameters;
+	int16_t currentToken = lexer.getNextToken();
+	if (currentToken == '<') {
+		if (!parseTypeParameters(className, typeParameters)) {
+			return nullptr;
+		}
+		currentToken = lexer.getCurrentToken();
+	}
+	// While the class is parsed, each type parameter stands for its type
+	// argument in an instance, and for itself when the generic class is
+	// first checked.
+	typeArguments.clear();
+	for (size_t i = 0; i < typeParameters.size(); ++i) {
+		typeArguments[typeParameters[i]] = instantiating ? cloneType(*instantiating->typeArguments[i])
+		                                                 : std::make_unique<ClassTypeAST>(typeParameters[i]);
+	}
+	recordInstances = typeParameters.empty() || instantiating;
+	struct GenericScope {
+		Parser& parser;
+		~GenericScope() {
+			parser.typeArguments.clear();
+			parser.recordInstances = true;
+		}
+	} genericScope{*this};
+
 	// The ':' list. The code generator checks what its names are.
 	std::vector<std::string> supertypeNames;
-	int16_t currentToken = lexer.getNextToken();
 	if (currentToken == ':') {
 		do {
 			if (lexer.getNextToken() != tok_identifier) {
@@ -44,6 +71,15 @@ std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 				return nullptr;
 			}
 			const std::string name = lexer.getIdentifierName();
+			if (typeArguments.count(name)) {
+				std::cerr << "Error: Class '" << className << "' can't extend its type parameter '" << name << "'." << std::endl;
+				return nullptr;
+			}
+			if (name == "Application" && !typeParameters.empty()) {
+				std::cerr << "Error: Generic class '" << className << "' can't list Application; the class that does can't be generic."
+				          << std::endl;
+				return nullptr;
+			}
 			lexer.getNextToken();
 			auto supertype = parseClassTypeRest(name);
 			if (!supertype) {
@@ -75,8 +111,37 @@ std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 	}
 
 	// The current token stays on the closing '}': the top-level loop moves past it.
+	if (instantiating) {
+		return std::make_unique<ClassAST>(instantiating->name, std::move(fields), std::move(methodImpls), std::move(constructors),
+		                                  std::move(supertypeNames), isAbstract, isFinal, std::move(destructor));
+	}
 	return std::make_unique<ClassAST>(className, std::move(fields), std::move(methodImpls), std::move(constructors),
-	                                  std::move(supertypeNames), isAbstract, isFinal, std::move(destructor));
+	                                  std::move(supertypeNames), isAbstract, isFinal, std::move(destructor), std::move(typeParameters));
+}
+
+// The type parameters `<T, U>` of generic class `className`, starting at the
+// '<'. Moves past the '>'.
+bool Parser::parseTypeParameters(const std::string& className, std::vector<std::string>& typeParameters) {
+	do {
+		if (lexer.getNextToken() != tok_identifier) {
+			std::cerr << "Error: Expected a type parameter name in the header of class '" << className << "'." << std::endl;
+			return false;
+		}
+		const std::string name = lexer.getIdentifierName();
+		if (name == className || std::find(typeParameters.begin(), typeParameters.end(), name) != typeParameters.end()) {
+			std::cerr << "Error: Class '" << className << "' can't have a type parameter named '" << name << "'; "
+			          << (name == className ? "it is the name of the class." : "it has one already.") << std::endl;
+			return false;
+		}
+		typeParameters.push_back(name);
+	} while (lexer.getNextToken() == ',');
+	if (lexer.getCurrentToken() != '>') {
+		std::cerr << "Error: Expected ',' or '>' after type parameter '" << typeParameters.back() << "' of class '" << className << "'."
+		          << std::endl;
+		return false;
+	}
+	lexer.getNextToken();
+	return true;
 }
 
 // One member: `[public] [static] T name(params) { body }`, a field
@@ -141,7 +206,7 @@ bool Parser::parseClassMember(const std::string& className,
 				return false;
 			}
 			if (lexer.getCurrentToken() == '?') {
-				type = std::make_unique<NullableTypeAST>(std::move(type));
+				type = ParserUtils::makeNullable(std::move(type));
 				lexer.getNextToken();
 			}
 		} else {

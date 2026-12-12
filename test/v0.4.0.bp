@@ -1,0 +1,217 @@
+// v0.4.0: Generics & Inference.
+//
+// Generic classes: a class can have type parameters, `class Box<T>`, and is
+// compiled by monomorphization: every set of type arguments it is used with
+// (`Box<i32>`, `Box<Coin>`) gives a class of its own, with T replaced by the
+// argument, its own static fields, and its own name for typeName(). A type
+// argument can be a primitive type, a class, an instance of a generic class or
+// a nullable type; `T?` with a nullable T is T itself. Run this program under
+// valgrind as well: no object may be lost or freed twice. Only main's empty
+// argument array and the strs made at runtime, which aren't counted yet, remain.
+
+class Main : Application {
+    public static void main(str[] args) {
+        // one class per set of type arguments
+        Box<i32> number = new Box<i32>(41);
+        number.set(number.get() + 1);
+        DefaultLogger.log(number.get());     // 42
+        Box<str> text = new Box<str>("hi");
+        DefaultLogger.log(text.get() + "!"); // hi!
+        DefaultLogger.log(number.typeName() + " " + text.typeName()); // Box<i32> Box<str>
+        Box<i32> other = new Box<i32>(1);
+        DefaultLogger.log(other.made());     // 2: each instance has its own static fields
+        DefaultLogger.log(text.made());      // 1
+
+        // objects as type arguments are counted like any other reference
+        Box<Coin> coin = new Box<Coin>(new Coin(5));
+        DefaultLogger.log(coin.get().value); // 5
+        coin.set(new Coin(6));               // coin 5 goes
+        DefaultLogger.log(coin.get().value); // 6
+
+        // instances as type arguments; `>>` closes two lists
+        Box<Box<i32>> nested = new Box<Box<i32>>(new Box<i32>(7));
+        DefaultLogger.log(nested.get().get()); // 7
+        DefaultLogger.log(nested.typeName()); // Box<Box<i32>>
+
+        // several type parameters, and a method whose result swaps them
+        Pair<i32, str> pair = new Pair<i32, str>(1, "one");
+        Pair<str, i32> swapped = pair.swapped();
+        DefaultLogger.log(swapped.first + " " + swapped.second); // one 1
+
+        // a generic class that uses another; nullable type arguments
+        Stack<Coin> coins = new Stack<Coin>();
+        coins.push(new Coin(1));
+        coins.push(new Coin(2));
+        Coin? top = coins.pop();
+        DefaultLogger.log(top?.value ?? -1); // 2
+        DefaultLogger.log(coins.size());     // 1
+        Stack<str?> names = new Stack<str?>();
+        names.push("x");
+        names.push(null);                    // a str? slot, as T? is T for T = str?
+        str? name = names.pop();
+        DefaultLogger.log(name ?? "none");   // none
+        DefaultLogger.log(names.pop() ?? "none"); // x
+        DefaultLogger.log(names.pop() ?? "empty"); // empty
+
+        // subclasses of instances, and generic subclasses of generic classes
+        IntBox doubled = new IntBox(21);
+        DefaultLogger.log(doubled.twice());  // 42
+        LabeledBox<f64> labeled = new LabeledBox<f64>("pi", 3.25);
+        DefaultLogger.log(labeled.describe()); // pi: 3.250000
+        Box<f64> plain = labeled;            // a LabeledBox<f64> is a Box<f64>
+        DefaultLogger.log(plain.get());      // 3.250000
+
+        // instances in type tests and casts; T in a cast is its argument
+        Object object = doubled;
+        Box<i32>? asBox = object as Box<i32>;
+        DefaultLogger.log(asBox?.get() ?? 0); // 21
+        DefaultLogger.log(object instanceof Box<str>); // false
+        DefaultLogger.log(new Narrowing<i8>().convert(100)); // 100
+        DefaultLogger.log(new Test<Coin>().holds(new Coin(1))); // coin 1 goes (the argument, once the call returns), true
+        DefaultLogger.log(new Test<IntBox>().holds(plain)); // false
+
+        // destructors and the cycle collector in generic classes
+        {
+            Holder<Coin> holder = new Holder<Coin>(new Coin(3));
+        }                                    // holder of Holder<Coin> goes, then coin 3 goes
+        Node<i32> ring = new Node<i32>(1, null);
+        ring.next = new Node<i32>(2, ring);  // 1 -> 2 -> 1
+        ring = new Node<i32>(3, null);
+        System.collectCycles();              // the ring of 1 and 2 goes, without any output
+        DefaultLogger.log(ring.value);       // 3
+        // at the end of main: coin 2 (top), coin 1 (still in coins), coin 6
+    }
+}
+
+class Coin {
+    public i32 value;
+
+    public Coin(i32 value) {
+        this.value = value;
+    }
+
+    ~Coin() {
+        DefaultLogger.log("coin " + value + " goes");
+    }
+}
+
+// Classes can use a generic class before it is declared, and the other way around.
+class Box<T> {
+    private T item;
+    static i32 count = 0;
+
+    public Box(T item) {
+        this.item = item;
+        count = count + 1;
+    }
+
+    public T get() {
+        return item;
+    }
+
+    public void set(T item) {
+        this.item = item;
+    }
+
+    public i32 made() {
+        return count;
+    }
+}
+
+class Pair<A, B> {
+    public A first;
+    public B second;
+
+    public Pair(A first, B second) {
+        this.first = first;
+        this.second = second;
+    }
+
+    public Pair<B, A> swapped() {
+        return new Pair<B, A>(second, first);
+    }
+}
+
+class Node<T> {
+    public T value;
+    public Node<T>? next;
+
+    public Node(T value, Node<T>? next) {
+        this.value = value;
+        this.next = next;
+    }
+}
+
+class Stack<T> {
+    private Node<T>? top;
+    private u32 count;
+
+    public void push(T value) {
+        top = new Node<T>(value, top);
+        count = count + 1;
+    }
+
+    public T? pop() {
+        Node<T>? node = top;
+        if (node == null) {
+            return null;
+        }
+        top = node.next;
+        count = count - 1;
+        return node.value;
+    }
+
+    public u32 size() {
+        return count;
+    }
+}
+
+class IntBox : Box<i32> {
+    public IntBox(i32 value) {
+        super(value);
+    }
+
+    public i32 twice() {
+        return get() * 2;
+    }
+}
+
+class LabeledBox<T> : Box<T> {
+    private str label;
+
+    public LabeledBox(str label, T item) {
+        super(item);
+        this.label = label;
+    }
+
+    public str describe() {
+        return label + ": " + get();
+    }
+}
+
+// Every method of a generic class is checked for each instance, so `(T)`
+// here needs a T that an i32 can be cast to.
+class Narrowing<T> {
+    public T convert(i32 value) {
+        return (T) value;
+    }
+}
+
+class Test<T> {
+    public bool holds(Object value) {
+        T? asT = value as T;
+        return asT != null;
+    }
+}
+
+class Holder<T> {
+    private T item;
+
+    public Holder(T item) {
+        this.item = item;
+    }
+
+    ~Holder() {
+        DefaultLogger.log("holder of " + typeName() + " goes");
+    }
+}

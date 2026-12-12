@@ -1,7 +1,10 @@
 #pragma once
 
+#include <deque>
 #include <iostream>
+#include <map>
 #include <memory>
+#include <set>
 
 #include "../lexer/lexer.hpp"
 #include "../ast/exprAST.hpp"
@@ -63,6 +66,8 @@ class Parser {
 		std::unique_ptr<TypeAST> parseVariableType();
 		bool parseClassDeclarationType(const std::string& name, std::unique_ptr<TypeAST>& type);
 		std::unique_ptr<TypeAST> parseClassTypeRest(const std::string& name);
+		bool parseTypeParameters(const std::string& className, std::vector<std::string>& typeParameters);
+		bool instantiateGenericClasses(std::vector<std::unique_ptr<ClassAST>>& classes);
 		std::unique_ptr<StmtAST> parseVariableDeclarationRest(std::unique_ptr<TypeAST> type, const std::string &name);
 		std::unique_ptr<StmtAST> parseForColonRest(std::unique_ptr<TypeAST> type, const std::string &name);
 		std::unique_ptr<StmtAST> parseDoWhileStatement();
@@ -79,6 +84,35 @@ class Parser {
     private:
         Lexer lexer;
 		bool verbose = false;
+
+		// Generics are compiled by monomorphization: a generic class is
+		// parsed again for each set of type arguments it is used with, with
+		// the type parameters replaced by them, which gives an ordinary class
+		// named after the arguments (`Box<i32>`).
+		struct GenericClass {
+			std::vector<std::string> typeParameters;
+			Lexer::Position start; // at the first token of the class
+		};
+		std::map<std::string, GenericClass> genericClasses;
+		// `Name<args>` as used so far, in the order of first use; parsing an
+		// instance can add more. A deque, so `instantiating` stays valid.
+		struct GenericInstance {
+			std::string name; // as spelled: "Box<i32>"
+			std::string genericName;
+			std::vector<std::unique_ptr<TypeAST>> typeArguments;
+		};
+		std::deque<GenericInstance> genericInstances;
+		std::set<std::string> genericInstanceNames;
+		// The instance being parsed, null outside of one.
+		const GenericInstance* instantiating = nullptr;
+		// While a generic class is parsed: what each type parameter stands
+		// for. Its type arguments in an instance; the parameter itself, as a
+		// class type, while the generic class is first checked, when no
+		// instances are recorded.
+		std::map<std::string, std::unique_ptr<TypeAST>> typeArguments;
+		bool recordInstances = true;
+		// The classes named without type arguments: none may be generic.
+		std::set<std::string> plainClassNames;
 };
 
 namespace ParserUtils {
@@ -120,6 +154,15 @@ namespace ParserUtils {
 			default:
 				return nullptr;
 		}
+	}
+
+	// `type?`, which is `type` itself when that is nullable already: a type
+	// parameter T of a generic class can stand for a nullable type.
+	inline static std::unique_ptr<TypeAST> makeNullable(std::unique_ptr<TypeAST> type) {
+		if (dynamic_cast<const NullableTypeAST*>(type.get())) {
+			return type;
+		}
+		return std::make_unique<NullableTypeAST>(std::move(type));
 	}
 
 	inline static std::unique_ptr<TypedIdentifierAST> makeTypedIdentifier(std::unique_ptr<TypeAST> type, const std::string &name) {

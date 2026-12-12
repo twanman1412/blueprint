@@ -146,6 +146,10 @@ std::unique_ptr<ExprAST> Parser::parseNew() {
 		return parseArrayNewRest();
 	}
 	const std::string name = lexer.getIdentifierName();
+	if (typeArguments.count(name)) {
+		std::cerr << "Error: Can't create an object of type parameter '" << name << "', which may stand for any type." << std::endl;
+		return nullptr;
+	}
 	lexer.getNextToken();
 	auto type = parseClassTypeRest(name);
 	if (!type) {

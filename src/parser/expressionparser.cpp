@@ -219,7 +219,16 @@ std::unique_ptr<ExprAST> Parser::parseParenExpression() {
         if (!operand) {
             return nullptr;
         }
-        return std::make_unique<CastExprAST>(std::make_unique<ClassTypeAST>(name->getName()), std::move(operand));
+        // In a generic class, `(T) x` casts to the type T stands for.
+        auto type = parseClassTypeRest(name->getName());
+        if (!type) {
+            return nullptr;
+        }
+        if (dynamic_cast<const NullableTypeAST*>(type.get())) {
+            std::cerr << "Error: Can't cast to '" << spellType(*type) << "', a nullable type; use 'as'." << std::endl;
+            return nullptr;
+        }
+        return std::make_unique<CastExprAST>(std::move(type), std::move(operand));
     }
     return expr;
 }
@@ -249,6 +258,10 @@ std::unique_ptr<ExprAST> Parser::parseBinaryOpRHS(int maxLevel, std::unique_ptr<
             lexer.getNextToken();
             auto type = parseClassTypeRest(className);
             if (!type) {
+                return nullptr;
+            }
+            if (dynamic_cast<const NullableTypeAST*>(type.get())) {
+                std::cerr << "Error: '" << name << "' can't test for '" << spellType(*type) << "', a nullable type." << std::endl;
                 return nullptr;
             }
             lhs = std::make_unique<TypeTestExprAST>(info->op == kAs ? TypeTestExprAST::AS : TypeTestExprAST::INSTANCEOF,

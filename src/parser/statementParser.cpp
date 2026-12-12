@@ -179,8 +179,9 @@ std::unique_ptr<StmtAST> Parser::parseStatement() {
 // that class type and stops at the variable name. Otherwise leaves `type`
 // empty and stops at the token after `name`. False on a syntax error.
 bool Parser::parseClassDeclarationType(const std::string& name, std::unique_ptr<TypeAST>& type) {
+    // No statement starts with a comparison, so a '<' starts type arguments.
     const int16_t next = lexer.getNextToken();
-    if (next != '?' && next != tok_identifier) {
+    if (next != '?' && next != tok_identifier && next != '<') {
         return true;
     }
     auto classType = parseClassTypeRest(name);
@@ -188,25 +189,77 @@ bool Parser::parseClassDeclarationType(const std::string& name, std::unique_ptr<
         return false;
     }
     if (lexer.getCurrentToken() == '?') {
-        if (lexer.getNextToken() != tok_identifier) {
-            std::cerr << "Error: Expected a variable name after '" << spellType(*classType) << "?'." << std::endl;
-            return false;
-        }
-        classType = std::make_unique<NullableTypeAST>(std::move(classType));
+        lexer.getNextToken();
+        classType = ParserUtils::makeNullable(std::move(classType));
+    }
+    if (lexer.getCurrentToken() != tok_identifier) {
+        std::cerr << "Error: Expected a variable name after '" << spellType(*classType) << "'." << std::endl;
+        return false;
     }
     type = std::move(classType);
     return true;
 }
 
-// The class type named `name`, with the current token after the name. Stops
-// at the token after the type. Null on a syntax error.
+// The class type named `name`, with the current token after the name: with
+// type arguments, `Name<T, U>`, an instance of a generic class, recorded to
+// be parsed later (see instantiateGenericClasses). In a generic class, the
+// name of a type parameter gives the type it stands for. Stops at the token
+// after the type. Null on a syntax error.
 std::unique_ptr<TypeAST> Parser::parseClassTypeRest(const std::string& name) {
-    return std::make_unique<ClassTypeAST>(name);
+    if (const auto parameter = typeArguments.find(name); parameter != typeArguments.end()) {
+        if (lexer.getCurrentToken() == '<') {
+            std::cerr << "Error: Type parameter '" << name << "' can't have type arguments." << std::endl;
+            return nullptr;
+        }
+        return cloneType(*parameter->second);
+    }
+    if (lexer.getCurrentToken() != '<') {
+        if (recordInstances) {
+            plainClassNames.insert(name);
+        }
+        return std::make_unique<ClassTypeAST>(name);
+    }
+
+    std::vector<std::unique_ptr<TypeAST>> arguments;
+    do {
+        const int16_t token = lexer.getNextToken(); // move past '<' or ','
+        if ((!TokenUtils::isPrimitiveTypeToken(token) || token == tok_void) && token != tok_identifier) {
+            std::cerr << "Error: Expected a type argument of class '" << name << "'." << std::endl;
+            return nullptr;
+        }
+        auto argument = parseVariableType();
+        if (!argument) {
+            return nullptr;
+        }
+        if (dynamic_cast<const ArrayTypeAST*>(argument.get())) {
+            std::cerr << "Error: Arrays can't be type arguments yet (in the type arguments of '" << name << "')." << std::endl;
+            return nullptr;
+        }
+        arguments.push_back(std::move(argument));
+    } while (lexer.getCurrentToken() == ',');
+    if (lexer.getCurrentToken() == tok_shift_right) {
+        lexer.splitShiftRight(); // `Box<Box<i32>>`: the first '>' closes this list, the second the enclosing one
+    } else if (lexer.getCurrentToken() == '>') {
+        lexer.getNextToken();
+    } else {
+        std::cerr << "Error: Expected ',' or '>' after a type argument of class '" << name << "'." << std::endl;
+        return nullptr;
+    }
+
+    std::string instanceName = name + "<";
+    for (size_t i = 0; i < arguments.size(); ++i) {
+        instanceName += (i ? ", " : "") + spellType(*arguments[i]);
+    }
+    instanceName += ">";
+    if (recordInstances && genericInstanceNames.insert(instanceName).second) {
+        genericInstances.push_back({instanceName, name, std::move(arguments)});
+    }
+    return std::make_unique<ClassTypeAST>(instanceName);
 }
 
 // Parses a variable type `T`, `T?` or `T[]`, starting at the primitive type
-// token, or a class type `ClassName` or `ClassName?`. Stops at the token after
-// the type.
+// token, or a class type `ClassName`, `ClassName<T, U>`, or either with '?'.
+// Stops at the token after the type.
 std::unique_ptr<TypeAST> Parser::parseVariableType() {
     std::unique_ptr<TypeAST> elementType;
     if (lexer.getCurrentToken() == tok_identifier) {
@@ -235,7 +288,7 @@ std::unique_ptr<TypeAST> Parser::parseVariableType() {
             std::cerr << "Error: Arrays of nullable values aren't supported yet." << std::endl;
             return nullptr;
         }
-        return std::make_unique<NullableTypeAST>(std::move(elementType));
+        return ParserUtils::makeNullable(std::move(elementType));
     }
     if (lexer.getCurrentToken() != '[') {
         return elementType;

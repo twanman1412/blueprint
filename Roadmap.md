@@ -51,7 +51,7 @@ This roadmap outlines the iterative development of the BluePrint programming lan
 - [x] **Casting:** `instanceof` checks, safe casting (`as`), checked downcasts and `(T)` on a `T?` value; a failed cast aborts.
 
 ### v0.4.0: Generics & Inference
-- [ ] **Generics:** Type parameter syntax (`<T>`) for classes, compiled by monomorphization.
+- [x] **Generics:** Type parameter syntax (`<T>`) for classes, compiled by monomorphization.
 - [ ] **Generic Methods:** Type parameters at the method level, with type-argument inference from the arguments.
 - [ ] **Generic Arrays:** `T[]`, `new T?[n]` and the fill form for type parameters; arrays and generics are invariant; nullable type arguments (`Box<str?>`).
 - [ ] **Inference:** `var` for local variable type deduction, and the diamond form `new Box<>()`.

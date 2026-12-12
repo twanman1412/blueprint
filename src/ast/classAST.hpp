@@ -79,7 +79,9 @@ class MethodImplAST {
 // any, the class has an implicit constructor without parameters.
 // `supertypeNames` is its ':' list: the superclass, if any, comes first.
 // An abstract class can't be created with `new`; a final class can't be
-// extended.
+// extended. A generic class `Name<T, U>` lists its type parameters; the
+// parser gives the code generator one ordinary class for each set of type
+// arguments it is used with, named after them (`Name<i32, str>`).
 class ClassAST : public ProgramAST {
 	public:
 		ClassAST(const std::string &name,
@@ -89,9 +91,11 @@ class ClassAST : public ProgramAST {
 				std::vector<std::string> supertypeNames = {},
 				bool isAbstract = false,
 				bool isFinal = false,
-				std::unique_ptr<MethodImplAST> destructor = nullptr)
+				std::unique_ptr<MethodImplAST> destructor = nullptr,
+				std::vector<std::string> typeParameters = {})
 			: name(name), fields(std::move(fields)), methodImpls(std::move(methodImpls)), constructors(std::move(constructors)),
-			  supertypeNames(std::move(supertypeNames)), isAbstract(isAbstract), isFinal(isFinal), destructor(std::move(destructor)) {}
+			  supertypeNames(std::move(supertypeNames)), isAbstract(isAbstract), isFinal(isFinal), destructor(std::move(destructor)),
+			  typeParameters(std::move(typeParameters)) {}
 
 		const std::string &getName() const { return name; }
 		const std::vector<std::unique_ptr<FieldDeclAST>> &getFields() const { return fields; }
@@ -103,6 +107,7 @@ class ClassAST : public ProgramAST {
 		// `~Name() { ... }`: a void method without parameters named `~Name`.
 		// Null when the class declares none.
 		MethodImplAST *getDestructor() const { return destructor.get(); }
+		const std::vector<std::string> &getTypeParameters() const { return typeParameters; }
 		llvm::Value *codegen(CodeGenerator& generator) override;
 
 	private:
@@ -114,5 +119,6 @@ class ClassAST : public ProgramAST {
 		bool isAbstract;
 		bool isFinal;
 		std::unique_ptr<MethodImplAST> destructor;
+		std::vector<std::string> typeParameters;
 };
 

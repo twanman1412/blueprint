@@ -447,6 +447,15 @@ The instance used for each bound is chosen at the call site. See [Where instance
 
 Generic code is **monomorphized**: each combination of type arguments gets its own compiled copy, so `T implements ...` tests and operator calls are resolved per copy, without runtime cost. Type arguments may be nullable types (`List<str?>`). `T?` with `T = str?` is simply `str?`.
 
+Rules in detail:
+
+- **Each instance is a class.** `Box<i32>` and `Box<str>` are two unrelated classes, with their own static fields; `typeName()` gives `Box<i32>`, and `x instanceof Box<i32>` tests for that instance. A class can extend an instance (`class IntBox : Box<i32>`), and a generic class another generic class (`class LabeledBox<T> : Box<T>`), but not its own type parameter.
+- **Checked per instance.** The methods of a generic class are checked for each set of type arguments it is used with, so `(T) value` compiles in a `Narrowing<i8>` but not in a `Narrowing<Dog>`. Until bounds exist (v1.0), a generic class that is never used is only checked for its syntax.
+- **No objects of `T`.** `new T()` is a compile error: `T` may stand for a type without that constructor, or for a primitive type.
+- **Syntax.** `>>` closes two type argument lists, as in `Box<Box<i32>>`. A generic class whose instances keep growing, such as `class A<T> { A<A<T>>? next; }`, is a compile error once its type arguments nest more than 16 deep.
+
+So far, the static members of an instance are only used from inside its class (not as `Box<i32>.count`), a cast to an instance is written with `as` (not `(Box<i32>) x`), and arrays can't be type arguments.
+
 ## Multiple Inheritance
 
 A class extends **at most one class** and implements **any number of blueprints**. Every class implicitly extends `Object`. Multiple inheritance therefore always goes through blueprints, which carry contracts but no state.

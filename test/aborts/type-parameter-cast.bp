@@ -1,0 +1,17 @@
+// expect: Error: Value out of range in cast from i32 to i8
+// stdout: 100
+
+// In Narrowing<i8>, `(T) value` is `(i8) value`, checked like any other cast.
+class Narrowing<T> {
+    public T convert(i32 value) {
+        return (T) value;
+    }
+}
+
+class AbortTest : Application {
+    public static void main(str[] args) {
+        Narrowing<i8> narrowing = new Narrowing<i8>();
+        DefaultLogger.log(narrowing.convert(100));
+        DefaultLogger.log(narrowing.convert(128));
+    }
+}
