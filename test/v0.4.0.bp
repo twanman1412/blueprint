@@ -246,6 +246,7 @@ class Methods {
         DefaultLogger.log(Choose.unwrap(new Box<i32>(5)) + 1); // 6: T = i32, from Box<i32>
         DefaultLogger.log(Choose.unwrap(new IntBox(7))); // 7: an IntBox is a Box<i32>
         DefaultLogger.log(Choose.wrap(Choose.wrap(true)).typeName()); // Box<Box<bool>>, first used here
+        DefaultLogger.log(Choose.tally(1.5).start()); // 100: the static fields of an instance first used by a generic method are initialized too
         str? missing = Choose.when(false, "x");
         DefaultLogger.log(missing ?? "null"); // null
 
@@ -291,6 +292,10 @@ class Choose {
         return box.get();
     }
 
+    public static Tally<T> tally<T>(T value) {
+        return new Tally<T>();
+    }
+
     public static T? when<T>(bool present, T value) {
         if (present) {
             return value;
@@ -305,5 +310,13 @@ class Counter {
             return 0;
         }
         return depth(item, n - 1) + 1;   // the same instance
+    }
+}
+
+class Tally<T> {
+    static i32 first = 100;
+
+    public i32 start() {
+        return first;
     }
 }

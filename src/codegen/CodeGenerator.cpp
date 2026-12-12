@@ -5734,6 +5734,9 @@ bool CodeGenerator::codegenApplicationEntry(const std::vector<std::unique_ptr<Cl
     for (const auto& classAST : classes) {
         builder.CreateCall(Classes.at(classAST->getName()).staticInitializer);
     }
+    for (const auto& classAST : LateClasses) {
+        builder.CreateCall(Classes.at(classAST->getName()).staticInitializer);
+    }
 
     llvm::Value* argc64 = builder.CreateSExt(argc, builder.getInt64Ty());
     llvm::Value* count = builder.CreateSelect(builder.CreateICmpSGT(argc64, builder.getInt64(0)),
