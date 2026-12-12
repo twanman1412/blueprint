@@ -245,9 +245,14 @@ std::unique_ptr<ExprAST> Parser::parseBinaryOpRHS(int maxLevel, std::unique_ptr<
                 std::cerr << "Error: Expected a class name after '" << name << "'; so far only classes can be tested." << std::endl;
                 return nullptr;
             }
-            lhs = std::make_unique<TypeTestExprAST>(info->op == kAs ? TypeTestExprAST::AS : TypeTestExprAST::INSTANCEOF,
-                                                    std::move(lhs), lexer.getIdentifierName());
+            const std::string className = lexer.getIdentifierName();
             lexer.getNextToken();
+            auto type = parseClassTypeRest(className);
+            if (!type) {
+                return nullptr;
+            }
+            lhs = std::make_unique<TypeTestExprAST>(info->op == kAs ? TypeTestExprAST::AS : TypeTestExprAST::INSTANCEOF,
+                                                    std::move(lhs), spellType(*type));
             chainedLevel = info->associativity == Associativity::None ? info->level : -1;
             continue;
         }

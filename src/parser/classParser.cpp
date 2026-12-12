@@ -1,5 +1,4 @@
 #include <iostream>
-#include <functional>
 #include <memory>
 
 #include "parser.hpp"
@@ -44,8 +43,14 @@ std::unique_ptr<ClassAST> Parser::parseClassDefinition() {
 				std::cerr << "Error: Expected a class or blueprint name in the ':' list of class '" << className << "'." << std::endl;
 				return nullptr;
 			}
-			supertypeNames.push_back(lexer.getIdentifierName());
-			currentToken = lexer.getNextToken();
+			const std::string name = lexer.getIdentifierName();
+			lexer.getNextToken();
+			auto supertype = parseClassTypeRest(name);
+			if (!supertype) {
+				return nullptr;
+			}
+			supertypeNames.push_back(spellType(*supertype));
+			currentToken = lexer.getCurrentToken();
 		} while (currentToken == ',');
 	}
 
@@ -131,7 +136,10 @@ bool Parser::parseClassMember(const std::string& className,
 				std::cerr << "Error: Arrays of objects aren't supported yet." << std::endl;
 				return false;
 			}
-			type = std::make_unique<ClassTypeAST>(name);
+			type = parseClassTypeRest(name);
+			if (!type) {
+				return false;
+			}
 			if (lexer.getCurrentToken() == '?') {
 				type = std::make_unique<NullableTypeAST>(std::move(type));
 				lexer.getNextToken();
@@ -203,18 +211,6 @@ bool Parser::parseFieldDeclaratorsRest(Access access, bool isStatic, std::unique
 		std::cerr << "Error: Field '" << firstName << "' can't have type void." << std::endl;
 		return false;
 	}
-	// Each declarator gets its own copy of the type.
-	std::function<std::unique_ptr<TypeAST>(const TypeAST&)> copyOf = [&](const TypeAST& original) -> std::unique_ptr<TypeAST> {
-		if (const auto* nullable = dynamic_cast<const NullableTypeAST*>(&original)) {
-			return std::make_unique<NullableTypeAST>(copyOf(*nullable->getInner()));
-		}
-		if (const auto* primitive = dynamic_cast<const PrimitiveTypeAST*>(&original)) {
-			return std::make_unique<PrimitiveTypeAST>(primitive->getKind());
-		}
-		return std::make_unique<ClassTypeAST>(static_cast<const ClassTypeAST&>(original).getName());
-	};
-	auto copyType = [&]() { return copyOf(*type); };
-
 	std::string name = firstName;
 	while (true) {
 		std::unique_ptr<ExprAST> initializer;
@@ -225,7 +221,8 @@ bool Parser::parseFieldDeclaratorsRest(Access access, bool isStatic, std::unique
 				return false;
 			}
 		}
-		fields.push_back(std::make_unique<FieldDeclAST>(access, isStatic, copyType(), name, std::move(initializer)));
+		// Each declarator gets its own copy of the type.
+		fields.push_back(std::make_unique<FieldDeclAST>(access, isStatic, cloneType(*type), name, std::move(initializer)));
 
 		if (lexer.getCurrentToken() == ';') {
 			lexer.getNextToken();

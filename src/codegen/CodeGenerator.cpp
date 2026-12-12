@@ -99,28 +99,6 @@ unsigned getIntegerBitWidth(PrimitiveTypeAST::PrimitiveKind kind) {
 
 } // namespace
 
-std::string getPrimitiveTypeName(PrimitiveTypeAST::PrimitiveKind kind) {
-    switch (kind) {
-        case PrimitiveTypeAST::INT8: return "i8";
-        case PrimitiveTypeAST::INT16: return "i16";
-        case PrimitiveTypeAST::INT32: return "i32";
-        case PrimitiveTypeAST::INT64: return "i64";
-        case PrimitiveTypeAST::UINT8: return "u8";
-        case PrimitiveTypeAST::UINT16: return "u16";
-        case PrimitiveTypeAST::UINT32: return "u32";
-        case PrimitiveTypeAST::UINT64: return "u64";
-        case PrimitiveTypeAST::FLOAT32: return "f32";
-        case PrimitiveTypeAST::FLOAT64: return "f64";
-        case PrimitiveTypeAST::FRACTIONAL32: return "fr32";
-        case PrimitiveTypeAST::FRACTIONAL64: return "fr64";
-        case PrimitiveTypeAST::BOOL: return "bool";
-        case PrimitiveTypeAST::CHAR: return "char";
-        case PrimitiveTypeAST::STR: return "str";
-        case PrimitiveTypeAST::VOID: return "void";
-    }
-    return "unknown";
-}
-
 namespace {
 
 const char* getBinaryOperatorSymbol(int op) {
@@ -1361,17 +1339,7 @@ bool CodeGenerator::sameParameterTypes(const std::vector<std::unique_ptr<TypedId
 
 // The name of a type, as written in a program.
 std::string CodeGenerator::typeName(const TypeAST* type) {
-    if (const auto* nullableType = dynamic_cast<const NullableTypeAST*>(type)) {
-        return typeName(nullableType->getInner()) + "?";
-    }
-    if (const auto* classType = dynamic_cast<const ClassTypeAST*>(type)) {
-        return classType->getName();
-    }
-    if (const auto* arrayType = dynamic_cast<const ArrayTypeAST*>(type)) {
-        return typeName(arrayType->getElementType()) + "[]";
-    }
-    const PrimitiveTypeAST* primitiveType = getPrimitiveType(type);
-    return primitiveType ? getPrimitiveTypeName(primitiveType->getKind()) : "?";
+    return spellType(*type);
 }
 
 // `name` with the parameter types of `method`, as "C.f(i32, str)": tells

@@ -145,8 +145,14 @@ std::unique_ptr<ExprAST> Parser::parseNew() {
 	if (lexer.getNextToken() != tok_identifier) {
 		return parseArrayNewRest();
 	}
-	const std::string className = lexer.getIdentifierName();
-	if (lexer.getNextToken() != '(') {
+	const std::string name = lexer.getIdentifierName();
+	lexer.getNextToken();
+	auto type = parseClassTypeRest(name);
+	if (!type) {
+		return nullptr;
+	}
+	const std::string className = spellType(*type);
+	if (lexer.getCurrentToken() != '(') {
 		std::cerr << "Error: Expected '(' after 'new " << className << "'; arrays of objects aren't supported yet." << std::endl;
 		return nullptr;
 	}

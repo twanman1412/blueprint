@@ -179,18 +179,29 @@ std::unique_ptr<StmtAST> Parser::parseStatement() {
 // that class type and stops at the variable name. Otherwise leaves `type`
 // empty and stops at the token after `name`. False on a syntax error.
 bool Parser::parseClassDeclarationType(const std::string& name, std::unique_ptr<TypeAST>& type) {
-    if (lexer.getNextToken() == '?') {
-        if (lexer.getNextToken() != tok_identifier) {
-            std::cerr << "Error: Expected a variable name after '" << name << "?'." << std::endl;
-            return false;
-        }
-        type = std::make_unique<NullableTypeAST>(std::make_unique<ClassTypeAST>(name));
+    const int16_t next = lexer.getNextToken();
+    if (next != '?' && next != tok_identifier) {
         return true;
     }
-    if (lexer.getCurrentToken() == tok_identifier) {
-        type = std::make_unique<ClassTypeAST>(name);
+    auto classType = parseClassTypeRest(name);
+    if (!classType) {
+        return false;
     }
+    if (lexer.getCurrentToken() == '?') {
+        if (lexer.getNextToken() != tok_identifier) {
+            std::cerr << "Error: Expected a variable name after '" << spellType(*classType) << "?'." << std::endl;
+            return false;
+        }
+        classType = std::make_unique<NullableTypeAST>(std::move(classType));
+    }
+    type = std::move(classType);
     return true;
+}
+
+// The class type named `name`, with the current token after the name. Stops
+// at the token after the type. Null on a syntax error.
+std::unique_ptr<TypeAST> Parser::parseClassTypeRest(const std::string& name) {
+    return std::make_unique<ClassTypeAST>(name);
 }
 
 // Parses a variable type `T`, `T?` or `T[]`, starting at the primitive type
@@ -199,16 +210,22 @@ bool Parser::parseClassDeclarationType(const std::string& name, std::unique_ptr<
 std::unique_ptr<TypeAST> Parser::parseVariableType() {
     std::unique_ptr<TypeAST> elementType;
     if (lexer.getCurrentToken() == tok_identifier) {
-        elementType = std::make_unique<ClassTypeAST>(lexer.getIdentifierName());
+        const std::string name = lexer.getIdentifierName();
+        lexer.getNextToken();
+        elementType = parseClassTypeRest(name);
+        if (!elementType) {
+            return nullptr;
+        }
     } else {
         elementType = ParserUtils::getPrimitiveTypeFromToken(lexer.getCurrentToken());
-    }
-    if (!elementType) {
-        std::cerr << "Error: Expected a type." << std::endl;
-        return nullptr;
+        if (!elementType) {
+            std::cerr << "Error: Expected a type." << std::endl;
+            return nullptr;
+        }
+        lexer.getNextToken();
     }
 
-    if (lexer.getNextToken() == '?') {
+    if (lexer.getCurrentToken() == '?') {
         const auto* primitive = dynamic_cast<const PrimitiveTypeAST*>(elementType.get());
         if (primitive && primitive->getKind() == PrimitiveTypeAST::VOID) {
             std::cerr << "Error: void has no values, so it can't be nullable." << std::endl;

@@ -21,8 +21,6 @@
 
 struct ConstantValue;
 
-std::string getPrimitiveTypeName(PrimitiveTypeAST::PrimitiveKind kind);
-
 class CodeGenerator {
 public:
     CodeGenerator();

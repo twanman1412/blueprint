@@ -63,6 +63,13 @@ class ClassTypeAST : public TypeAST {
         std::string name;
 };
 
+// The name of a primitive type, as written: "i32", "str", ...
+std::string getPrimitiveTypeName(PrimitiveTypeAST::PrimitiveKind kind);
+// A type as written: "i32", "Counter?", "str[]".
+std::string spellType(const TypeAST& type);
+// A copy of `type`, for a second place that needs the same type.
+std::unique_ptr<TypeAST> cloneType(const TypeAST& type);
+
 class TypedIdentifierAST {
 	public:
 		TypedIdentifierAST(std::unique_ptr<TypeAST> type, const std::string &name)

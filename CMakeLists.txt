@@ -28,6 +28,7 @@ add_executable(BluePrint
 	src/ast/exprAST.cpp
     src/ast/stmtAST.cpp
     src/ast/classAST.cpp
+    src/ast/commonAST.cpp
     src/codegen/CycleCollector.cpp
     src/codegen/NullSafety.cpp
     src/codegen/Casting.cpp

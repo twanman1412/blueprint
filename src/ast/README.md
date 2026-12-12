@@ -1,5 +1,5 @@
 ### Core Files
-- `commonAST.hpp` - Types: primitive, array, class and nullable (`T?`) types, and typed identifiers (parameters)
+- `commonAST.hpp` / `commonAST.cpp` - Types: primitive, array, class and nullable (`T?`) types, and typed identifiers (parameters)
 - `programAST.hpp` - The base of top-level declarations
 
 ### Language Construct Files
