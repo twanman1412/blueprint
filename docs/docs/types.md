@@ -206,6 +206,10 @@ Wallet[] wallets = new Wallet[4](w);     // Wallet has no zero value: w in every
 
 Arrays are **invariant**, like generic types: a `Dog[]` is not an `Animal[]`, because writing an `Animal` into it would break it.
 
+An array is an object: it lives on the heap and is [reference-counted](memory.md#reference-counting), so assigning or passing one shares it, and it is freed when the last reference goes. Arrays can be fields, parameters, results and elements of other arrays (`i32[][]`), their elements can be objects or nullable (`Coin?[]`), and an array can itself be nullable (`i32[]?`). `T[]` is a final class that extends `Object`, so `numbers.typeName()` gives `i32[]`. Its `length` is a `u32` field that can't be assigned. An index outside `0` to `length - 1` aborts the program, as does a size that doesn't fit a `u32`.
+
+So far, `new T[n][m]` and `+` on arrays don't exist yet: make an array of arrays and fill it with `new T[m]` one by one. Until `Zero` and `Fresh` arrive (v1.6), no class has a zero value, so `new Counter[n]` needs a fill value or a `Counter?[]`. An array literal needs the array type to come from where it goes: a variable, field, parameter or result of an array type. It can't give a type parameter its type (`f({1, 2})` for `f<T>(T[] xs)`), since `{1, 2}` alone has none.
+
 > **Note**: Error messages shown in this documentation are not finalized, as the language implementation is not complete yet.
 
 ### Dynamic Collections
@@ -458,16 +462,17 @@ The instance used for each bound is chosen at the call site. See [Where instance
 
 ### How Generics Are Compiled
 
-Generic code is **monomorphized**: each combination of type arguments gets its own compiled copy, so `T implements ...` tests and operator calls are resolved per copy, without runtime cost. Type arguments may be nullable types (`List<str?>`). `T?` with `T = str?` is simply `str?`.
+Generic code is **monomorphized**: each combination of type arguments gets its own compiled copy, so `T implements ...` tests and operator calls are resolved per copy, without runtime cost. Type arguments may be nullable types (`List<str?>`) and arrays (`Box<i32[]>`). `T?` with `T = str?` is simply `str?`.
 
 Rules in detail:
 
 - **Each instance is a class.** `Box<i32>` and `Box<str>` are two unrelated classes, with their own static fields; `typeName()` gives `Box<i32>`, and `x instanceof Box<i32>` tests for that instance. A class can extend an instance (`class IntBox : Box<i32>`), and a generic class another generic class (`class LabeledBox<T> : Box<T>`), but not its own type parameter.
 - **Checked per instance.** The methods of a generic class are checked for each set of type arguments it is used with, so `(T) value` compiles in a `Narrowing<i8>` but not in a `Narrowing<Dog>`; a generic method is checked for each set its calls infer. Until bounds exist (v1.0), a generic class or method that is never used is only checked for its syntax.
-- **No objects of `T`.** `new T()` is a compile error: `T` may stand for a type without that constructor, or for a primitive type.
+- **No objects of `T`.** `new T()` is a compile error: `T` may stand for a type without that constructor, or for a primitive type. Arrays of `T` are fine: `new T?[n]` holds `n` nulls for every `T`, and the fill form `new T[n](value)` works for every `T`. `new T[n]` without a fill value compiles only in the instances whose `T` has a [zero value](#arrays).
+- **Arrays infer too.** A parameter `T[]` takes `T` from the argument's array type, so `last(names)` for `last<T>(T[] xs)` calls `last<str>`.
 - **Syntax.** `>>` closes two type argument lists, as in `Box<Box<i32>>`. A generic class whose instances keep growing, such as `class A<T> { A<A<T>>? next; }`, is a compile error once its type arguments nest more than 16 deep.
 
-So far, a generic method is not virtual: it can't be overridden, and it can't have overloads with as many parameters, in its class or its superclasses. The static members of an instance are only used from inside its class (not as `Box<i32>.count`), a cast to an instance is written with `as` (not `(Box<i32>) x`), and arrays can't be type arguments.
+So far, a generic method is not virtual: it can't be overridden, and it can't have overloads with as many parameters, in its class or its superclasses. The static members of an instance are only used from inside its class (not as `Box<i32>.count`), and a cast to an instance is written with `as` (not `(Box<i32>) x`).
 
 ## Multiple Inheritance
 
@@ -730,7 +735,7 @@ Rules in detail:
 - **Results of `?.` and `??`.** `a?.f` has the type of `f` made nullable: `T?` both for a field of type `T` and for one of type `T?`. `a ?? b` is a `T` when `b` can't be null, and a `T?` when it can. A call through `?.` as a statement, `a?.close();`, calls nothing when `a` is null.
 - **Fields.** A field without an initializer starts with its type's [zero value](stdlib.md#zero-values). A field whose type has none (a non-null type that implements neither `Zero` nor `Fresh`) must be assigned by the end of every constructor.
 
-So far, `final` fields and the cast `(T) x` don't exist yet, arrays can't hold nullable values (`T?[]`) and can't be nullable themselves (`T[]?`), and the lifted `==` isn't defined for `str?`, like `==` for `str`, nor for nullable fractional values. A field can't be assigned through `?.` (`a?.f = v`): test `a` for null first.
+So far, `final` fields and the cast `(T) x` don't exist yet, and the lifted `==` isn't defined for `str?`, like `==` for `str`, nor for nullable fractional values. A field can't be assigned through `?.` (`a?.f = v`): test `a` for null first.
 
 ## Type Casting and Checking
 

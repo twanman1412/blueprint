@@ -193,16 +193,18 @@ class TypeTestExprAST : public ExprAST {
         std::string className;
 };
 
+// `e[index]`: an element of an array, or a character of a str.
 class IndexExprAST : public ExprAST {
     public:
-        IndexExprAST(const std::string& name, std::unique_ptr<ExprAST> index)
-            : name(name), index(std::move(index)) {}
-        const std::string& getName() const { return name; }
+        IndexExprAST(std::unique_ptr<ExprAST> operand, std::unique_ptr<ExprAST> index)
+            : operand(std::move(operand)), index(std::move(index)) {}
+        ExprAST* getOperand() const { return operand.get(); }
         ExprAST* getIndex() const { return index.get(); }
+        std::unique_ptr<ExprAST> takeOperand() { return std::move(operand); }
         std::unique_ptr<ExprAST> takeIndex() { return std::move(index); }
         llvm::Value *codegen(CodeGenerator& generator) override;
     private:
-        std::string name;
+        std::unique_ptr<ExprAST> operand;
         std::unique_ptr<ExprAST> index;
 };
 

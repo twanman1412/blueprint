@@ -179,18 +179,15 @@ std::unique_ptr<StmtAST> Parser::parseStatement() {
 // that class type and stops at the variable name. Otherwise leaves `type`
 // empty and stops at the token after `name`. False on a syntax error.
 bool Parser::parseClassDeclarationType(const std::string& name, std::unique_ptr<TypeAST>& type) {
-    // No statement starts with a comparison, so a '<' starts type arguments.
+    // No statement starts with a comparison, so a '<' starts type arguments;
+    // `name[]` starts an array type, and `name[i]` an element.
     const int16_t next = lexer.getNextToken();
-    if (next != '?' && next != tok_identifier && next != '<') {
+    if (next != '?' && next != tok_identifier && next != '<' && !(next == '[' && arrayTypeFollows())) {
         return true;
     }
     auto classType = parseClassTypeRest(name);
-    if (!classType) {
+    if (!classType || !(classType = parseTypeSuffixes(std::move(classType)))) {
         return false;
-    }
-    if (lexer.getCurrentToken() == '?') {
-        lexer.getNextToken();
-        classType = ParserUtils::makeNullable(std::move(classType));
     }
     if (lexer.getCurrentToken() != tok_identifier) {
         std::cerr << "Error: Expected a variable name after '" << spellType(*classType) << "'." << std::endl;
@@ -229,10 +226,6 @@ std::unique_ptr<TypeAST> Parser::parseClassTypeRest(const std::string& name) {
         }
         auto argument = parseVariableType();
         if (!argument) {
-            return nullptr;
-        }
-        if (dynamic_cast<const ArrayTypeAST*>(argument.get())) {
-            std::cerr << "Error: Arrays can't be type arguments yet (in the type arguments of '" << name << "')." << std::endl;
             return nullptr;
         }
         arguments.push_back(std::move(argument));
@@ -279,35 +272,41 @@ std::unique_ptr<TypeAST> Parser::parseVariableType() {
         lexer.getNextToken();
     }
 
-    if (lexer.getCurrentToken() == '?') {
-        const auto* primitive = dynamic_cast<const PrimitiveTypeAST*>(elementType.get());
-        if (primitive && primitive->getKind() == PrimitiveTypeAST::VOID) {
-            std::cerr << "Error: void has no values, so it can't be nullable." << std::endl;
-            return nullptr;
-        }
-        if (lexer.getNextToken() == '[') {
-            std::cerr << "Error: Arrays of nullable values aren't supported yet." << std::endl;
-            return nullptr;
-        }
-        return ParserUtils::makeNullable(std::move(elementType));
-    }
-    if (lexer.getCurrentToken() != '[') {
-        return elementType;
-    }
-    if (dynamic_cast<const ClassTypeAST*>(elementType.get())) {
-        std::cerr << "Error: Arrays of objects aren't supported yet." << std::endl;
-        return nullptr;
-    }
+    return parseTypeSuffixes(std::move(elementType));
+}
 
-    if (lexer.getNextToken() != ']') {
-        std::cerr << "Error: Expected ']' to close array type." << std::endl;
-        return nullptr;
+// The '?' and '[]' that follow the type `type`, in any number and order:
+// `T?[]` is an array of nullable values, `T[]?` a nullable array, `T[][]` an
+// array of arrays. Stops at the token after them.
+std::unique_ptr<TypeAST> Parser::parseTypeSuffixes(std::unique_ptr<TypeAST> type) {
+    while (lexer.getCurrentToken() == '?' || lexer.getCurrentToken() == '[') {
+        const auto* primitive = dynamic_cast<const PrimitiveTypeAST*>(type.get());
+        if (primitive && primitive->getKind() == PrimitiveTypeAST::VOID) {
+            std::cerr << "Error: void has no values, so it can't be nullable or an array element." << std::endl;
+            return nullptr;
+        }
+        if (lexer.getCurrentToken() == '?') {
+            type = ParserUtils::makeNullable(std::move(type));
+            lexer.getNextToken();
+            continue;
+        }
+        if (lexer.getNextToken() != ']') {
+            std::cerr << "Error: Expected ']' to close an array type." << std::endl;
+            return nullptr;
+        }
+        lexer.getNextToken();
+        type = std::make_unique<ArrayTypeAST>(std::move(type));
     }
-    if (lexer.getNextToken() == '?') {
-        std::cerr << "Error: Nullable arrays aren't supported yet." << std::endl;
-        return nullptr;
-    }
-    return std::make_unique<ArrayTypeAST>(std::move(elementType));
+    return type;
+}
+
+// Whether the current '[' starts the '[]' of an array type, rather than an
+// index. Stays at the '['.
+bool Parser::arrayTypeFollows() {
+    const Lexer::Position start = lexer.mark();
+    const bool follows = lexer.getNextToken() == ']';
+    lexer.reset(start);
+    return follows;
 }
 
 // Parses `= value;` after `T name`, consuming the ';'.
@@ -439,7 +438,7 @@ std::unique_ptr<StmtAST> Parser::parseSimpleStatementRest(std::unique_ptr<ExprAS
         return std::make_unique<AssignmentStmtAST>(member->takeOperand(), member->getMember(), std::move(value));
     }
     if (auto* element = dynamic_cast<IndexExprAST*>(expr.get())) {
-        return std::make_unique<IndexAssignStmtAST>(element->getName(), element->takeIndex(), std::move(value));
+        return std::make_unique<IndexAssignStmtAST>(element->takeOperand(), element->takeIndex(), std::move(value));
     }
     std::cerr << "Error: Only a variable, a field or an array element can be assigned." << std::endl;
     return nullptr;
@@ -526,8 +525,11 @@ std::unique_ptr<StmtAST> Parser::parseForStatement() {
         }
         if (classType) {
             const std::string variableName = lexer.getIdentifierName();
-            lexer.getNextToken();
-            init = parseVariableDeclarationRest(std::move(classType), variableName); // consumes its ';'
+            if (lexer.getNextToken() == ':') {
+                lexer.getNextToken();
+                return parseForColonRest(std::move(classType), variableName);
+            }
+            init = parseVariableDeclarationRest(std::move(classType), variableName); // consumes its ';''
             if (!init) {
                 return nullptr;
             }

@@ -33,6 +33,7 @@ add_executable(BluePrint
     src/codegen/NullSafety.cpp
     src/codegen/Casting.cpp
     src/codegen/GenericMethods.cpp
+    src/codegen/Arrays.cpp
 	src/codegen/CodeGenerator.cpp
 	src/codegen/ConstantExpression.cpp
 	src/codegen/DefiniteAssignment.cpp

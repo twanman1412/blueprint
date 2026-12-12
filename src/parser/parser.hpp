@@ -36,7 +36,9 @@ class Parser {
         std::unique_ptr<StrExprAST> parseStrValue();
 		std::unique_ptr<ArrayLiteralExprAST> parseArrayLiteral();
 		std::unique_ptr<ExprAST> parseNew();
-		std::unique_ptr<ArrayNewExprAST> parseArrayNewRest();
+		std::unique_ptr<ArrayNewExprAST> parseArrayNewRest(std::unique_ptr<TypeAST> elementType);
+		std::unique_ptr<TypeAST> parseTypeSuffixes(std::unique_ptr<TypeAST> type);
+		bool arrayTypeFollows();
 
         std::unique_ptr<IdentifierExprAST> parseIdentifier();
 		std::unique_ptr<ExprAST> parseIdentifierRest(const std::string& name);

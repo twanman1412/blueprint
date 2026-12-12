@@ -119,6 +119,9 @@ bool Parser::instantiateGenericClasses(std::vector<std::unique_ptr<ClassAST>>& c
 		if (const auto* nullable = dynamic_cast<const NullableTypeAST*>(&type)) {
 			return checkTypeArgument(*nullable->getInner(), instance);
 		}
+		if (const auto* array = dynamic_cast<const ArrayTypeAST*>(&type)) {
+			return checkTypeArgument(*array->getElementType(), instance);
+		}
 		const auto* classType = dynamic_cast<const ClassTypeAST*>(&type);
 		if (!classType || classNames.count(classType->getName()) || genericInstanceNames.count(classType->getName())) {
 			return true;

@@ -119,18 +119,18 @@ class PrintStmtAST : public StmtAST {
 
 class IndexAssignStmtAST : public StmtAST {
     public:
-        IndexAssignStmtAST(const std::string& name,
+        IndexAssignStmtAST(std::unique_ptr<ExprAST> operand,
                            std::unique_ptr<ExprAST> index,
                            std::unique_ptr<ExprAST> value)
-            : name(name), index(std::move(index)), value(std::move(value)) {}
+            : operand(std::move(operand)), index(std::move(index)), value(std::move(value)) {}
 
-        const std::string& getName() const { return name; }
+        ExprAST* getOperand() const { return operand.get(); }
         ExprAST* getIndex() const { return index.get(); }
         ExprAST* getValue() const { return value.get(); }
         llvm::Value *codegen(CodeGenerator& generator) override;
 
     private:
-        std::string name;
+        std::unique_ptr<ExprAST> operand;
         std::unique_ptr<ExprAST> index;
         std::unique_ptr<ExprAST> value;
 };

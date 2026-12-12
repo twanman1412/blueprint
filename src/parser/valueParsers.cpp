@@ -51,22 +51,11 @@ std::unique_ptr<ExprAST> Parser::parsePrimaryExpression() {
 }
 
 // What follows an identifier `name` that starts an expression, with the
-// current token after it: a call `name(args)`, an element `name[index]`, or
-// else the name itself.
+// current token after it: a call `name(args)`, or else the name itself (an
+// element `name[index]` is a postfix expression).
 std::unique_ptr<ExprAST> Parser::parseIdentifierRest(const std::string& name) {
 	if (lexer.getCurrentToken() == '(') {
 		return parseCallRest(nullptr, name);
-	}
-	if (lexer.getCurrentToken() == '[') {
-		lexer.getNextToken();
-		auto indexExpr = parseExpression();
-		if (!indexExpr) return nullptr;
-		if (lexer.getCurrentToken() != ']') {
-			std::cerr << "Error: Expected ']' after array index." << std::endl;
-			return nullptr;
-		}
-		lexer.getNextToken();
-		return std::make_unique<IndexExprAST>(name, std::move(indexExpr));
 	}
 	return std::make_unique<IdentifierExprAST>(name);
 }
@@ -143,21 +132,31 @@ std::unique_ptr<ArrayLiteralExprAST> Parser::parseArrayLiteral() {
 // at `new`.
 std::unique_ptr<ExprAST> Parser::parseNew() {
 	if (lexer.getNextToken() != tok_identifier) {
-		return parseArrayNewRest();
+		auto elementType = ParserUtils::getPrimitiveTypeFromToken(lexer.getCurrentToken());
+		if (!elementType) {
+			std::cerr << "Error: Expected a type after 'new'." << std::endl;
+			return nullptr;
+		}
+		lexer.getNextToken();
+		return parseArrayNewRest(std::move(elementType));
 	}
 	const std::string name = lexer.getIdentifierName();
-	if (typeArguments.count(name)) {
-		std::cerr << "Error: Can't create an object of type parameter '" << name << "', which may stand for any type." << std::endl;
-		return nullptr;
-	}
 	lexer.getNextToken();
 	auto type = parseClassTypeRest(name);
 	if (!type) {
 		return nullptr;
 	}
+	// `new T[n]`, `new T?[n]`: an array, of a type parameter too.
+	if (lexer.getCurrentToken() == '[' || lexer.getCurrentToken() == '?') {
+		return parseArrayNewRest(std::move(type));
+	}
+	if (typeArguments.count(name)) {
+		std::cerr << "Error: Can't create an object of type parameter '" << name << "', which may stand for any type." << std::endl;
+		return nullptr;
+	}
 	const std::string className = spellType(*type);
 	if (lexer.getCurrentToken() != '(') {
-		std::cerr << "Error: Expected '(' after 'new " << className << "'; arrays of objects aren't supported yet." << std::endl;
+		std::cerr << "Error: Expected '(' or '[' after 'new " << className << "'." << std::endl;
 		return nullptr;
 	}
 	std::vector<std::unique_ptr<ExprAST>> args;
@@ -167,16 +166,20 @@ std::unique_ptr<ExprAST> Parser::parseNew() {
 	return std::make_unique<NewExprAST>(className, std::move(args));
 }
 
-// The rest of `new T[n]` or `new T[n](value)`, starting at the element type.
-std::unique_ptr<ArrayNewExprAST> Parser::parseArrayNewRest() {
-	int16_t typeToken = lexer.getCurrentToken();
-	auto elementType = ParserUtils::getPrimitiveTypeFromToken(typeToken);
-	if (!elementType) {
-		std::cerr << "Error: Expected element type after 'new'." << std::endl;
+// The rest of `new T[n]` or `new T[n](value)`, after `new` and the type
+// `elementType`: at the '?' of `new T?[n]`, or at the '['.
+std::unique_ptr<ArrayNewExprAST> Parser::parseArrayNewRest(std::unique_ptr<TypeAST> elementType) {
+	const auto* primitive = dynamic_cast<const PrimitiveTypeAST*>(elementType.get());
+	if (primitive && primitive->getKind() == PrimitiveTypeAST::VOID) {
+		std::cerr << "Error: void has no values, so there are no arrays of it." << std::endl;
 		return nullptr;
 	}
-	if (lexer.getNextToken() != '[') {
-		std::cerr << "Error: Expected '[' after element type in new expression." << std::endl;
+	if (lexer.getCurrentToken() == '?') {
+		elementType = ParserUtils::makeNullable(std::move(elementType));
+		lexer.getNextToken();
+	}
+	if (lexer.getCurrentToken() != '[') {
+		std::cerr << "Error: Expected '[' after the element type in a new array." << std::endl;
 		return nullptr;
 	}
 	lexer.getNextToken(); // move past '['
@@ -186,7 +189,10 @@ std::unique_ptr<ArrayNewExprAST> Parser::parseArrayNewRest() {
 		std::cerr << "Error: Expected ']' after array size." << std::endl;
 		return nullptr;
 	}
-	lexer.getNextToken(); // consume ']'
+	if (lexer.getNextToken() == '[') {
+		std::cerr << "Error: 'new T[n][m]' isn't supported yet: make an array of arrays, and fill it with new arrays one by one." << std::endl;
+		return nullptr;
+	}
 
 	// The fill form: new T[n](value).
 	std::unique_ptr<ExprAST> fillExpr;

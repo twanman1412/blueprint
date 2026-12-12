@@ -1,0 +1,9 @@
+// expect: Error: Array size out of range: it must fit a u32
+// stdout: making
+class AbortTest : Application {
+    public static void main(str[] args) {
+        i64 size = -1;
+        DefaultLogger.log("making");
+        i32[] values = new i32[size];
+    }
+}

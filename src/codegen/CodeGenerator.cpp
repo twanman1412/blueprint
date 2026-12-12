@@ -23,13 +23,6 @@
 
 namespace {
 
-std::optional<uint64_t> getStaticIntegerIndex(const ExprAST* expr) {
-    if (const auto* integerExpr = dynamic_cast<const IntegerExprAST*>(expr)) {
-        return integerExpr->getValue();
-    }
-    return std::nullopt;
-}
-
 // Whether control can reach `block` from its function's entry block. Blocks
 // after statements that return on every path are not.
 bool isReachableFromEntry(llvm::BasicBlock* block) {
@@ -69,6 +62,8 @@ private:
     T previous;
 };
 
+} // namespace
+
 bool isIntegerPrimitiveKind(PrimitiveTypeAST::PrimitiveKind kind) {
     switch (kind) {
         case PrimitiveTypeAST::INT8:
@@ -84,6 +79,8 @@ bool isIntegerPrimitiveKind(PrimitiveTypeAST::PrimitiveKind kind) {
             return false;
     }
 }
+
+namespace {
 
 unsigned getIntegerBitWidth(PrimitiveTypeAST::PrimitiveKind kind) {
     switch (kind) {
@@ -140,9 +137,6 @@ public:
           startEmpty(startEmpty),
           namedValues(generator.NamedValues),
           namedPrimitiveKinds(generator.NamedPrimitiveKinds),
-          namedArrayElementKinds(generator.NamedArrayElementKinds),
-          namedArrayTypes(generator.NamedArrayTypes),
-          namedRuntimeArrayElementKinds(generator.NamedRuntimeArrayElementKinds),
           namedClasses(generator.NamedClasses),
           namedNullableTypes(generator.NamedNullableTypes),
           narrowedVariables(generator.NarrowedVariables) {
@@ -151,9 +145,6 @@ public:
             generator.NarrowedVariables.clear();
             generator.NamedValues.clear();
             generator.NamedPrimitiveKinds.clear();
-            generator.NamedArrayElementKinds.clear();
-            generator.NamedArrayTypes.clear();
-            generator.NamedRuntimeArrayElementKinds.clear();
             generator.NamedClasses.clear();
             objectScopes = std::move(generator.ObjectScopes);
             generator.ObjectScopes.clear();
@@ -189,9 +180,6 @@ public:
         }
         generator.NamedValues = std::move(namedValues);
         generator.NamedPrimitiveKinds = std::move(namedPrimitiveKinds);
-        generator.NamedArrayElementKinds = std::move(namedArrayElementKinds);
-        generator.NamedArrayTypes = std::move(namedArrayTypes);
-        generator.NamedRuntimeArrayElementKinds = std::move(namedRuntimeArrayElementKinds);
         generator.NamedClasses = std::move(namedClasses);
         generator.NamedNullableTypes = std::move(namedNullableTypes);
     }
@@ -205,9 +193,6 @@ private:
     std::vector<std::vector<llvm::AllocaInst*>> objectScopes;
     std::map<std::string, llvm::AllocaInst*> namedValues;
     std::map<std::string, PrimitiveTypeAST::PrimitiveKind> namedPrimitiveKinds;
-    std::map<std::string, PrimitiveTypeAST::PrimitiveKind> namedArrayElementKinds;
-    std::map<std::string, llvm::ArrayType*> namedArrayTypes;
-    std::map<std::string, PrimitiveTypeAST::PrimitiveKind> namedRuntimeArrayElementKinds;
     std::map<std::string, std::string> namedClasses;
     std::map<std::string, ValueType> namedNullableTypes;
     std::set<std::string> narrowedVariables;
@@ -732,7 +717,7 @@ llvm::Type* CodeGenerator::getLLVMType(const TypeAST* typeAST) {
     if (dynamic_cast<const NullableTypeAST*>(typeAST)) {
         return getNullableLLVMType(valueTypeOf(typeAST));
     }
-    if (dynamic_cast<const ClassTypeAST*>(typeAST)) {
+    if (dynamic_cast<const ClassTypeAST*>(typeAST) || dynamic_cast<const ArrayTypeAST*>(typeAST)) {
         return llvm::PointerType::getUnqual(TheContext); // a reference to the object
     }
     auto primitiveType = getPrimitiveType(typeAST);
@@ -2633,107 +2618,9 @@ llvm::Value* CodeGenerator::visit(UnaryExprAST& node) {
     }
 }
 
-// `T[] name = {...};`, `T[] name = new T[n];` or `T[] name = new T[n](value);`:
-// a fixed-size array on the stack, so `n` is a constant expression.
-llvm::Value* CodeGenerator::codegenArrayDeclaration(VarDeclStmtAST& node, const ArrayTypeAST& arrayType) {
-    llvm::Type* elemLLVMType = getLLVMType(arrayType.getElementType());
-    if (!elemLLVMType) return logError("Invalid array element type");
-
-    uint64_t arraySize = 0;
-    std::vector<llvm::Value*> initValues;
-    llvm::Value* fillValue = nullptr;
-
-    if (const auto* literal = dynamic_cast<const ArrayLiteralExprAST*>(node.getInitializer())) {
-        arraySize = literal->getElements().size();
-        const PrimitiveTypeAST* elementType = getPrimitiveType(arrayType.getElementType());
-        if (!elementType) return logError("Invalid array element type");
-        for (const auto& elem : literal->getElements()) {
-            llvm::Value* val = codegenWithExpectedType(*elem, elementType->getKind());
-            if (!val) return nullptr;
-            val = convertImplicitly(val, elementType->getKind());
-            if (!val) return nullptr;
-            initValues.push_back(val);
-        }
-    } else if (const auto* newExpr = dynamic_cast<const ArrayNewExprAST*>(node.getInitializer())) {
-        const PrimitiveTypeAST* elementType = getPrimitiveType(arrayType.getElementType());
-        const PrimitiveTypeAST* newType = getPrimitiveType(newExpr->getElementType());
-        if (!elementType || !newType) return logError("Invalid array element type");
-        if (elementType->getKind() != newType->getKind()) {
-            return logError(("new " + getPrimitiveTypeName(newType->getKind()) + "[...] can't initialize a variable of type "
-                             + getPrimitiveTypeName(elementType->getKind()) + "[]").c_str());
-        }
-
-        const ConstantResult size = evaluateConstantExpression(*newExpr->getSize());
-        if (size.state == ConstantResult::Error) return logError(size.error.c_str());
-        if (size.state != ConstantResult::Value) {
-            return logError("Array size must be a constant expression: arrays are fixed-size and live on the stack");
-        }
-        std::string whyNot;
-        if (!constantFitsKind(size.value, PrimitiveTypeAST::UINT32, false, &whyNot)) {
-            return logError(("Invalid array size: " + whyNot).c_str());
-        }
-        arraySize = size.value.value.numerator.getZExtValue();
-
-        if (newExpr->getFill()) {
-            // Evaluated once, before the array exists, then stored in every element.
-            fillValue = codegenWithExpectedType(*newExpr->getFill(), elementType->getKind());
-            if (!fillValue) return nullptr;
-            fillValue = convertImplicitly(fillValue, elementType->getKind());
-            if (!fillValue) return nullptr;
-        } else if (isFractionalPrimitiveKind(elementType->getKind())) {
-            // A fraction's zero value is 0/1, not the all-zero bits.
-            fillValue = materializeConstant(ConstantValue(), elementType->getKind(), false);
-        } else if (elementType->getKind() == PrimitiveTypeAST::STR) {
-            return logError("A str has no zero value, so new str[n] needs a fill value: write new str[n](\"\")");
-        }
-    } else {
-        return logError("Array variable requires a literal {} or new[] initializer");
-    }
-
-    llvm::ArrayType* arrType = llvm::ArrayType::get(elemLLVMType, arraySize);
-    llvm::AllocaInst* arrAlloca = createEntryBlockAlloca(CurrentFunction, arrType, node.getName());
-
-    if (!initValues.empty()) {
-        llvm::Value* zero64 = llvm::ConstantInt::get(llvm::Type::getInt64Ty(TheContext), 0);
-        for (uint64_t i = 0; i < arraySize; i++) {
-            llvm::Value* idx64 = llvm::ConstantInt::get(llvm::Type::getInt64Ty(TheContext), i);
-            llvm::Value* gep = Builder.CreateGEP(arrType, arrAlloca, {zero64, idx64}, "arr.init.ptr");
-            Builder.CreateStore(initValues[i], gep);
-        }
-    } else if (fillValue && arraySize > 0) {
-        llvm::Type* indexType = Builder.getInt64Ty();
-        llvm::Value* zero64 = Builder.getInt64(0);
-        llvm::BasicBlock* entryBlock = Builder.GetInsertBlock();
-        llvm::BasicBlock* fillBlock = llvm::BasicBlock::Create(TheContext, "arr.fill", CurrentFunction);
-        llvm::BasicBlock* doneBlock = llvm::BasicBlock::Create(TheContext, "arr.fill.end", CurrentFunction);
-        Builder.CreateBr(fillBlock);
-        Builder.SetInsertPoint(fillBlock);
-        llvm::PHINode* index = Builder.CreatePHI(indexType, 2, "arr.fill.i");
-        index->addIncoming(zero64, entryBlock);
-        Builder.CreateStore(fillValue, Builder.CreateGEP(arrType, arrAlloca, {zero64, index}, "arr.fill.ptr"));
-        llvm::Value* next = Builder.CreateAdd(index, Builder.getInt64(1), "arr.fill.next");
-        index->addIncoming(next, fillBlock);
-        Builder.CreateCondBr(Builder.CreateICmpEQ(next, Builder.getInt64(arraySize)), doneBlock, fillBlock);
-        Builder.SetInsertPoint(doneBlock);
-    } else if (!fillValue) {
-        Builder.CreateStore(llvm::ConstantAggregateZero::get(arrType), arrAlloca);
-    }
-
-    setNamedValue(node.getName(), arrAlloca);
-    NamedArrayTypes[node.getName()] = arrType;
-    if (const auto* primitiveElementType = getPrimitiveType(arrayType.getElementType())) {
-        NamedArrayElementKinds[node.getName()] = primitiveElementType->getKind();
-    }
-    return arrAlloca;
-}
-
 llvm::Value* CodeGenerator::visit(VarDeclStmtAST& node) {
     if (!CurrentFunction) {
         return logError("Variable declaration outside of function");
-    }
-
-    if (const auto* arrTypeAST = dynamic_cast<const ArrayTypeAST*>(node.getType())) {
-        return codegenArrayDeclaration(node, *arrTypeAST);
     }
 
     if (dynamic_cast<const NullableTypeAST*>(node.getType())) {
@@ -2762,19 +2649,22 @@ llvm::Value* CodeGenerator::visit(VarDeclStmtAST& node) {
         return value;
     }
 
-    if (const auto* classType = dynamic_cast<const ClassTypeAST*>(node.getType())) {
-        auto objectClass = Classes.find(classType->getName());
-        if (objectClass == Classes.end()) {
-            return logError(("Unknown type '" + classType->getName() + "'").c_str());
+    if (dynamic_cast<const ClassTypeAST*>(node.getType()) || dynamic_cast<const ArrayTypeAST*>(node.getType())) {
+        if (!checkTypeExists(node.getType(), "the declaration of '" + node.getName() + "'")) {
+            return nullptr;
         }
-        llvm::Value* object = codegenObjectValue(*node.getInitializer(), objectClass->second);
+        const ClassInfo& objectClass = *classOfType(node.getType());
+        if (!node.getInitializer()) {
+            return logError(("Variable '" + node.getName() + "' of type " + objectClass.name + " needs an initial value").c_str());
+        }
+        llvm::Value* object = codegenObjectValue(*node.getInitializer(), objectClass);
         if (!object) {
             return nullptr;
         }
         llvm::AllocaInst* variableAlloca = createObjectVariable(node.getName());
         storeObject(variableAlloca, object);
         setNamedValue(node.getName(), variableAlloca);
-        NamedClasses[node.getName()] = objectClass->first;
+        NamedClasses[node.getName()] = objectClass.name;
         return object;
     }
 
@@ -2834,6 +2724,10 @@ llvm::Value* CodeGenerator::visit(AssignmentStmtAST& node) {
         const ClassInfo::Field* field = object ? findInstanceField(*owner, name) : findStaticField(owner->name, name);
         if (!field) {
             return nullptr;
+        }
+        if (field->owner->isArray()) {
+            return logError(("The length of an array can't be assigned: a " + field->owner->name
+                             + " keeps the length it was made with").c_str());
         }
         target = object ? instanceFieldPointer(object, field->owner->name + "." + name, *field) : field->global;
         targetClass = field->objectClass;
@@ -3407,10 +3301,13 @@ llvm::Value* CodeGenerator::visit(ForEachStmtAST& node) {
         return logError("For-each statement outside of function");
     }
     NarrowingScope narrowing(*this, {node.getBody()});
+    if (const ClassInfo* array = arrayClassOfExpr(*node.getIterable())) {
+        return codegenArrayForEach(node, *array);
+    }
 
     const PrimitiveTypeAST* primitiveType = getPrimitiveType(node.getType());
     if (!primitiveType || primitiveType->getKind() == PrimitiveTypeAST::VOID) {
-        return logError("For-each loop variable must have a non-array, non-void type");
+        return logError("The variable of a for-each loop over a str must be of a primitive type");
     }
     const PrimitiveTypeAST::PrimitiveKind kind = primitiveType->getKind();
     llvm::Type* variableType = getLLVMType(node.getType());
@@ -3423,42 +3320,6 @@ llvm::Value* CodeGenerator::visit(ForEachStmtAST& node) {
         return convertImplicitly(element, kind);
     };
 
-    // An array variable: its length is known at compile time, or read once
-    // from a runtime-length array.
-    if (const auto* identifier = dynamic_cast<const IdentifierExprAST*>(node.getIterable())) {
-        auto runtimeArray = NamedRuntimeArrayElementKinds.find(identifier->getName());
-        if (runtimeArray != NamedRuntimeArrayElementKinds.end()) {
-            llvm::AllocaInst* array = getNamedValue(identifier->getName());
-            const PrimitiveTypeAST::PrimitiveKind elementKind = runtimeArray->second;
-            llvm::Value* length = Builder.CreateLoad(indexType, Builder.CreateStructGEP(getRuntimeArrayType(), array, 0), "foreach.length");
-            llvm::Value* elements = Builder.CreateLoad(Builder.getPtrTy(), Builder.CreateStructGEP(getRuntimeArrayType(), array, 1), "foreach.elements");
-            auto elementAt = [&](llvm::Value* index) -> llvm::Value* {
-                llvm::Type* elementType = getLLVMType(elementKind);
-                llvm::Value* element = Builder.CreateLoad(elementType, Builder.CreateGEP(elementType, elements, index), "foreach.elem");
-                return convertElement(element, elementKind);
-            };
-            return codegenCountingLoop(node.getName(), variableType, kind, zero, length, false, true,
-                                       elementAt, *node.getBody());
-        }
-
-        llvm::AllocaInst* arrayAlloca = getNamedValue(identifier->getName());
-        auto arrayTypeIt = NamedArrayTypes.find(identifier->getName());
-        auto elementKindIt = NamedArrayElementKinds.find(identifier->getName());
-        if (arrayAlloca && arrayTypeIt != NamedArrayTypes.end() && elementKindIt != NamedArrayElementKinds.end()
-            && arrayAlloca->getAllocatedType() == arrayTypeIt->second) {
-            llvm::ArrayType* arrayType = arrayTypeIt->second;
-            const PrimitiveTypeAST::PrimitiveKind elementKind = elementKindIt->second;
-            llvm::Value* length = llvm::ConstantInt::get(indexType, arrayType->getNumElements());
-            auto elementAt = [&](llvm::Value* index) -> llvm::Value* {
-                llvm::Value* elementPtr = Builder.CreateGEP(arrayType, arrayAlloca, {zero, index}, "foreach.elem.ptr");
-                llvm::Value* element = Builder.CreateLoad(arrayType->getElementType(), elementPtr, "foreach.elem");
-                return convertElement(element, elementKind);
-            };
-            return codegenCountingLoop(node.getName(), variableType, kind, zero, length, false, true,
-                                       elementAt, *node.getBody());
-        }
-    }
-
     // A str: evaluated once, then indexed byte by byte up to its length.
     llvm::Value* iterable = node.getIterable()->codegen(*this);
     if (!iterable) {
@@ -3466,7 +3327,7 @@ llvm::Value* CodeGenerator::visit(ForEachStmtAST& node) {
     }
     PrimitiveTypeAST::PrimitiveKind iterableKind;
     if (!getValuePrimitiveKind(iterable, iterableKind) || iterableKind != PrimitiveTypeAST::STR) {
-        return logError("For-each loop needs an array variable or a str");
+        return logError("For-each loop needs an array or a str");
     }
 
     // Counts characters, while a byte offset walks the UTF-8 once.
@@ -3484,6 +3345,91 @@ llvm::Value* CodeGenerator::visit(ForEachStmtAST& node) {
     };
     return codegenCountingLoop(node.getName(), variableType, kind, zero, length, false, true,
                                charAt, *node.getBody());
+}
+
+// `for (T x : array)`: the array is evaluated once and held until the loop
+// ends; its length is read once. An element converts to `T` like a value
+// assigned to a variable of type T.
+llvm::Value* CodeGenerator::codegenArrayForEach(ForEachStmtAST& node, const ClassInfo& array) {
+    const ValueType& element = *array.element;
+    if (!checkTypeExists(node.getType(), "the for-each variable '" + node.getName() + "'")) {
+        return nullptr;
+    }
+    const ValueType variable = valueTypeOf(node.getType());
+    const bool holdsObject = variable.objectClass != nullptr;
+    if (holdsObject || variable.nullable || element.objectClass || element.nullable) {
+        const bool converts = variable.objectClass
+            ? element.objectClass && isSubclassOf(element.objectClass, *variable.objectClass) && (variable.nullable || !element.nullable)
+            : !element.objectClass && element.kind == variable.kind && (variable.nullable || !element.nullable);
+        if (!converts) {
+            return logError(("For-each variable '" + node.getName() + "' of type " + valueTypeName(variable)
+                             + " can't hold an element of " + array.name).c_str());
+        }
+    }
+
+    VariableScopeGuard scope(*this);
+    // A hidden variable holds the array, so the loop can't lose it.
+    llvm::Value* held = codegenObjectValue(*node.getIterable(), array);
+    if (!held) {
+        return nullptr;
+    }
+    llvm::AllocaInst* arrayVariable = createObjectVariable(node.getName() + ".array");
+    Builder.CreateStore(held, arrayVariable);
+    llvm::Value* length = Builder.CreateZExt(
+        Builder.CreateLoad(Builder.getInt32Ty(), Builder.CreateStructGEP(array.type, held, array.fields.at("length").index), "foreach.length"),
+        Builder.getInt64Ty());
+
+    if (!holdsObject && !variable.nullable) {
+        llvm::Type* variableType = getLLVMType(node.getType());
+        auto elementAt = [&](llvm::Value* index) -> llvm::Value* {
+            llvm::Value* pointer = arrayElementAddress(array, held, index);
+            llvm::Value* value = Builder.CreateLoad(arrayElementLLVMType(element), pointer, "foreach.elem");
+            setValuePrimitiveKind(value, element.kind);
+            return convertImplicitly(value, variable.kind);
+        };
+        return codegenCountingLoop(node.getName(), variableType, variable.kind, Builder.getInt64(0), length, false, true,
+                                   elementAt, *node.getBody());
+    }
+
+    // An object or a T?: the variable holds a reference to the element, or a
+    // copy of it, which the next element replaces.
+    llvm::BasicBlock* bodyBlock = llvm::BasicBlock::Create(TheContext, "foreach.body", CurrentFunction);
+    llvm::BasicBlock* stepBlock = llvm::BasicBlock::Create(TheContext, "foreach.step", CurrentFunction);
+    llvm::BasicBlock* exitBlock = llvm::BasicBlock::Create(TheContext, "foreach.end", CurrentFunction);
+    llvm::AllocaInst* counter = createEntryBlockAlloca(CurrentFunction, Builder.getInt64Ty(), node.getName() + ".counter");
+    Builder.CreateStore(Builder.getInt64(0), counter);
+    llvm::AllocaInst* variableAlloca = holdsObject ? createObjectVariable(node.getName())
+                                                   : createEntryBlockAlloca(CurrentFunction, getNullableLLVMType(variable), node.getName());
+    Builder.CreateCondBr(Builder.CreateICmpEQ(length, Builder.getInt64(0)), exitBlock, bodyBlock);
+
+    Builder.SetInsertPoint(bodyBlock);
+    llvm::Value* index = Builder.CreateLoad(Builder.getInt64Ty(), counter, "foreach.index");
+    llvm::Value* pointer = arrayElementAddress(array, held, index);
+    llvm::Value* value = Builder.CreateLoad(arrayElementLLVMType(element), pointer, "foreach.elem");
+    setNamedValue(node.getName(), variableAlloca);
+    if (holdsObject) {
+        emitRetain(value);
+        storeObject(variableAlloca, value);
+        NamedClasses[node.getName()] = variable.objectClass->name;
+    } else {
+        Builder.CreateStore(element.nullable ? value : wrapNullable(value, variable), variableAlloca);
+    }
+    if (variable.nullable) {
+        NamedNullableTypes[node.getName()] = variable;
+    }
+    if (!codegenLoopBody(*node.getBody(), exitBlock, stepBlock)) {
+        return nullptr;
+    }
+    if (!isCurrentBlockTerminated()) {
+        Builder.CreateBr(stepBlock);
+    }
+
+    Builder.SetInsertPoint(stepBlock);
+    llvm::Value* next = Builder.CreateAdd(Builder.CreateLoad(Builder.getInt64Ty(), counter), Builder.getInt64(1), "foreach.next");
+    Builder.CreateStore(next, counter);
+    Builder.CreateCondBr(Builder.CreateICmpEQ(next, length), exitBlock, bodyBlock);
+    Builder.SetInsertPoint(exitBlock);
+    return llvm::ConstantInt::getTrue(TheContext);
 }
 
 llvm::Value* CodeGenerator::visit(SwitchStmtAST& node) {
@@ -3850,7 +3796,7 @@ bool CodeGenerator::codegenArguments(const std::string& callee,
         }
         const PrimitiveTypeAST* paramType = getPrimitiveType(params[i]->getType());
         if (!paramType) {
-            logError((callee + " takes an array, and arrays can't be passed yet").c_str());
+            logError((callee + " has a parameter of an unknown type").c_str());
             return false;
         }
         const PrimitiveTypeAST::PrimitiveKind kind = paramType->getKind();
@@ -4172,9 +4118,7 @@ llvm::Value* CodeGenerator::codegenMethodBody(MethodImplAST& node, llvm::Functio
         llvm::AllocaInst* parameterAlloca = createEntryBlockAlloca(function, argumentIterator->getType(), parameter->getName());
         Builder.CreateStore(argumentIterator, parameterAlloca);
         setNamedValue(parameter->getName(), parameterAlloca);
-        if (const auto* arrayType = dynamic_cast<const ArrayTypeAST*>(parameter->getType())) {
-            NamedRuntimeArrayElementKinds[parameter->getName()] = getPrimitiveType(arrayType->getElementType())->getKind();
-        } else if (dynamic_cast<const NullableTypeAST*>(parameter->getType())) {
+        if (dynamic_cast<const NullableTypeAST*>(parameter->getType())) {
             const ValueType type = valueTypeOf(parameter->getType());
             NamedNullableTypes[parameter->getName()] = type;
             if (type.objectClass) {
@@ -4645,6 +4589,12 @@ llvm::Value* CodeGenerator::codegenObjectValue(ExprAST& expr, const ClassInfo& e
         }
         return codegenNew(*newExpr);
     }
+    if (auto* literal = dynamic_cast<ArrayLiteralExprAST*>(&expr)) {
+        if (!expected.isArray()) {
+            return logError(("An array literal isn't an object of class '" + expected.name + "'").c_str());
+        }
+        return codegenArrayLiteral(*literal, expected);
+    }
     if (dynamic_cast<ThisExprAST*>(&expr) && !CurrentThis) {
         return visit(static_cast<ThisExprAST&>(expr)); // reports where 'this' doesn't exist
     }
@@ -4710,6 +4660,16 @@ llvm::Value* CodeGenerator::codegenObjectValue(ExprAST& expr, const ClassInfo& e
         }
         return value;
     }
+    if (auto* arrayNew = dynamic_cast<ArrayNewExprAST*>(&expr)) {
+        return codegenArrayNew(*arrayNew, *actual);
+    }
+    if (auto* element = dynamic_cast<IndexExprAST*>(&expr)) {
+        const ValueType type = *elementTypeOf(*element);
+        if (type.nullable) {
+            return logError(mayBeNull("An element of " + objectClassOf(*element->getOperand())->name).c_str());
+        }
+        return codegenElement(*element, type);
+    }
     return codegenCall(static_cast<CallExprAST&>(expr), true, true); // objectClassOf knows no other expressions
 }
 
@@ -4750,7 +4710,9 @@ bool CodeGenerator::checkConvertible(const ClassInfo& actual, const ClassInfo& e
     if (isSubclassOf(&actual, expected)) {
         return true;
     }
-    logError(("Cannot convert " + actual.name + " to " + expected.name).c_str());
+    // Writing a Coin into a Penny[] that is also a Coin[] would break it.
+    const bool arrays = actual.isArray() && expected.isArray();
+    logError(("Cannot convert " + actual.name + " to " + expected.name + (arrays ? ": arrays are invariant" : "")).c_str());
     return false;
 }
 
@@ -4784,6 +4746,13 @@ const CodeGenerator::ClassInfo* CodeGenerator::objectClassOf(ExprAST& expr) {
     if (auto* newExpr = dynamic_cast<NewExprAST*>(&expr)) {
         auto objectClass = Classes.find(newExpr->getClassName());
         return objectClass == Classes.end() ? nullptr : &objectClass->second;
+    }
+    if (auto* arrayNew = dynamic_cast<ArrayNewExprAST*>(&expr)) {
+        return arrayClassOf(*arrayNew->getElementType());
+    }
+    if (auto* element = dynamic_cast<IndexExprAST*>(&expr)) {
+        std::optional<ValueType> type = elementTypeOf(*element);
+        return type ? type->objectClass : nullptr;
     }
     if (const auto* identifier = dynamic_cast<const IdentifierExprAST*>(&expr)) {
         if (getNamedValue(identifier->getName())) {
@@ -4898,8 +4867,12 @@ CodeGenerator::ValueType CodeGenerator::valueTypeOf(const TypeAST* type) const {
     return valueType;
 }
 
-// The class a type names, or null for any other type.
+// The class a type names, or null for any other type. An array type names
+// its array class, which is made the first time (see arrayClassOf).
 const CodeGenerator::ClassInfo* CodeGenerator::classOfType(const TypeAST* type) const {
+    if (const auto* arrayType = dynamic_cast<const ArrayTypeAST*>(type)) {
+        return const_cast<CodeGenerator*>(this)->arrayClassOf(*arrayType->getElementType());
+    }
     const auto* classType = dynamic_cast<const ClassTypeAST*>(type);
     if (!classType) {
         return nullptr;
@@ -4914,22 +4887,15 @@ bool CodeGenerator::checkTypeExists(const TypeAST* type, const std::string& wher
     if (const auto* nullableType = dynamic_cast<const NullableTypeAST*>(type)) {
         type = nullableType->getInner();
     }
+    if (const auto* arrayType = dynamic_cast<const ArrayTypeAST*>(type)) {
+        return checkTypeExists(arrayType->getElementType(), where);
+    }
     const auto* classType = dynamic_cast<const ClassTypeAST*>(type);
     if (classType && !Classes.count(classType->getName())) {
         logError(("Unknown type '" + classType->getName() + "' in " + where).c_str());
         return false;
     }
     return true;
-}
-
-// Array visitor implementations
-
-llvm::Value* CodeGenerator::visit(ArrayLiteralExprAST& node) {
-    return logError("Array literal can only be used as a direct initializer in a variable declaration");
-}
-
-llvm::Value* CodeGenerator::visit(ArrayNewExprAST& node) {
-    return logError("new[] expression can only be used as a direct initializer in a variable declaration");
 }
 
 // `ClassName.field` reads a static field, and `object.field` a field of an
@@ -4962,22 +4928,6 @@ llvm::Value* CodeGenerator::visit(MemberExprAST& node) {
                          + "': only objects and classes have fields, and str and arrays have 'length'").c_str());
     }
 
-    if (identifier) {
-        if (NamedRuntimeArrayElementKinds.count(identifier->getName())) {
-            llvm::AllocaInst* array = getNamedValue(identifier->getName());
-            llvm::Value* lengthPointer = Builder.CreateStructGEP(getRuntimeArrayType(), array, 0);
-            llvm::Value* length = Builder.CreateTrunc(Builder.CreateLoad(Builder.getInt64Ty(), lengthPointer),
-                                                      Builder.getInt32Ty(), "array.length");
-            setValuePrimitiveKind(length, PrimitiveTypeAST::UINT32);
-            return length;
-        }
-        auto arrayType = NamedArrayTypes.find(identifier->getName());
-        if (arrayType != NamedArrayTypes.end()) {
-            llvm::Value* length = Builder.getInt32(static_cast<uint32_t>(arrayType->second->getNumElements()));
-            setValuePrimitiveKind(length, PrimitiveTypeAST::UINT32);
-            return length;
-        }
-    }
     llvm::Value* value = node.getOperand()->codegen(*this);
     if (!value) {
         return nullptr;
@@ -4988,149 +4938,6 @@ llvm::Value* CodeGenerator::visit(MemberExprAST& node) {
     llvm::Value* length = Builder.CreateTrunc(strLength(Builder, value), Builder.getInt32Ty(), "str.length");
     setValuePrimitiveKind(length, PrimitiveTypeAST::UINT32);
     return length;
-}
-
-// {i64 length, ptr elements}: an array whose length is only known at runtime.
-llvm::StructType* CodeGenerator::getRuntimeArrayType() {
-    return llvm::StructType::get(TheContext, {Builder.getInt64Ty(), llvm::PointerType::getUnqual(TheContext)});
-}
-
-// The address of `name[index]` in a runtime-length array; an index past the
-// end (or negative) aborts.
-llvm::Value* CodeGenerator::runtimeArrayElementPointer(const std::string& name, ExprAST& indexExpr) {
-    llvm::AllocaInst* array = getNamedValue(name);
-    llvm::Value* index = indexExpr.codegen(*this);
-    if (!index) return nullptr;
-    if (!isIntegerPrimitiveKind(inferPrimitiveKind(index))) return logError("An array index must be an integer");
-    index = castValueToType(index, Builder.getInt64Ty()); // a negative index becomes too large
-
-    llvm::Value* length = Builder.CreateLoad(Builder.getInt64Ty(), Builder.CreateStructGEP(getRuntimeArrayType(), array, 0), name + ".length");
-    emitRuntimeCheck(Builder.CreateICmpUGE(index, length), "Array index out of bounds");
-    llvm::Value* elements = Builder.CreateLoad(Builder.getPtrTy(), Builder.CreateStructGEP(getRuntimeArrayType(), array, 1), name + ".elements");
-    llvm::Type* elementType = getLLVMType(NamedRuntimeArrayElementKinds.at(name));
-    return Builder.CreateGEP(elementType, elements, index, name + ".elem.ptr");
-}
-
-llvm::Value* CodeGenerator::visit(IndexExprAST& node) {
-    auto runtimeArray = NamedRuntimeArrayElementKinds.find(node.getName());
-    if (runtimeArray != NamedRuntimeArrayElementKinds.end()) {
-        llvm::Value* pointer = runtimeArrayElementPointer(node.getName(), *node.getIndex());
-        if (!pointer) return nullptr;
-        llvm::Value* element = Builder.CreateLoad(getLLVMType(runtimeArray->second), pointer, node.getName() + ".elem");
-        setValuePrimitiveKind(element, runtimeArray->second);
-        return element;
-    }
-
-    auto it = NamedArrayTypes.find(node.getName());
-    if (it == NamedArrayTypes.end()) {
-        // Not an array, so a str variable or field: s[i] counts characters,
-        // not bytes; past the end aborts.
-        llvm::Value* str = loadVariable(node.getName());
-        if (!str) return nullptr;
-        PrimitiveTypeAST::PrimitiveKind strKind;
-        if (!getValuePrimitiveKind(str, strKind) || strKind != PrimitiveTypeAST::STR) {
-            return logError(("Variable '" + node.getName() + "' is not an array or a str").c_str());
-        }
-        llvm::Value* index = node.getIndex()->codegen(*this);
-        if (!index) return nullptr;
-        if (!isIntegerPrimitiveKind(inferPrimitiveKind(index))) return logError("A str index must be an integer");
-        index = castValueToType(index, Builder.getInt64Ty()); // a negative index becomes too large
-        llvm::Value* character = Builder.CreateCall(getStrCharAtFunction(), {str, index}, "str.char");
-        setValuePrimitiveKind(character, PrimitiveTypeAST::CHAR);
-        return character;
-    }
-    llvm::AllocaInst* arrAlloca = getNamedValue(node.getName());
-    if (!arrAlloca) return logError("Unknown array variable in index expression");
-    llvm::ArrayType* arrType = it->second;
-
-    const uint64_t arraySize = arrType->getNumElements();
-    if (arraySize == 0) {
-        return logError("Array index is out of bounds: cannot index into a zero-length array");
-    }
-
-    if (const std::optional<uint64_t> staticIndex = getStaticIntegerIndex(node.getIndex())) {
-        if (*staticIndex >= arraySize) {
-            return logError("Array index is out of bounds for a compile-time known array size");
-        }
-    }
-
-    llvm::Value* idxVal = node.getIndex()->codegen(*this);
-    if (!idxVal) return nullptr;
-    idxVal = castValueToType(idxVal, llvm::Type::getInt64Ty(TheContext));
-
-    llvm::Value* zero64 = llvm::ConstantInt::get(llvm::Type::getInt64Ty(TheContext), 0);
-    llvm::Value* gep = Builder.CreateGEP(arrType, arrAlloca, {zero64, idxVal}, "arr.idx.ptr");
-    llvm::Value* loaded = Builder.CreateLoad(arrType->getElementType(), gep, "arr.idx.val");
-
-    // Propagate element primitive kind so print/cast paths work correctly
-    auto elemKindIt = NamedArrayElementKinds.find(node.getName());
-    if (elemKindIt != NamedArrayElementKinds.end()) {
-        setValuePrimitiveKind(loaded, elemKindIt->second);
-    } else if (arrType->getElementType()->isIntegerTy()) {
-        const unsigned bits = arrType->getElementType()->getIntegerBitWidth();
-        setValuePrimitiveKind(loaded, getIntegerPrimitiveKind(bits, false));
-    }
-    return loaded;
-}
-
-llvm::Value* CodeGenerator::visit(IndexAssignStmtAST& node) {
-    auto runtimeArray = NamedRuntimeArrayElementKinds.find(node.getName());
-    if (runtimeArray != NamedRuntimeArrayElementKinds.end()) {
-        llvm::Value* pointer = runtimeArrayElementPointer(node.getName(), *node.getIndex());
-        if (!pointer) return nullptr;
-        llvm::Value* value = codegenWithExpectedType(*node.getValue(), runtimeArray->second);
-        if (!value) return nullptr;
-        value = convertImplicitly(value, runtimeArray->second);
-        if (!value) return nullptr;
-        Builder.CreateStore(value, pointer);
-        return value;
-    }
-
-    llvm::AllocaInst* arrAlloca = getNamedValue(node.getName());
-    if (!arrAlloca) {
-        if (const ClassInfo::Field* field = findField(node.getName())) {
-            return logError(field->kind == PrimitiveTypeAST::STR
-                ? "A str is immutable: its characters can't be assigned"
-                : "Variable is not an array");
-        }
-        return logError("Unknown array variable in index assignment");
-    }
-    PrimitiveTypeAST::PrimitiveKind namedKind;
-    if (getNamedPrimitiveKind(node.getName(), namedKind) && namedKind == PrimitiveTypeAST::STR) {
-        return logError("A str is immutable: its characters can't be assigned");
-    }
-
-    auto it = NamedArrayTypes.find(node.getName());
-    if (it == NamedArrayTypes.end()) return logError("Variable is not an array");
-    llvm::ArrayType* arrType = it->second;
-
-    const uint64_t arraySize = arrType->getNumElements();
-    if (arraySize == 0) {
-        return logError("Array index assignment is out of bounds: cannot write into a zero-length array");
-    }
-
-    if (const std::optional<uint64_t> staticIndex = getStaticIntegerIndex(node.getIndex())) {
-        if (*staticIndex >= arraySize) {
-            return logError("Array index assignment is out of bounds for a compile-time known array size");
-        }
-    }
-
-    llvm::Value* idxVal = node.getIndex()->codegen(*this);
-    if (!idxVal) return nullptr;
-    idxVal = castValueToType(idxVal, llvm::Type::getInt64Ty(TheContext));
-
-    auto elementKindIt = NamedArrayElementKinds.find(node.getName());
-    if (elementKindIt == NamedArrayElementKinds.end()) return logError("Array element type is unknown");
-
-    llvm::Value* val = codegenWithExpectedType(*node.getValue(), elementKindIt->second);
-    if (!val) return nullptr;
-    val = convertImplicitly(val, elementKindIt->second);
-    if (!val) return nullptr;
-
-    llvm::Value* zero64 = llvm::ConstantInt::get(llvm::Type::getInt64Ty(TheContext), 0);
-    llvm::Value* gep = Builder.CreateGEP(arrType, arrAlloca, {zero64, idxVal}, "arr.idx.ptr");
-    Builder.CreateStore(val, gep);
-    return val;
 }
 
 // The value a field has before its initializer runs, and that a field
@@ -5419,16 +5226,6 @@ llvm::Function* CodeGenerator::declareMethodFunction(const ClassInfo& info, cons
         parameterTypes.push_back(llvm::PointerType::getUnqual(TheContext)); // this
     }
     for (const auto& parameter : method.getParams()) {
-        if (const auto* arrayType = dynamic_cast<const ArrayTypeAST*>(parameter->getType())) {
-            const PrimitiveTypeAST* elementType = getPrimitiveType(arrayType->getElementType());
-            if (!info.isApplication || !method.getIsStatic() || method.getName() != "main"
-                || !elementType || elementType->getKind() != PrimitiveTypeAST::STR) {
-                logError(("Method '" + methodName + "' has an array parameter; only main(str[] args) can have one so far").c_str());
-                return nullptr;
-            }
-            parameterTypes.push_back(getRuntimeArrayType());
-            continue;
-        }
         if (!checkTypeExists(parameter->getType(), "parameter '" + parameter->getName() + "' of method '" + methodName + "'")) {
             return nullptr;
         }
@@ -5471,10 +5268,6 @@ bool CodeGenerator::declareConstructor(ClassInfo& info, const MethodImplAST* con
     std::vector<llvm::Type*> parameterTypes = {llvm::PointerType::getUnqual(TheContext)}; // this
     if (constructor) {
         for (const auto& parameter : constructor->getParams()) {
-            if (dynamic_cast<const ArrayTypeAST*>(parameter->getType())) {
-                logError(("The constructor of class '" + info.name + "' has an array parameter; arrays can't be passed yet").c_str());
-                return false;
-            }
             if (!checkTypeExists(parameter->getType(), "parameter '" + parameter->getName() + "' of the constructor of class '"
                                                        + info.name + "'")) {
                 return false;
@@ -5697,19 +5490,17 @@ bool CodeGenerator::codegenApplicationEntry(const std::vector<std::unique_ptr<Cl
         return true;
     }
 
-    // main(str[] args) among the overloads of main: the only method with an
-    // array parameter.
+    // main(str[] args) among the overloads of main.
     const ClassInfo::Method* main = nullptr;
     if (application->methods.count("main")) {
         for (const ClassInfo::Method& overload : application->methods.at("main")) {
-            if (overload.params().size() == 1 && dynamic_cast<const ArrayTypeAST*>(overload.params()[0]->getType())) {
+            if (overload.params().size() == 1 && spellType(*overload.params()[0]->getType()) == "str[]") {
                 main = &overload;
             }
         }
     }
     const MethodImplAST* mainAST = main ? main->ast : nullptr;
     if (!mainAST || mainAST->getAccess() != Access::Public || !mainAST->getIsStatic() || mainAST->getParams().size() != 1
-        || !dynamic_cast<const ArrayTypeAST*>(mainAST->getParams()[0]->getType())
         || !getPrimitiveType(mainAST->getReturnType())
         || getPrimitiveType(mainAST->getReturnType())->getKind() != PrimitiveTypeAST::VOID) {
         logError(("Class '" + application->name + "' lists Application, so it needs a method 'public static void main(str[] args)'").c_str());
@@ -5741,12 +5532,18 @@ bool CodeGenerator::codegenApplicationEntry(const std::vector<std::unique_ptr<Cl
     llvm::Value* argc64 = builder.CreateSExt(argc, builder.getInt64Ty());
     llvm::Value* count = builder.CreateSelect(builder.CreateICmpSGT(argc64, builder.getInt64(0)),
                                               builder.CreateSub(argc64, builder.getInt64(1)), builder.getInt64(0), "args.count");
-    llvm::Value* elements = builder.CreateCall(getMallocFunction(), {builder.CreateMul(count, builder.getInt64(8))}, "args.elements");
+    // A str[] of the arguments after the program's name, which main releases.
+    PrimitiveTypeAST strType(PrimitiveTypeAST::STR);
+    const ClassInfo& strArray = *arrayClassOf(strType);
+    Builder.SetInsertPoint(builder.GetInsertBlock());
+    llvm::Value* args = allocateArray(strArray, count);
+    llvm::BasicBlock* argsBlock = Builder.GetInsertBlock();
+    builder.SetInsertPoint(argsBlock);
     builder.CreateBr(loopBlock);
 
     builder.SetInsertPoint(loopBlock);
     llvm::PHINode* index = builder.CreatePHI(builder.getInt64Ty(), 2, "args.i");
-    index->addIncoming(builder.getInt64(0), entryBlock);
+    index->addIncoming(builder.getInt64(0), argsBlock);
     builder.CreateCondBr(builder.CreateICmpULT(index, count), bodyBlock, doneBlock);
 
     builder.SetInsertPoint(bodyBlock);
@@ -5756,14 +5553,12 @@ bool CodeGenerator::codegenApplicationEntry(const std::vector<std::unique_ptr<Cl
         "strlen", llvm::FunctionType::get(builder.getInt64Ty(), {pointerType}, false));
     llvm::Value* length = builder.CreateCall(strlenFunction, {argument}, "arg.length");
     llvm::Value* str = builder.CreateCall(getStrMakeFunction(), {argument, length}, "arg.str");
-    builder.CreateStore(str, builder.CreateGEP(pointerType, elements, index));
+    Builder.SetInsertPoint(bodyBlock);
+    Builder.CreateStore(str, arrayElementAddress(strArray, args, index));
     index->addIncoming(next, bodyBlock);
     builder.CreateBr(loopBlock);
 
     builder.SetInsertPoint(doneBlock);
-    llvm::Value* args = llvm::UndefValue::get(getRuntimeArrayType());
-    args = builder.CreateInsertValue(args, count, 0);
-    args = builder.CreateInsertValue(args, elements, 1, "args");
     builder.CreateCall(main->function, {args});
     // Cycles that only main's variables reached are garbage now; objects that
     // static fields hold stay (see the memory docs).

@@ -262,17 +262,9 @@ bool Parser::parseClassMember(const std::string& className,
 	if (lexer.getCurrentToken() == tok_identifier) {
 		const std::string name = lexer.getIdentifierName();
 		if (lexer.getNextToken() != '(') {
-			if (lexer.getCurrentToken() == '[') {
-				std::cerr << "Error: Arrays of objects aren't supported yet." << std::endl;
-				return false;
-			}
 			type = parseClassTypeRest(name);
-			if (!type) {
+			if (!type || !(type = parseTypeSuffixes(std::move(type)))) {
 				return false;
-			}
-			if (lexer.getCurrentToken() == '?') {
-				type = ParserUtils::makeNullable(std::move(type));
-				lexer.getNextToken();
 			}
 		} else {
 			if (name != className) {
@@ -357,10 +349,6 @@ bool Parser::parseClassMember(const std::string& className,
 // the ';': an optional initializer, then more `, name [= value]` declarators.
 bool Parser::parseFieldDeclaratorsRest(Access access, bool isStatic, std::unique_ptr<TypeAST> type, const std::string& firstName,
                                        std::vector<std::unique_ptr<FieldDeclAST>>& fields) {
-	if (dynamic_cast<const ArrayTypeAST*>(type.get())) {
-		std::cerr << "Error: Field '" << firstName << "' has an array type; array fields aren't supported yet." << std::endl;
-		return false;
-	}
 	const auto* primitiveType = dynamic_cast<const PrimitiveTypeAST*>(type.get());
 	if (primitiveType && primitiveType->getKind() == PrimitiveTypeAST::VOID) {
 		std::cerr << "Error: Field '" << firstName << "' can't have type void." << std::endl;
@@ -401,11 +389,6 @@ bool Parser::parseFieldDeclaratorsRest(Access access, bool isStatic, std::unique
 std::unique_ptr<MethodImplAST> Parser::parseMethodRest(Access access, bool isStatic, bool isFinal, std::unique_ptr<TypeAST> returnType,
                                                        const std::string& methodName, std::vector<std::string> typeParameters) {
 	Parser::logln("Parsing Method Implementation...");
-
-	if (dynamic_cast<const ArrayTypeAST*>(returnType.get())) {
-		std::cerr << "Error: Method '" << methodName << "' returns an array; arrays can't be returned yet." << std::endl;
-		return nullptr;
-	}
 
 	const std::string owner = "method '" + methodName + "'";
 	std::vector<std::unique_ptr<TypedIdentifierAST>> params;

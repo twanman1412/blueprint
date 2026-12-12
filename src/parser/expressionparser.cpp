@@ -120,7 +120,22 @@ std::unique_ptr<ExprAST> Parser::parseUnaryExpression() {
 // `~Name`; and `e?.member` and `e?.method(args)`. The code generator decides
 // what a member means.
 std::unique_ptr<ExprAST> Parser::parsePostfixExpression(std::unique_ptr<ExprAST> expr) {
-    while (expr && (lexer.getCurrentToken() == '.' || lexer.getCurrentToken() == tok_safe_dot)) {
+    while (expr && (lexer.getCurrentToken() == '.' || lexer.getCurrentToken() == tok_safe_dot || lexer.getCurrentToken() == '[')) {
+        // `e[index]`, as in `this.items[i]` and `grid[i][j]`.
+        if (lexer.getCurrentToken() == '[') {
+            lexer.getNextToken();
+            auto index = parseExpression();
+            if (!index) {
+                return nullptr;
+            }
+            if (lexer.getCurrentToken() != ']') {
+                std::cerr << "Error: Expected ']' after an index." << std::endl;
+                return nullptr;
+            }
+            lexer.getNextToken();
+            expr = std::make_unique<IndexExprAST>(std::move(expr), std::move(index));
+            continue;
+        }
         if (lexer.getCurrentToken() == tok_safe_dot) {
             if (lexer.getNextToken() != tok_identifier) {
                 std::cerr << "Error: Expected a member name after '?.'." << std::endl;

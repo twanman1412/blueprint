@@ -402,7 +402,8 @@ llvm::Function* CodeGenerator::getCollectCyclesFunction() {
 
 // The initial cycle word of an object of class `info`.
 uint64_t CodeGenerator::initialCycleWord(const ClassInfo& info) {
-    return objectFieldsInReleaseOrder(info).empty() ? Acyclic : Black;
+    const bool holdsObjects = info.isArray() ? info.element->objectClass != nullptr : !objectFieldsInReleaseOrder(info).empty();
+    return holdsObjects ? Black : Acyclic;
 }
 
 // `Name.<children>(this)`, in its vtable slot: pushes the objects in the

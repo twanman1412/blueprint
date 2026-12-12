@@ -174,6 +174,10 @@ std::optional<CodeGenerator::ValueType> CodeGenerator::nullableTypeOfExpr(ExprAS
         const ClassInfo::Field* field = lookupField(*owner, member->getMember());
         return field && field->nullable ? std::optional<ValueType>(fieldValueType(*field)) : std::nullopt;
     }
+    if (auto* element = dynamic_cast<IndexExprAST*>(&expr)) {
+        std::optional<ValueType> type = elementTypeOf(*element);
+        return type && type->nullable ? type : std::nullopt;
+    }
     if (auto* call = dynamic_cast<CallExprAST*>(&expr)) {
         const ClassInfo* owner = CurrentClass;
         bool isClassName = false;
@@ -289,6 +293,9 @@ llvm::Value* CodeGenerator::codegenRawNullable(ExprAST& expr, const ValueType& t
             emitRelease(object);
         }
         return value;
+    }
+    if (auto* element = dynamic_cast<IndexExprAST*>(&expr)) {
+        return codegenElement(*element, type);
     }
     if (auto* call = dynamic_cast<CallExprAST*>(&expr)) {
         return codegenCall(*call, true, true, true);

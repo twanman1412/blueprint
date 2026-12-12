@@ -21,6 +21,9 @@
 
 struct ConstantValue;
 
+// Whether `kind` is one of the integer types, signed or unsigned.
+bool isIntegerPrimitiveKind(PrimitiveTypeAST::PrimitiveKind kind);
+
 class CodeGenerator {
 public:
     CodeGenerator();
@@ -105,11 +108,6 @@ private:
     std::map<std::string, llvm::AllocaInst*> NamedValues;
     std::map<std::string, PrimitiveTypeAST::PrimitiveKind> NamedPrimitiveKinds;
     std::map<const llvm::Value*, PrimitiveTypeAST::PrimitiveKind> ValuePrimitiveKinds;
-    std::map<std::string, PrimitiveTypeAST::PrimitiveKind> NamedArrayElementKinds;
-    std::map<std::string, llvm::ArrayType*> NamedArrayTypes;
-    // Arrays whose length is only known at runtime (so far only the `args` of
-    // main), by element kind. Their variables hold a {i64 length, ptr elements}.
-    std::map<std::string, PrimitiveTypeAST::PrimitiveKind> NamedRuntimeArrayElementKinds;
     // Variables that hold an object, by its class name.
     std::map<std::string, std::string> NamedClasses;
     llvm::Function* CurrentFunction;
@@ -249,12 +247,19 @@ private:
         // for inherited ones.
         std::map<std::string, Field> fields;
         std::map<std::string, std::vector<Method>> methods;
+        // For an array class `T[]` (see Arrays.cpp): T, as a value type and
+        // as written.
+        std::optional<ValueType> element;
+        const TypeAST* elementType = nullptr;
+        bool isArray() const { return element.has_value(); }
         // `Name.<new>(this, params)`, one per declared constructor, or else
         // the implicit one: runs the superclass's constructor, the field
         // initializers, then the constructor's body.
         std::vector<Method> constructors;
     };
     std::map<std::string, ClassInfo> Classes;
+    // The element types of the array classes: see arrayClassOf.
+    std::vector<std::unique_ptr<TypeAST>> ArrayElementTypes;
     // The declaration of each class, by name.
     std::map<std::string, ClassAST*> ClassDeclarations;
     // Generic methods: see GenericMethods.cpp. The instances made so far, by
@@ -343,7 +348,6 @@ private:
                                      bool isUnsigned,
                                      const std::function<llvm::Value*(llvm::Value*)>& valueAt,
                                      StmtAST& body);
-    llvm::Value* codegenArrayDeclaration(VarDeclStmtAST& node, const ArrayTypeAST& arrayType);
     bool declareClassMembers(ClassAST& node, ClassInfo& info);
     llvm::Function* declareMethodFunction(const ClassInfo& info, const MethodImplAST& method, const std::string& functionName = "");
     bool codegenPendingBodies();
@@ -374,8 +378,6 @@ private:
     llvm::Value* loadField(const ClassInfo& owner, llvm::Value* object, const std::string& name,
                            const ClassInfo::Field& field, bool objectAllowed = false, bool nullableAllowed = false);
     llvm::Value* loadVariable(const std::string& name, bool objectAllowed = false);
-    llvm::StructType* getRuntimeArrayType();
-    llvm::Value* runtimeArrayElementPointer(const std::string& name, ExprAST& index);
     llvm::Value* codegenCall(CallExprAST& node, bool valueUsed, bool objectAllowed = false, bool nullableAllowed = false);
     bool codegenArguments(const std::string& callee, const std::vector<std::unique_ptr<TypedIdentifierAST>>& params,
                           const std::vector<std::unique_ptr<ExprAST>>& args, std::vector<llvm::Value*>& arguments);
@@ -476,6 +478,23 @@ private:
     bool memberOwnerOf(ExprAST& operand, const ClassInfo*& owner, bool& isClassName);
     bool codegenMemberOwner(ExprAST& operand, const ClassInfo*& owner, llvm::Value*& object, bool& owned);
     llvm::Value* reportObjectValue(const std::string& what, const ClassInfo& objectClass);
+
+    // Arrays: see Arrays.cpp.
+    const ClassInfo* arrayClassOf(const TypeAST& elementType);
+    llvm::Type* arrayElementLLVMType(const ValueType& element);
+    void codegenArrayClassFunctions(ClassInfo& info);
+    llvm::Value* allocateArray(const ClassInfo& array, llvm::Value* length);
+    llvm::Value* codegenElementValue(ExprAST& value, const ValueType& element);
+    void storeElement(llvm::Value* pointer, llvm::Value* value, const ValueType& element);
+    llvm::Value* arrayElementAddress(const ClassInfo& array, llvm::Value* object, llvm::Value* index);
+    llvm::Value* arrayElementPointer(const ClassInfo& array, llvm::Value* object, llvm::Value* index);
+    const ClassInfo* arrayClassOfExpr(ExprAST& operand);
+    llvm::Value* codegenElementPointer(ExprAST& operand, ExprAST& index, const ClassInfo& array, llvm::Value*& object, bool& owned);
+    std::optional<ValueType> elementTypeOf(IndexExprAST& node);
+    llvm::Value* codegenArrayNew(ArrayNewExprAST& node, const ClassInfo& array);
+    llvm::Value* codegenArrayLiteral(ArrayLiteralExprAST& node, const ClassInfo& array);
+    llvm::Value* codegenElement(IndexExprAST& node, const ValueType& type);
+    llvm::Value* codegenArrayForEach(ForEachStmtAST& node, const ClassInfo& array);
     const ClassInfo* classOfType(const TypeAST* type) const;
     ValueType valueTypeOf(const TypeAST* type) const;
     bool checkTypeExists(const TypeAST* type, const std::string& where);

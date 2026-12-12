@@ -28,6 +28,9 @@ std::unique_ptr<TypeAST> CodeGenerator::typeOfValue(const ValueType& type) const
 }
 
 std::unique_ptr<TypeAST> CodeGenerator::typeOfClass(const ClassInfo& info) const {
+    if (info.elementType) {
+        return std::make_unique<ArrayTypeAST>(cloneType(*info.elementType));
+    }
     if (info.instanceType) {
         return cloneType(*info.instanceType);
     }
@@ -36,7 +39,7 @@ std::unique_ptr<TypeAST> CodeGenerator::typeOfClass(const ClassInfo& info) const
 
 // The type arguments of generic method `method` that a call with arguments of
 // the types `arguments` gives. Each parameter type that mentions a type
-// parameter, as `T`, `T?` or `Box<T>`, takes it from its argument's type; a
+// parameter, as `T`, `T?`, `T[]` or `Box<T>`, takes it from its argument's type; a
 // constant argument only gives a type parameter that no non-constant argument
 // gives.
 // Two arguments that give a type parameter different types give it the one
@@ -135,6 +138,12 @@ CodeGenerator::Inference CodeGenerator::inferTypeArguments(const ClassInfo::Meth
         if (const auto* nullable = dynamic_cast<const NullableTypeAST*>(&parameter)) {
             const auto* nullableType = dynamic_cast<const NullableTypeAST*>(type);
             unify(*nullable->getInner(), nullableType ? nullableType->getInner() : type, argument);
+            return;
+        }
+        if (const auto* array = dynamic_cast<const ArrayTypeAST*>(&parameter)) {
+            if (const auto* arrayType = dynamic_cast<const ArrayTypeAST*>(type)) {
+                unify(*array->getElementType(), arrayType->getElementType(), argument);
+            }
             return;
         }
         const auto* classType = dynamic_cast<const ClassTypeAST*>(&parameter);
@@ -348,6 +357,13 @@ std::optional<PrimitiveTypeAST::PrimitiveKind> CodeGenerator::staticPrimitiveKin
         }
         const ClassInfo::Field* field = lookupField(*owner, member->getMember());
         return field && !field->objectClass && !field->nullable ? std::optional(field->kind) : std::nullopt;
+    }
+    if (auto* element = dynamic_cast<IndexExprAST*>(&expr)) {
+        if (std::optional<ValueType> type = elementTypeOf(*element)) {
+            return !type->objectClass && !type->nullable ? std::optional(type->kind) : std::nullopt;
+        }
+        const std::optional<PrimitiveTypeAST::PrimitiveKind> operand = staticPrimitiveKind(*element->getOperand());
+        return operand == PrimitiveTypeAST::STR ? std::optional(PrimitiveTypeAST::CHAR) : std::nullopt;
     }
     if (auto* cast = dynamic_cast<CastExprAST*>(&expr)) {
         const PrimitiveTypeAST* type = getPrimitiveType(cast->getType());

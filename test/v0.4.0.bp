@@ -6,12 +6,17 @@
 // argument, its own static fields, and its own name for typeName(). A type
 // argument can be a primitive type, a class, an instance of a generic class or
 // a nullable type; `T?` with a nullable T is T itself. Run this program under
-// valgrind as well: no object may be lost or freed twice. Only main's empty
-// argument array and the strs made at runtime, which aren't counted yet, remain.
+// valgrind as well: no object or array may be lost or freed twice. Only the
+// strs made at runtime, which aren't counted yet, remain.
 //
 // Generic methods: a method can have type parameters too, `T max<T>(T a, T b)`.
 // A call infers them from the types of its arguments, and calls the instance
 // for them, made the first time a call needs it.
+//
+// Generic arrays: an array is a reference-counted object, `T[]` a final class
+// of its own, so arrays can be fields, parameters, results, type arguments
+// (`Box<i32[]>`) and nullable (`i32[]?`), and hold objects and nullable values
+// (`T?[]`). `new T?[n]` and `new T[n](value)` work for a type parameter.
 
 class Main : Application {
     public static void main(str[] args) {
@@ -85,6 +90,7 @@ class Main : Application {
         DefaultLogger.log(ring.value);       // 3
 
         Methods.run();
+        Arrays.run();
         // at the end of main: coin 2 (top), coin 1 (still in coins), coin 6
     }
 }
@@ -318,5 +324,133 @@ class Tally<T> {
 
     public i32 start() {
         return first;
+    }
+}
+
+class Arrays {
+    public static void run() {
+        // arrays are objects: a field, a parameter, a result
+        Sizes sizes = new Sizes({3, 1, 2});
+        DefaultLogger.log(Arrays.sum(sizes.values)); // 6
+        i32[] squares = Arrays.squares(4);
+        DefaultLogger.log(squares[3]);               // 9
+        DefaultLogger.log(Arrays.squares(5)[4]);     // 16
+        DefaultLogger.log(squares.length);           // 4
+        DefaultLogger.log(squares.typeName());       // i32[]
+        i32[] alias = squares;
+        alias[0] = 100;
+        DefaultLogger.log(squares[0]);               // 100: one array, two references
+
+        // zero values, and the fill form
+        f64[] zeros = new f64[2];
+        str[] blanks = new str[2];
+        bool[] flags = new bool[3](true);
+        DefaultLogger.log(zeros[1] == 0.0 && blanks[0].length == 0 && flags[2]); // true
+
+        // arrays of objects and of nullable values, and arrays of arrays
+        Coin[] purse = {new Coin(20), new Coin(21)};
+        i32 total = 0;
+        for (Coin c : purse) {
+            total = total + c.value;
+        }
+        DefaultLogger.log(total);                    // 41
+        Coin?[] slots = new Coin?[2];
+        DefaultLogger.log(slots[0] == null);         // true
+        slots[1] = purse[0];
+        DefaultLogger.log(slots[1]?.value ?? -1);    // 20
+        purse[0] = new Coin(22);                     // coin 20 stays: slots holds it
+        slots[1] = null;                             // coin 20 goes
+        i32[][] grid = {new i32[2], {3, 4}};
+        grid[0][1] = 5;
+        DefaultLogger.log(grid[0][1] + grid[1][0]);  // 8
+        i32[]? none = null;
+        DefaultLogger.log(none?.length ?? 0);        // 0
+
+        // generic arrays
+        ArrayStack<str> words = new ArrayStack<str>();
+        words.push("a");
+        words.push("b");
+        words.push("c");                             // grows from 2 to 4 slots
+        DefaultLogger.log(words.size());             // 3
+        DefaultLogger.log(words.pop() ?? "?");       // c
+        ArrayStack<Coin> coins = new ArrayStack<Coin>();
+        coins.push(new Coin(30));
+        DefaultLogger.log(Arrays.last(purse).value); // 21: T[] infers T = Coin
+        DefaultLogger.log(Arrays.last(Arrays.pair(7, 8))); // 8
+        Box<i32[]> boxed = new Box<i32[]>({9, 10});
+        DefaultLogger.log(boxed.get()[1]);           // 10
+        Box<str?> maybe = new Box<str?>(null);
+        DefaultLogger.log(maybe.get() ?? "empty");   // empty
+        Coin[] same = Arrays.fill(2, new Coin(31));
+        DefaultLogger.log(same[0] == same[1]);       // true: the same coin in every slot
+        // at the end: coin 31, coin 30 (in coins), then coin 21 and coin 22: an
+        // array releases its last element first
+    }
+
+    public static i32 sum(i32[] values) {
+        i32 total = 0;
+        for (i32 value : values) {
+            total = total + value;
+        }
+        return total;
+    }
+
+    public static i32[] squares(u32 n) {
+        i32[] result = new i32[n];
+        for (u32 i = 0; i < n; i = i + 1) {
+            result[i] = (i32) (i * i);
+        }
+        return result;
+    }
+
+    public static T last<T>(T[] values) {
+        return values[values.length - 1];
+    }
+
+    public static T[] pair<T>(T a, T b) {
+        return {a, b};
+    }
+
+    public static T[] fill<T>(u32 n, T value) {
+        return new T[n](value);
+    }
+}
+
+class Sizes {
+    public i32[] values;
+
+    public Sizes(i32[] values) {
+        this.values = values;
+    }
+}
+
+class ArrayStack<T> {
+    private T?[] items = new T?[2]; // T may have no zero value, so the slots are nullable
+    private u32 count;
+
+    public void push(T item) {
+        if (count == items.length) {
+            T?[] larger = new T?[items.length * 2];
+            for (u32 i = 0; i < count; i = i + 1) {
+                larger[i] = items[i];
+            }
+            items = larger;
+        }
+        items[count] = item;
+        count = count + 1;
+    }
+
+    public T? pop() {
+        if (count == 0) {
+            return null;
+        }
+        count = count - 1;
+        T? item = items[count];
+        items[count] = null;                         // releases the reference
+        return item;
+    }
+
+    public u32 size() {
+        return count;
     }
 }
